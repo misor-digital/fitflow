@@ -6,7 +6,7 @@ import {
   getColors,
   getOptionLabels,
 } from '@/lib/data';
-import OrderFlow from '@/components/order/OrderFlow';
+import OrderPageFlow from '@/components/order/OrderPageFlow';
 import Navigation from '@/components/Navigation';
 import Footer from '@/components/Footer';
 import { CutoffCountdown } from '@/components/CutoffCountdown';
@@ -95,7 +95,7 @@ export default async function OrderPage({ searchParams }: OrderPageProps) {
     <>
       <Navigation />
       <main className="min-h-screen bg-white pt-16">
-        <OrderFlow
+        <OrderPageFlow
           initialPrices={prices}
           boxTypeNames={boxTypeNames}
           catalogData={catalogData}
