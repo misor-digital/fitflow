@@ -85,6 +85,20 @@ export default function PreferencesModal({
     }
   };
 
+  // 'none' is exclusive: it clears the others, and picking any other clears 'none'.
+  const toggleDietary = (item: string) => {
+    if (item === 'none') {
+      setDietary(dietary.includes('none') ? [] : ['none']);
+      return;
+    }
+    const withoutNone = dietary.filter((d) => d !== 'none');
+    setDietary(
+      withoutNone.includes(item)
+        ? withoutNone.filter((d) => d !== item)
+        : [...withoutNone, item],
+    );
+  };
+
   const toggleSection = (section: string) => {
     setExpandedSection((prev) => (prev === section ? null : section));
   };
@@ -232,7 +246,7 @@ export default function PreferencesModal({
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => toggleItem(dietary, opt.id, setDietary)}
+                      onClick={() => toggleDietary(opt.id)}
                       className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
                         dietary.includes(opt.id)
                           ? 'bg-[var(--color-brand-orange)] text-white border-transparent'
