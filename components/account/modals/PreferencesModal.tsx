@@ -68,6 +68,7 @@ export default function PreferencesModal({
   const [notes, setNotes] = useState(initialValues.additional_notes ?? '');
 
   const [loading, setLoading] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedSection, setExpandedSection] = useState<string | null>('sports');
 
@@ -122,10 +123,11 @@ export default function PreferencesModal({
       };
 
       await onSave(preferences);
-      onSuccess();
+      setSaved(true);
+      // Briefly show the success screen before the parent closes/navigates.
+      setTimeout(() => onSuccess(), 1200);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Възникна грешка. Моля, опитайте отново.');
-    } finally {
       setLoading(false);
     }
   };
@@ -385,6 +387,28 @@ export default function PreferencesModal({
           </div>
         </div>
       </div>
+
+      {(loading || saved) && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-white/85 backdrop-blur-sm">
+          <div className="flex flex-col items-center gap-3 text-center">
+            {saved ? (
+              <>
+                <div className="w-14 h-14 rounded-full bg-green-100 flex items-center justify-center animate-[scaleIn_0.4s_ease-out]">
+                  <svg className="w-7 h-7 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                  </svg>
+                </div>
+                <p className="text-base font-semibold text-[var(--color-brand-navy)]">Запазено!</p>
+              </>
+            ) : (
+              <>
+                <div className="animate-spin w-10 h-10 border-4 border-[var(--color-brand-orange)] border-t-transparent rounded-full" />
+                <p className="text-sm font-medium text-gray-600">Запазване...</p>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
