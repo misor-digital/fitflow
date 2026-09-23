@@ -53,22 +53,35 @@ export function getEmailError(email: string): string | null {
  */
 export const PHONE_REGEX = /^[0-9+\-() ]*$/;
 
+/**
+ * Bulgarian mobile number (after stripping spaces/dashes/parentheses).
+ * Accepts national `0` + 9 digits and international `+359` + 9 digits,
+ * with a valid mobile prefix (08[7-9]).
+ * Examples: 0888123456, +359888123456
+ */
+export const BG_MOBILE_REGEX = /^(?:0|\+359)8[7-9]\d{7}$/;
+
 /** Minimum phone length (digits + formatting chars) */
 export const MIN_PHONE_LENGTH = 7;
 
 /** Maximum phone length */
 export const MAX_PHONE_LENGTH = 30;
 
+/** Strip common formatting characters so the number can be pattern-matched. */
+function normalizePhone(phone: string): string {
+  return phone.replace(/[\s\-()]/g, '');
+}
+
 /**
  * Validate phone format (non-empty phone only).
- * Returns true if the format is valid. Does NOT check if phone is present.
+ * Returns true if the format is a valid Bulgarian mobile number.
+ * Does NOT check if phone is present.
  */
 export function isPhoneFormatValid(phone: string): boolean {
   const trimmed = phone.trim();
   if (!trimmed) return true; // emptiness is checked by callers
-  if (trimmed.length < MIN_PHONE_LENGTH) return false;
   if (trimmed.length > MAX_PHONE_LENGTH) return false;
-  return PHONE_REGEX.test(trimmed);
+  return BG_MOBILE_REGEX.test(normalizePhone(trimmed));
 }
 
 /**
@@ -87,14 +100,11 @@ export function getPhoneError(phone: string): string | null {
   if (!trimmed) {
     return 'Телефонният номер е задължителен';
   }
-  if (trimmed.length < MIN_PHONE_LENGTH) {
-    return 'Телефонният номер трябва да е поне 7 символа';
-  }
   if (trimmed.length > MAX_PHONE_LENGTH) {
     return 'Телефонният номер е прекалено дълъг';
   }
-  if (!PHONE_REGEX.test(trimmed)) {
-    return 'Моля, въведете само цифри и символи за форматиране (+, -, (, ), интервал)';
+  if (!BG_MOBILE_REGEX.test(normalizePhone(trimmed))) {
+    return 'Моля, въведете валиден български мобилен номер (напр. 0888123456 или +359888123456)';
   }
   return null;
 }
