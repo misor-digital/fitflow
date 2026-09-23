@@ -15,6 +15,7 @@ import {
   enrichSubscriptionsWithLastCycle,
 } from '@/lib/data';
 import { validatePreferenceUpdate, findNextCycleForSubscription } from '@/lib/subscription';
+import { deriveWantsPersonalizationSnake } from '@/lib/order';
 import { checkRateLimit } from '@/lib/utils/rateLimit';
 import { trackSubscribeCapi, buildCapiUserData, generateEventId } from '@/lib/analytics';
 import { determineFirstCycle } from '@/lib/delivery/assignment';
@@ -118,7 +119,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const {
       boxType,
       frequency,
-      wantsPersonalization,
       preferences,
       sizes,
       addressId,
@@ -391,45 +391,59 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // ------------------------------------------------------------------
     // Step 5b: Override personalization from source order (conversion)
     // ------------------------------------------------------------------
-    let effectiveWantsPersonalization = wantsPersonalization ?? false;
     let effectiveSports = preferences?.sports ?? null;
     let effectiveColors = preferences?.colors ?? null;
     let effectiveFlavors = preferences?.flavors ?? null;
     let effectiveDietary = preferences?.dietary ?? null;
     let effectiveSizeUpper = sizes?.upper ?? null;
     let effectiveSizeLower = sizes?.lower ?? null;
+    let effectiveSportOther = preferences?.sportOther ?? null;
+    let effectiveFlavorOther = preferences?.flavorOther ?? null;
+    let effectiveDietaryOther = preferences?.dietaryOther ?? null;
+    let effectiveAdditionalNotes = preferences?.additionalNotes ?? null;
 
     if (sourceOrder) {
-      effectiveWantsPersonalization = wantsPersonalization ?? sourceOrder.wants_personalization;
       effectiveSports = preferences?.sports ?? sourceOrder.sports;
       effectiveColors = preferences?.colors ?? sourceOrder.colors;
       effectiveFlavors = preferences?.flavors ?? sourceOrder.flavors;
       effectiveDietary = preferences?.dietary ?? sourceOrder.dietary;
       effectiveSizeUpper = sizes?.upper ?? sourceOrder.size_upper;
       effectiveSizeLower = sizes?.lower ?? sourceOrder.size_lower;
+      effectiveSportOther = preferences?.sportOther ?? sourceOrder.sport_other;
+      effectiveFlavorOther = preferences?.flavorOther ?? sourceOrder.flavor_other;
+      effectiveDietaryOther = preferences?.dietaryOther ?? sourceOrder.dietary_other;
+      effectiveAdditionalNotes = preferences?.additionalNotes ?? sourceOrder.additional_notes;
     }
 
+    // Personalization is derived from the optional fields, never a client flag.
+    const effectiveWantsPersonalization = deriveWantsPersonalizationSnake({
+      sports: effectiveSports,
+      sport_other: effectiveSportOther,
+      colors: effectiveColors,
+      flavors: effectiveFlavors,
+      flavor_other: effectiveFlavorOther,
+      additional_notes: effectiveAdditionalNotes,
+    });
+
     // ------------------------------------------------------------------
-    // Step 6: Validate personalization (if wanted)
+    // Step 6: Validate preferences (mandatory dietary/size always enforced)
     // ------------------------------------------------------------------
-    if (effectiveWantsPersonalization) {
+    {
       const prefsForValidation = {
-        wants_personalization: true,
+        wants_personalization: effectiveWantsPersonalization,
         sports: effectiveSports,
-        sport_other: preferences?.sportOther ?? sourceOrder?.sport_other ?? null,
+        sport_other: effectiveSportOther,
         colors: effectiveColors,
         flavors: effectiveFlavors,
-        flavor_other: preferences?.flavorOther ?? sourceOrder?.flavor_other ?? null,
+        flavor_other: effectiveFlavorOther,
         dietary: effectiveDietary,
-        dietary_other: preferences?.dietaryOther ?? sourceOrder?.dietary_other ?? null,
+        dietary_other: effectiveDietaryOther,
         size_upper: effectiveSizeUpper,
         size_lower: effectiveSizeLower,
-        additional_notes: preferences?.additionalNotes ?? sourceOrder?.additional_notes ?? null,
+        additional_notes: effectiveAdditionalNotes,
       };
 
-      const validation = validatePreferenceUpdate(prefsForValidation, effectiveBoxType, {
-        requireSelections: false,
-      });
+      const validation = validatePreferenceUpdate(prefsForValidation, effectiveBoxType);
       if (!validation.valid) {
         return NextResponse.json(
           { error: validation.errors[0], errors: validation.errors },
@@ -480,15 +494,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       frequency,
       wants_personalization: effectiveWantsPersonalization,
       sports: effectiveSports,
-      sport_other: preferences?.sportOther ?? sourceOrder?.sport_other ?? null,
+      sport_other: effectiveSportOther,
       colors: effectiveColors,
       flavors: effectiveFlavors,
-      flavor_other: preferences?.flavorOther ?? sourceOrder?.flavor_other ?? null,
+      flavor_other: effectiveFlavorOther,
       dietary: effectiveDietary,
-      dietary_other: preferences?.dietaryOther ?? sourceOrder?.dietary_other ?? null,
+      dietary_other: effectiveDietaryOther,
       size_upper: effectiveSizeUpper,
       size_lower: effectiveSizeLower,
-      additional_notes: preferences?.additionalNotes ?? sourceOrder?.additional_notes ?? null,
+      additional_notes: effectiveAdditionalNotes,
       promo_code: priceInfo.promoCode ?? null,
       discount_percent: priceInfo.discountPercent ?? null,
       base_price_eur: priceInfo.originalPriceEur ?? priceInfo.finalPriceEur,
@@ -589,15 +603,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           const personalizationLines = buildPersonalizationLines({
             wants_personalization: effectiveWantsPersonalization,
             sports: effectiveSports,
-            sport_other: preferences?.sportOther ?? sourceOrder?.sport_other ?? null,
+            sport_other: effectiveSportOther,
             colors: effectiveColors,
             flavors: effectiveFlavors,
-            flavor_other: preferences?.flavorOther ?? sourceOrder?.flavor_other ?? null,
+            flavor_other: effectiveFlavorOther,
             dietary: effectiveDietary,
-            dietary_other: preferences?.dietaryOther ?? sourceOrder?.dietary_other ?? null,
+            dietary_other: effectiveDietaryOther,
             size_upper: effectiveSizeUpper,
             size_lower: effectiveSizeLower,
-            additional_notes: preferences?.additionalNotes ?? sourceOrder?.additional_notes ?? null,
+            additional_notes: effectiveAdditionalNotes,
           }, labels);
 
           const html = generateSubscriptionConversionEmail({

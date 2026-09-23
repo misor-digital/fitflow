@@ -190,7 +190,7 @@ export default function OrderStepConfirm({
             </button>
           </div>
 
-          {store.wantsPersonalization ? (
+          {store.dietary.length > 0 || store.sizeUpper || store.sizeLower ? (
             <div className="space-y-3 sm:space-y-4">
               {(store.sizeUpper || store.sizeLower) && (
                 <div>

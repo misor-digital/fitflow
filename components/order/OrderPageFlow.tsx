@@ -86,9 +86,6 @@ export default function OrderPageFlow({
 
     if (initialBoxType && !store.boxType && VALID_BOX_TYPES.includes(initialBoxType)) {
       store.setBoxType(initialBoxType as BoxTypeId);
-      if (propOrderType !== 'onetime-revealed') {
-        store.setPersonalization(true);
-      }
     }
   }, [hydrated, initialBoxType, propCycleId, propOrderType]);
 
@@ -121,7 +118,6 @@ export default function OrderPageFlow({
     const store = useOrderStore.getState();
     const premium = isPremiumBox(store.boxType);
     if (!isRevealedBox) {
-      store.setPersonalization(true);
       scrollTo(premium ? sizeRef : dietaryRef);
     } else {
       scrollTo(deliveryRef);
