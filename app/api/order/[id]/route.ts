@@ -5,6 +5,7 @@ import {
   type OrderPersonalizationUpdate,
 } from '@/lib/data/order-personalization';
 import { validatePreferenceUpdate, type SubscriptionPreferencesUpdate } from '@/lib/subscription';
+import { deriveWantsPersonalizationSnake } from '@/lib/order';
 import { checkRateLimit } from '@/lib/utils/rateLimit';
 
 // ============================================================================
@@ -89,7 +90,14 @@ export async function PATCH(
     }
 
     const prefsUpdate: OrderPersonalizationUpdate = {
-      wants_personalization: prefs.wants_personalization === true,
+      wants_personalization: deriveWantsPersonalizationSnake({
+        sports: Array.isArray(prefs.sports) ? (prefs.sports as string[]) : null,
+        sport_other: typeof prefs.sport_other === 'string' ? prefs.sport_other : null,
+        colors: Array.isArray(prefs.colors) ? (prefs.colors as string[]) : null,
+        flavors: Array.isArray(prefs.flavors) ? (prefs.flavors as string[]) : null,
+        flavor_other: typeof prefs.flavor_other === 'string' ? prefs.flavor_other : null,
+        additional_notes: typeof prefs.additional_notes === 'string' ? prefs.additional_notes : null,
+      }),
       sports: Array.isArray(prefs.sports) ? (prefs.sports as string[]) : null,
       sport_other: typeof prefs.sport_other === 'string' ? prefs.sport_other : null,
       colors: Array.isArray(prefs.colors) ? (prefs.colors as string[]) : null,

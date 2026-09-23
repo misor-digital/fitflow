@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import type { CatalogData, BoxTypeId } from '@/lib/catalog';
 import { isPremiumBox } from '@/lib/catalog';
+import { deriveWantsPersonalizationSnake } from '@/lib/order';
 
 /** Snake_case personalization payload shared by all save handlers. */
 export interface PersonalizationPreferences {
@@ -55,7 +56,6 @@ export default function PreferencesModal({
   const isPremium = isPremiumBox(boxType as BoxTypeId);
 
   // Local form state initialized from the provided values
-  const [wantsPersonalization, setWantsPersonalization] = useState(initialValues.wants_personalization ?? false);
   const [sports, setSports] = useState<string[]>(initialValues.sports ?? []);
   const [sportOther, setSportOther] = useState(initialValues.sport_other ?? '');
   const [colors, setColors] = useState<string[]>(initialValues.colors ?? []);
@@ -104,12 +104,26 @@ export default function PreferencesModal({
     setExpandedSection((prev) => (prev === section ? null : section));
   };
 
+  // Mandatory: dietary (+ detail if 'other'); premium sizes.
+  const dietaryValid =
+    dietary.length > 0 && (!dietary.includes('other') || dietaryOther.trim() !== '');
+  const sizesValid = !isPremium || (!!sizeUpper && !!sizeLower);
+  const canSave = dietaryValid && sizesValid;
+
   const handleSave = async () => {
+    if (!canSave) return;
     setLoading(true);
     setError(null);
     try {
       const preferences: PersonalizationPreferences = {
-        wants_personalization: wantsPersonalization,
+        wants_personalization: deriveWantsPersonalizationSnake({
+          sports: sports.length > 0 ? sports : null,
+          sport_other: sportOther || null,
+          colors: colors.length > 0 ? colors : null,
+          flavors: flavors.length > 0 ? flavors : null,
+          flavor_other: flavorOther || null,
+          additional_notes: notes || null,
+        }),
         sports: sports.length > 0 ? sports : null,
         sport_other: sportOther || null,
         colors: colors.length > 0 ? colors : null,
@@ -146,33 +160,11 @@ export default function PreferencesModal({
         </div>
 
         <div className="px-6 py-4 space-y-3">
-          {/* Personalization toggle */}
-          <div className="flex items-center justify-between py-3">
-            <span className="text-sm font-medium text-gray-700">Искам персонализация</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={wantsPersonalization}
-              onClick={() => setWantsPersonalization(!wantsPersonalization)}
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                wantsPersonalization ? 'bg-[var(--color-brand-orange)]' : 'bg-gray-300'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                  wantsPersonalization ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
-          </div>
-
-          {wantsPersonalization && (
-            <>
-              {/* Sports Section */}
-              <AccordionSection
-                title="Спорт"
-                isOpen={expandedSection === 'sports'}
-                onToggle={() => toggleSection('sports')}
+          {/* Sports Section */}
+          <AccordionSection
+            title="Спорт"
+            isOpen={expandedSection === 'sports'}
+            onToggle={() => toggleSection('sports')}
                 badge={sports.length > 0 ? `${sports.length}` : undefined}
               >
                 <div className="flex flex-wrap gap-2">
@@ -360,14 +352,19 @@ export default function PreferencesModal({
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-brand-orange)] focus:border-transparent resize-none"
                 />
               </AccordionSection>
-            </>
-          )}
         </div>
 
         {/* Footer */}
         <div className="sticky bottom-0 bg-white border-t border-gray-100 px-6 py-4 rounded-b-xl">
           {error && (
             <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2 mb-3">{error}</p>
+          )}
+          {!canSave && !error && (
+            <p className="text-xs text-gray-500 mb-3">
+              {isPremium
+                ? 'Изберете хранителен режим и размери, за да запазите.'
+                : 'Изберете хранителен режим, за да запазите.'}
+            </p>
           )}
           <div className="flex gap-3 justify-end">
             <button
@@ -379,7 +376,7 @@ export default function PreferencesModal({
             </button>
             <button
               onClick={handleSave}
-              disabled={loading}
+              disabled={loading || !canSave}
               className="px-4 py-2 text-sm font-medium text-white bg-[var(--color-brand-orange)] rounded-lg hover:opacity-90 transition-opacity disabled:opacity-50"
             >
               {loading ? 'Запазване...' : 'Запази'}

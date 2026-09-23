@@ -125,7 +125,6 @@ export default function OrderThankYou() {
   const buildInitialValues = (): PersonalizationInitialValues => {
     const s = useOrderStore.getState();
     return {
-      wants_personalization: true,
       sports: s.sports,
       sport_other: s.sportOther,
       colors: s.colors,

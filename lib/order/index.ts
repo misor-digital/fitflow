@@ -53,6 +53,10 @@ export {
   requiresAuth,
   canCheckoutAsGuest,
 
+  // Personalization
+  deriveWantsPersonalization,
+  deriveWantsPersonalizationSnake,
+
   // Full derived state
   computeOrderDerivedState,
 } from './derived';

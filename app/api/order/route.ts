@@ -16,6 +16,7 @@ import {
   getUpcomingCycles,
 } from '@/lib/data';
 import { validateAddress, addressInputToSnapshot } from '@/lib/order';
+import { deriveWantsPersonalization } from '@/lib/order';
 import { isSubscriptionBox, EMAIL_REGEX, isValidPhone } from '@/lib/catalog';
 import { checkRateLimit } from '@/lib/utils/rateLimit';
 import { trackPurchaseCapi, buildCapiUserData, generateEventId } from '@/lib/analytics';
@@ -109,7 +110,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       deliveryMethod,
       speedyOffice,
       boxType,
-      wantsPersonalization,
       preferences,
       sizes,
       promoCode,
@@ -424,7 +424,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // ------------------------------------------------------------------
     let preorder: Preorder | null = null;
     let effectiveBoxType: BoxType = validatedBoxType;
-    let effectiveWantsPersonalization = wantsPersonalization ?? false;
     let effectivePreferences = preferences;
     let effectiveSizes = sizes;
 
@@ -439,7 +438,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
       // Override client data from preorder record - prevents tampering
       effectiveBoxType = preorder.box_type as BoxType;
-      effectiveWantsPersonalization = preorder.wants_personalization;
       effectivePreferences = {
         sports: preorder.sports ?? undefined,
         sportOther: preorder.sport_other ?? undefined,
@@ -455,6 +453,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         lower: preorder.size_lower ?? undefined,
       };
     }
+
+    // Personalization is derived from the optional fields, never a client flag.
+    const effectiveWantsPersonalization = deriveWantsPersonalization({
+      sports: effectivePreferences?.sports ?? null,
+      sportOther: effectivePreferences?.sportOther ?? null,
+      colors: effectivePreferences?.colors ?? null,
+      flavors: effectivePreferences?.flavors ?? null,
+      flavorOther: effectivePreferences?.flavorOther ?? null,
+      additionalNotes: effectivePreferences?.additionalNotes ?? null,
+    });
 
     // ------------------------------------------------------------------
     // Step 5: Resolve Address
