@@ -180,14 +180,24 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    // Validate phone format (required)
-    if (!phone || typeof phone !== 'string' || !phone.trim()) {
+    // Validate phone format (required). For Speedy office/automat delivery the
+    // recipient phone is entered on the delivery form (address.phone) and the
+    // top-level contact field can legitimately be empty, so fall back to it.
+    const isOfficeDelivery =
+      deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat';
+    const contactPhone =
+      typeof phone === 'string' && phone.trim()
+        ? phone.trim()
+        : isOfficeDelivery
+          ? address?.phone?.trim() ?? ''
+          : '';
+    if (!contactPhone) {
       return NextResponse.json(
         { error: 'Телефонният номер е задължителен.' },
         { status: 400 },
       );
     }
-    if (!isValidPhone(phone)) {
+    if (!isValidPhone(contactPhone)) {
       return NextResponse.json(
         { error: 'Невалиден телефонен номер.' },
         { status: 400 },
@@ -618,7 +628,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       customer_email: email.trim().toLowerCase(),
       customer_first_name: firstName.trim(),
       customer_last_name: lastName.trim(),
-      customer_phone: phone?.trim() || profilePhone || null,
+      customer_phone: contactPhone || profilePhone || null,
       shipping_address: addressSnapshot,
       address_id: addressId,
       delivery_method: effectiveDeliveryMethod,
