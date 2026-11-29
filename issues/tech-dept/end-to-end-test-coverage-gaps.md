@@ -33,7 +33,7 @@ Suggested order: subscriptions and admin order actions first, because they need 
 
 - A change that breaks subscriptions, waybills or customer emails passes CI. These are the parts where a mistake costs money or reaches customers.
 - Agents and reviewers may read a green test run as "the feature works" for areas the tests never touch.
-- Bugs keep being found by customers or staff instead of by the tests. The first run of the order tests already found one (see `order-refused-without-profile-phone.md`).
+- Bugs keep being found by customers or staff instead of by the tests. The first run of the order tests already found one (see `issues/bug/order-refused-without-profile-phone.md`).
 
 ### Urgency
 

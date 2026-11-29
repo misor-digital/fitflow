@@ -26,7 +26,7 @@ FitFlow is a subscription-box shop with a customer area and a staff admin panel.
 | `supabase/schema.sql` | Reference copy of the schema |
 | `docs/` | Workflow, release, hotfix and setup documentation |
 | `notes/` | Feature plans. Git-ignored, so they stay on this machine |
-| `issues/tech-dept/` | Problems found while working on something else, one file each, written to be pasted into a GitHub issue |
+| `issues/` | Problems found while working on something else, one file each, written to be pasted into a GitHub issue: `bug/` and `tech-dept/` |
 
 ## Commands
 
@@ -78,5 +78,5 @@ The full workflow is in `docs/workflow.md`. The parts that matter while developi
 ## Scope
 
 - Change only what the task needs. Do not refactor or reformat nearby code.
-- When you find a problem outside the task, do not fix it. Report it, and if it is worth its own issue, add a file for it in `issues/tech-dept/` following the README there.
+- When you find a problem outside the task, do not fix it. Report it, and if it is worth its own issue, add a file for it in `issues/bug/` or `issues/tech-dept/` following `issues/README.md`.
 - Do not add a dependency without the user's agreement.
