@@ -219,7 +219,21 @@ pnpm dev             # Start development server
 pnpm build           # Build for production
 pnpm start           # Start production server
 pnpm lint            # Run ESLint
+pnpm test:e2e        # Run the Playwright smoke tests
 ```
+
+### End-to-end smoke tests
+
+The tests in `tests/e2e/` use Playwright. They open the public pages, check that `/account` and `/admin` turn away a visitor who is not logged in, and check that the first order step shows the boxes with prices.
+
+```bash
+pnpm exec playwright install chromium   # once per machine
+pnpm test:e2e                           # starts the dev server if it is not already running
+```
+
+The tests are read-only. Every test imports `test` from `tests/e2e/fixtures.ts`, which blocks any request that is not a read and any request to another host, because the local app may be connected to real customer data. Do not add tests that submit forms until a separate test database exists.
+
+The script is not named `test` on purpose, so that CI does not run it yet.
 
 ## Documentation
 
