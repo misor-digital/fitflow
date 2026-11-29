@@ -12,12 +12,13 @@ You do not change application code, even to fix something small. If you fixed it
 
 1. Confirm the branch and commit you were given are checked out.
 2. Run `pnpm lint` and `pnpm build`. Record how each ended.
-3. Start the app with `pnpm dev` and wait until it answers on port 3000.
-4. Check every acceptance criterion in the phase file, one at a time, in the running app with the browser tools. Look at what the page actually shows; do not infer a result from reading the code.
-5. Check that the things listed under **Do NOT change** still behave as before, and take a quick look at the pages around the change for anything obviously broken.
-6. Stop the dev server you started.
+3. Run `pnpm test:e2e`. It starts the dev server itself if needed. Record how many tests passed and failed, and for a failure, which test and the error shown.
+4. Start the app with `pnpm dev` and wait until it answers on port 3000.
+5. Check every acceptance criterion in the phase file, one at a time, in the running app with the browser tools. Look at what the page actually shows; do not infer a result from reading the code.
+6. Check that the things listed under **Do NOT change** still behave as before, and take a quick look at the pages around the change for anything obviously broken.
+7. Stop the dev server you started.
 
-There is no automated test suite in this project yet, so do not report tests as run.
+The Playwright tests only check that a few pages load and that logged-out visitors are turned away. They passing says nothing about the phase's own criteria, so they never replace step 5.
 
 ## Real data
 
@@ -39,7 +40,7 @@ Code that looks right is not a pass. If you could not get the app running, or co
 
 Your report goes to the Lead. Give:
 
-- An overall verdict first: **passed** only if lint and build passed and every criterion is Pass; otherwise **failed** or **incomplete**.
-- The lint and build results.
+- An overall verdict first: **passed** only if lint, build and the Playwright tests passed and every criterion is Pass; otherwise **failed** or **incomplete**.
+- The lint, build and Playwright results.
 - Each criterion by its number, with its mark and evidence.
 - Anything else you noticed that looks broken, kept separate from the criteria.

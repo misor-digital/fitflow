@@ -30,12 +30,19 @@ FitFlow is a subscription-box shop with a customer area and a staff admin panel.
 ## Commands
 
 ```bash
-pnpm lint     # ESLint; also runs on every push through the pre-push hook
-pnpm build    # Production build; this is also the type check
-pnpm dev      # Local dev server on port 3000
+pnpm lint       # ESLint; also runs on every push through the pre-push hook
+pnpm build      # Production build; this is also the type check
+pnpm dev        # Local dev server on port 3000
+pnpm test:e2e   # Playwright smoke tests in tests/e2e; starts the dev server if it is not running
 ```
 
-There is no automated test suite yet. Do not claim tests were run. Lint, build and checks in the running app are the verification available today.
+The Playwright tests are read-only smoke tests: pages load and logged-out visitors are turned away. They do not cover placing orders, logging in or any admin action, so passing them does not show that a feature works. Say exactly which commands were run and how they ended.
+
+Rules for tests in `tests/e2e/`:
+
+- Import `test` and `expect` from `tests/e2e/fixtures.ts`, never from `@playwright/test`. The fixture blocks every request that is not a read and every request to another host.
+- Do not weaken or bypass that guard, and do not write a test that submits a form, until a separate test database exists.
+- The script is named `test:e2e` on purpose. Do not rename it to `test`: CI runs `pnpm test --if-present` and has no browsers or test database yet.
 
 ## Branches and commits
 
