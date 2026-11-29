@@ -1,38 +1,75 @@
-import { test as base, expect } from '@playwright/test';
+import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
+import {
+  CONSENT_STORAGE_KEY,
+  CONSENT_VERSION,
+  DEFAULT_PREFERENCES,
+  type ConsentRecord,
+} from '../../lib/consent/types';
 
 /**
- * Every test runs behind a read-only network guard.
+ * Every test runs behind a network guard.
  *
- * The app under test may be connected to a database with real customer data,
- * and some pages send analytics events as soon as they open. Until a separate
- * test database exists, the browser may only read from the app itself:
- * - any request that is not GET or HEAD is aborted
- * - any request to another host (analytics, pixels, Supabase) is aborted
+ * The app under test runs against the local Supabase stack, with the email,
+ * delivery and analytics credentials replaced and outgoing connections
+ * blocked (see env.ts). The guard is the matching protection in the browser:
+ * a page may only talk to the app itself and to the local Supabase stack.
+ * Requests to any other host, such as analytics, pixels or a hosted Supabase
+ * project, are aborted.
+ *
+ * Every page also starts as a visitor who has already chosen "only necessary
+ * cookies". Otherwise the cookie banner covers buttons at the bottom of the
+ * page, and analytics stay off either way.
  *
  * Import `test` and `expect` from this file, never from '@playwright/test',
- * so that no test can run without the guard.
+ * so that no test can run without the guard. For a second visitor in the same
+ * test, use the `secondPage` fixture; a context made with
+ * `browser.newContext()` would not be guarded.
  */
-export const test = base.extend<{ readOnlyNetwork: void }>({
-  readOnlyNetwork: [
-    async ({ context, baseURL }, use) => {
-      const appHost = new URL(baseURL!).host;
+async function guard(context: BrowserContext, baseURL: string) {
+  const allowedHosts = new Set([
+    new URL(baseURL).host,
+    new URL(process.env.E2E_SUPABASE_URL!).host,
+  ]);
 
-      await context.route('**/*', (route) => {
-        const request = route.request();
-        const url = new URL(request.url());
-        const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
-        const isRead = request.method() === 'GET' || request.method() === 'HEAD';
+  await context.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
 
-        if (isHttp && (!isRead || url.host !== appHost)) {
-          return route.abort();
-        }
-        return route.continue();
-      });
+    if (isHttp && !allowedHosts.has(url.host)) {
+      return route.abort();
+    }
+    return route.continue();
+  });
 
-      await use();
+  const consent: ConsentRecord = {
+    preferences: DEFAULT_PREFERENCES,
+    timestamp: new Date().toISOString(),
+    version: CONSENT_VERSION,
+  };
+  await context.addInitScript(
+    ([key, value]) => {
+      if (!window.localStorage.getItem(key)) window.localStorage.setItem(key, value);
+    },
+    [CONSENT_STORAGE_KEY, JSON.stringify(consent)] as const,
+  );
+}
+
+export const test = base.extend<{ networkGuard: void; secondPage: Page }>({
+  networkGuard: [
+    async ({ context, baseURL }, provide) => {
+      await guard(context, baseURL!);
+      await provide();
     },
     { auto: true },
   ],
+
+  /** A page in a separate, guarded browser session: a second visitor with their own login. */
+  secondPage: async ({ browser, baseURL }, provide) => {
+    const context = await browser.newContext({ baseURL });
+    await guard(context, baseURL!);
+    await provide(await context.newPage());
+    await context.close();
+  },
 });
 
 export { expect };

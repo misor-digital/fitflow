@@ -11,6 +11,9 @@ function localNetworkOrigins(): string[] {
 }
 
 const nextConfig: NextConfig = {
+  // The end-to-end tests run their own dev server next to a normal one, so
+  // it needs its own build folder (see playwright.config.ts).
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   reactCompiler: true,
   allowedDevOrigins: localNetworkOrigins(),
   experimental: {

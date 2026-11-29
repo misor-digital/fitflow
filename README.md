@@ -219,21 +219,46 @@ pnpm dev             # Start development server
 pnpm build           # Build for production
 pnpm start           # Start production server
 pnpm lint            # Run ESLint
-pnpm test:e2e        # Run the Playwright smoke tests
+pnpm test            # Run the end-to-end tests (needs the local database)
+pnpm db:start        # Start the local Supabase stack in Docker
+pnpm db:stop         # Stop it
+pnpm db:reset        # Rebuild the local database from the migrations and seed
 ```
 
-### End-to-end smoke tests
+### End-to-end tests
 
-The tests in `tests/e2e/` use Playwright. They open the public pages, check that `/account` and `/admin` turn away a visitor who is not logged in, and check that the first order step shows the boxes with prices.
+The tests in `tests/e2e/` use Playwright and run against a local Supabase stack, never against a hosted database. They cover the public pages, the access checks on `/account` and `/admin`, placing a one-time order as a guest with and without a promo code, registering and logging in, ordering as a logged-in customer, and the admin orders list.
+
+Setup, once per machine (Docker must be installed and running):
 
 ```bash
-pnpm exec playwright install chromium   # once per machine
-pnpm test:e2e                           # starts the dev server if it is not already running
+pnpm exec playwright install chromium
+pnpm db:start        # the first start downloads the Docker images
 ```
 
-The tests are read-only. Every test imports `test` from `tests/e2e/fixtures.ts`, which blocks any request that is not a read and any request to another host, because the local app may be connected to real customer data. Do not add tests that submit forms until a separate test database exists.
+Then:
 
-The script is not named `test` on purpose, so that CI does not run it yet.
+```bash
+pnpm test
+```
+
+Each run rebuilds the local database from `supabase/migrations/` and `supabase/seed.sql`, creates the test accounts, and starts its own copy of the app on port 3100. A dev server you already have running on port 3000 is left alone and is never used by the tests. Set `E2E_SKIP_DB_RESET=1` to keep the database between runs while writing a test.
+
+How the tests are kept away from real data and real services:
+
+- The test server is started with the local Supabase URL and keys, and with placeholders for the Brevo, Speedy and analytics credentials, so the values in `.env` are not used (`tests/e2e/env.ts`).
+- The test server refuses to start unless Supabase is a local address, and every connection it makes to a host other than this machine fails (`tests/e2e/block-outbound.mjs`). No test run can send an email, create a waybill or report an analytics event.
+- In the browser, every test imports `test` from `tests/e2e/fixtures.ts`, which blocks requests to any host other than the app and the local Supabase stack.
+
+Emails sent by the local auth service, such as the registration confirmation, are caught by Mailpit at http://127.0.0.1:54324. Supabase Studio for the local database is at http://127.0.0.1:54323.
+
+### Local database
+
+`pnpm db:reset` builds the whole schema from empty. The first migration, `20251221000000_baseline_preorders_schema.sql`, recreates the tables and functions that were set up by hand before migrations were introduced. It does nothing on a database that already has the `preorders` table. On staging and production it should be marked as applied instead of being run:
+
+```bash
+supabase migration repair --status applied 20251221000000
+```
 
 ## Documentation
 

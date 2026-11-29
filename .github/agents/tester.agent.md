@@ -12,17 +12,19 @@ You do not change application code, even to fix something small. If you fixed it
 
 1. Confirm the branch and commit you were given are checked out.
 2. Run `pnpm lint` and `pnpm build`. Record how each ended.
-3. Run `pnpm test:e2e`. It starts the dev server itself if needed. Record how many tests passed and failed, and for a failure, which test and the error shown.
+3. Run `pnpm test`. It needs the local database (`pnpm db:start`, which needs Docker) and starts its own copy of the app on port 3100. Record how many tests passed, failed and were skipped, and for a failure, which test and the error shown. If the local stack cannot be started, report the tests as **not run** and say why.
 4. Start the app with `pnpm dev` and wait until it answers on port 3000.
 5. Check every acceptance criterion in the phase file, one at a time, in the running app with the browser tools. Look at what the page actually shows; do not infer a result from reading the code.
 6. Check that the things listed under **Do NOT change** still behave as before, and take a quick look at the pages around the change for anything obviously broken.
 7. Stop the dev server you started.
 
-The Playwright tests only check that a few pages load and that logged-out visitors are turned away. They passing says nothing about the phase's own criteria, so they never replace step 5.
+The Playwright tests cover a fixed set of journeys: public pages, access checks, one-time orders, promo codes, registration and login, and the admin orders list. They passing says nothing about criteria outside those journeys, so they never replace step 5. If the phase changed one of those journeys and no test was added or updated for it, report that.
 
 ## Real data
 
-The local app may be connected to a database with real customers. Do not place orders, send emails, or create, change or delete records unless the phase file or the Lead's message says the environment is safe for that. If a criterion can only be checked by doing one of those things, mark it **not checked** and say what would be needed.
+The app started with `pnpm dev` may be connected to a database with real customers. Do not place orders, send emails, or create, change or delete records in it unless the phase file or the Lead's message says the environment is safe for that. If a criterion can only be checked by doing one of those things, mark it **not checked** and say what would be needed.
+
+The copy of the app that `pnpm test` starts is different: it uses only the local test database and cannot reach email, delivery or analytics services, so the tests may write freely there.
 
 Never open, print or quote `.env*` files.
 
