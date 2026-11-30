@@ -120,6 +120,8 @@ export function appEnv(): Record<string, string> {
 
   const env: Record<string, string> = {
     NEXT_DIST_DIR: '.next-e2e',
+    // See the comment on `images.unoptimized` in next.config.ts.
+    E2E_UNOPTIMIZED_IMAGES: '1',
     NEXT_PUBLIC_SUPABASE_URL: supabase.url,
     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY: supabase.publishableKey,
     SUPABASE_SECRET_KEY: supabase.secretKey,
