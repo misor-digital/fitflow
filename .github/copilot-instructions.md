@@ -26,6 +26,7 @@ FitFlow is a subscription-box shop with a customer area and a staff admin panel.
 | `supabase/schema.sql` | Reference copy of the schema |
 | `docs/` | Workflow, release, hotfix and setup documentation |
 | `notes/` | Feature plans. Git-ignored, so they stay on this machine |
+| `issues/` | Problems found while working on something else, one file each, written to be pasted into a GitHub issue: `bug/` and `tech-dept/` |
 
 ## Commands
 
@@ -33,16 +34,21 @@ FitFlow is a subscription-box shop with a customer area and a staff admin panel.
 pnpm lint       # ESLint; also runs on every push through the pre-push hook
 pnpm build      # Production build; this is also the type check
 pnpm dev        # Local dev server on port 3000
-pnpm test:e2e   # Playwright smoke tests in tests/e2e; starts the dev server if it is not running
+pnpm db:start   # Start the local Supabase stack in Docker (needed by the tests)
+pnpm test       # Playwright end-to-end tests in tests/e2e, against the local stack
 ```
 
-The Playwright tests are read-only smoke tests: pages load and logged-out visitors are turned away. They do not cover placing orders, logging in or any admin action, so passing them does not show that a feature works. Say exactly which commands were run and how they ended.
+`pnpm test` rebuilds the local database, starts its own copy of the app on port 3100 and runs the tests against it. It needs Docker and `pnpm db:start` first; if the local stack is not running it stops with a message saying so. Report that instead of working around it.
+
+The tests cover the public pages, access checks, guest and logged-in one-time orders, promo codes, registration and login, and the admin orders list. They do not cover subscriptions, Speedy offices, waybills, email content, campaigns or cron jobs. Passing them does not show that a feature outside that list works. Say exactly which commands were run and how they ended.
 
 Rules for tests in `tests/e2e/`:
 
-- Import `test` and `expect` from `tests/e2e/fixtures.ts`, never from `@playwright/test`. The fixture blocks every request that is not a read and every request to another host.
-- Do not weaken or bypass that guard, and do not write a test that submits a form, until a separate test database exists.
-- The script is named `test:e2e` on purpose. Do not rename it to `test`: CI runs `pnpm test --if-present` and has no browsers or test database yet.
+- Import `test` and `expect` from `tests/e2e/fixtures.ts`, never from `@playwright/test`. For a second visitor in one test use the `secondPage` fixture, not `browser.newContext()`. The fixture blocks browser requests to any host other than the app and the local Supabase stack.
+- The test server runs with the local Supabase keys, placeholder credentials for Brevo, Speedy and analytics, and every outgoing connection to another host blocked (`tests/e2e/env.ts`, `tests/e2e/block-outbound.mjs`). Never weaken or bypass these, and never point the tests at a hosted database.
+- When the app starts reading a new environment variable that reaches an outside service, add it to `blockedServices` in `tests/e2e/env.ts`.
+- When a change alters a journey the tests cover, update the tests in the same commit. A new customer or admin journey gets a test.
+- Test data is invented. Never copy real customer names, emails or addresses into tests or `supabase/seed.sql`.
 
 ## Branches and commits
 
@@ -56,7 +62,8 @@ The full workflow is in `docs/workflow.md`. The parts that matter while developi
 ## Database
 
 - Schema changes are new files in `supabase/migrations/`, named `YYYYMMDDHHMMSS_short_description.sql`. Never edit a migration that already exists.
-- Never apply a migration, run SQL or run a script against a remote database. Write the file and report that it needs applying.
+- Never apply a migration, run SQL or run a script against a remote database. Write the file and report that it needs applying. The Supabase CLI in this repository is linked to a hosted project, so never run `supabase db push`, `supabase migration repair` or any command with `--linked`.
+- The local stack is the exception: `pnpm db:reset` applies every migration to the local database, and a new migration must pass it.
 - When a migration changes tables, columns or functions, update `lib/supabase/types.ts` and `supabase/schema.sql` to match.
 - Every new table needs row-level security policies in the same migration.
 
@@ -71,4 +78,5 @@ The full workflow is in `docs/workflow.md`. The parts that matter while developi
 ## Scope
 
 - Change only what the task needs. Do not refactor or reformat nearby code.
+- When you find a problem outside the task, do not fix it. Report it, and if it is worth its own issue, add a file for it in `issues/bug/` or `issues/tech-dept/` following `issues/README.md`.
 - Do not add a dependency without the user's agreement.

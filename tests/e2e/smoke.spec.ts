@@ -1,7 +1,7 @@
 import { test, expect } from './fixtures';
 
 /**
- * Read-only smoke tests. They open pages and look; they never submit a form.
+ * Smoke tests. They open pages and look; they never submit a form.
  */
 
 test.describe('public pages', () => {

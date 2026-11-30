@@ -1,24 +1,36 @@
 import { defineConfig, devices } from '@playwright/test';
+import { APP_PORT, APP_URL, appEnv } from './tests/e2e/env';
 
-const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? 'http://localhost:3000';
-
+/**
+ * The tests always start their own copy of the app, on its own port and with
+ * its own build folder, connected to the local Supabase stack. They never
+ * attach to a dev server that is already running, because that one may be
+ * connected to a database with real customer data.
+ */
 export default defineConfig({
   testDir: './tests/e2e',
+  globalSetup: './tests/e2e/global-setup.ts',
   fullyParallel: true,
+  // One dev server compiles pages for every worker, so more workers make each test slower.
+  workers: 4,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
+  // The app runs in dev mode, so the first visit to each page includes compiling it.
+  timeout: 90_000,
+  expect: { timeout: 15_000 },
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
-    baseURL,
+    baseURL: APP_URL,
     trace: 'retain-on-failure',
   },
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
   ],
   webServer: {
-    command: 'pnpm dev',
-    url: baseURL,
-    reuseExistingServer: true,
+    command: `pnpm exec next dev --port ${APP_PORT}`,
+    url: APP_URL,
+    env: appEnv(),
+    reuseExistingServer: false,
     timeout: 120_000,
   },
 });
