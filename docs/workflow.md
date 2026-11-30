@@ -117,7 +117,7 @@ After merge to `main`, the **Sync Version to Dev** workflow automatically:
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| **CI** | PR to `dev`, `stage`, `main` | Lint, test, build |
+| **CI** | PR to `dev`, `stage`, `main` | Lint and build; end-to-end tests on PRs to `dev` only |
 | **Require Label** | PR opened/labeled/unlabeled/synchronize | Ensures PR has a valid label |
 | **Require Changeset** | PR to `main` (opened/synchronize/labeled/unlabeled) | Blocks merge if no changeset and version not bumped (unless `skip-release`) |
 | **Production Tag** | Push to `main` | Creates Git tag from `package.json` version |

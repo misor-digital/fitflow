@@ -10,7 +10,6 @@ jobs:
     environment: ${{ github.ref_name == 'main' && 'production' || github.ref_name == 'stage' && 'staging' || 'preview' }}
     env:
       NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
-      SUPABASE_SECRET_KEY: ${{ vars.SUPABASE_SECRET_KEY }}
     steps:
       - uses: actions/checkout@v4
 
@@ -27,13 +26,18 @@ jobs:
       - run: pnpm lint
 
       # End-to-end tests run against a local Supabase stack started in Docker.
-      # The test server replaces the Supabase variables above with the local
-      # ones and blocks every connection to an outside host (tests/e2e/env.ts).
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm db:start
-      - run: pnpm test
+      # The test server uses the local Supabase URL and keys and blocks every
+      # connection to an outside host (tests/e2e/env.ts).
+      # They run only on pull requests into dev, where the code changes. The
+      # same code is not tested again on its way to stage and main.
+      - if: github.base_ref == 'dev'
+        run: pnpm exec playwright install --with-deps chromium
+      - if: github.base_ref == 'dev'
+        run: pnpm db:start
+      - if: github.base_ref == 'dev'
+        run: pnpm test
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: failure() && github.base_ref == 'dev'
         with:
           name: playwright-report
           path: |
@@ -41,4 +45,7 @@ jobs:
             test-results/
           retention-days: 7
 
+      # Read from a secret, not a variable, so the value is masked in the logs.
       - run: pnpm build
+        env:
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
