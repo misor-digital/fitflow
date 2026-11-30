@@ -8,8 +8,6 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     environment: ${{ github.ref_name == 'main' && 'production' || github.ref_name == 'stage' && 'staging' || 'preview' }}
-    env:
-      NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
     steps:
       - uses: actions/checkout@v4
 
@@ -45,7 +43,9 @@ jobs:
             test-results/
           retention-days: 7
 
-      # Read from a secret, not a variable, so the value is masked in the logs.
+      # The build needs the hosted Supabase URL and key. Both are read from
+      # secrets, so their values are masked in the logs.
       - run: pnpm build
         env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
