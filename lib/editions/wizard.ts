@@ -1,0 +1,141 @@
+/**
+ * Pure helpers of the "Избери сам" wizard on the edition page and of the
+ * order steps that show its result. Client-safe: no server imports (the types
+ * come from the storefront module, which is only imported as a type).
+ */
+
+import type {
+  EditionStorefront,
+  StorefrontCategory,
+  StorefrontProduct,
+  StorefrontTier,
+  StorefrontVariant,
+} from '@/lib/data/edition-storefront';
+import type { EditionItemInput } from '@/lib/order/types';
+
+/** The size a garment must have: tops use the top size, bottoms the bottom size. */
+export function wantedSize(
+  garmentPart: StorefrontProduct['garmentPart'],
+  sizeUpper: string,
+  sizeLower: string,
+): string | null {
+  if (garmentPart === 'top') return sizeUpper || null;
+  if (garmentPart === 'bottom') return sizeLower || null;
+  return null;
+}
+
+/** The variants of a product the customer may pick: in a sized category only those in their size. */
+export function visibleVariants(
+  category: StorefrontCategory,
+  product: StorefrontProduct,
+  sizeUpper: string,
+  sizeLower: string,
+): StorefrontVariant[] {
+  if (!category.isSized) return product.variants;
+  const size = wantedSize(product.garmentPart, sizeUpper, sizeLower);
+  if (!size) return [];
+  return product.variants.filter((v) => v.size === size);
+}
+
+/** The products of a category that have at least one visible variant. */
+export function visibleProducts(
+  category: StorefrontCategory,
+  sizeUpper: string,
+  sizeLower: string,
+): StorefrontProduct[] {
+  return category.products.filter((p) => visibleVariants(category, p, sizeUpper, sizeLower).length > 0);
+}
+
+export interface VariantLocation {
+  category: StorefrontCategory;
+  product: StorefrontProduct;
+  variant: StorefrontVariant;
+}
+
+/** Every variant of the storefront by id. */
+export function indexVariants(storefront: EditionStorefront): Map<string, VariantLocation> {
+  const index = new Map<string, VariantLocation>();
+  for (const category of storefront.categories) {
+    for (const product of category.products) {
+      for (const variant of product.variants) index.set(variant.id, { category, product, variant });
+    }
+  }
+  return index;
+}
+
+/** The item line the order steps show for a chosen variant. */
+export function toEditionItem(location: VariantLocation, quantity: number): EditionItemInput {
+  return {
+    variantId: location.variant.id,
+    quantity,
+    productName: location.product.name,
+    variantLabel: location.variant.label,
+    size: location.variant.size,
+    categoryName: location.category.name,
+  };
+}
+
+/**
+ * Keep only what is still valid for the tier and sizes: variants that exist, belong
+ * to a slot category of the tier and, for garments, match the size of their part.
+ * Quantities are cut so no slot holds more than its count.
+ */
+export function pruneItems(
+  items: EditionItemInput[],
+  tier: StorefrontTier | null,
+  sizeUpper: string,
+  sizeLower: string,
+  index: Map<string, VariantLocation>,
+): EditionItemInput[] {
+  if (!tier) return [];
+  const room = new Map(tier.slots.map((s) => [s.categoryId, s.quantity]));
+  const result: EditionItemInput[] = [];
+  for (const item of items) {
+    const location = index.get(item.variantId);
+    if (!location) continue;
+    const left = room.get(location.category.id);
+    if (left === undefined || left <= 0) continue;
+    if (location.category.isSized) {
+      const size = wantedSize(location.product.garmentPart, sizeUpper, sizeLower);
+      if (!size || location.variant.size !== size) continue;
+    }
+    const quantity = Math.min(item.quantity, left);
+    if (quantity < 1) continue;
+    room.set(location.category.id, left - quantity);
+    result.push(toEditionItem(location, quantity));
+  }
+  return result;
+}
+
+/** "1 × Добавки · 1 × Спортен аксесоар": what a tier contains. */
+export function formatSlotSummary(tier: StorefrontTier): string {
+  return tier.slots.map((s) => `${s.quantity} × ${s.categoryName}`).join(' · ');
+}
+
+/** The name of a variant for a customer: "Продукт – вариант (размер)". */
+export function formatVariantName(item: {
+  productName: string;
+  variantLabel: string;
+  size: string | null;
+}): string {
+  const base = [item.productName, item.variantLabel].filter(Boolean).join(' – ');
+  return item.size ? `${base} (${item.size})` : base;
+}
+
+/** An item line: "Продукт – вариант (размер) ×2"; empty parts and "×1" are left out. */
+export function formatItemLine(item: {
+  productName: string;
+  variantLabel: string;
+  size: string | null;
+  quantity: number;
+}): string {
+  const name = formatVariantName(item);
+  return item.quantity > 1 ? `${name} ×${item.quantity}` : name;
+}
+
+/** sessionStorage key: names of sold-out items to tell the customer about on the edition page. */
+export const SOLD_OUT_NOTICE_KEY = 'fitflow-edition-sold-out';
+
+export function soldOutMessage(names: string[]): string {
+  return `Някои продукти току-що бяха изчерпани и ги премахнахме от кутията ти: ${names.join(', ')}. Моля, избери други.`;
+}

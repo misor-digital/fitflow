@@ -59,23 +59,16 @@ async function fillField(page: Page, label: string, value: string, nth = 0) {
 }
 
 /**
- * Goes through the order steps for a one-time standard box delivered to an
- * address, and stops on the confirmation step. Pass `guestEmail` when no one
- * is logged in.
+ * The details step of the order flow: opens it with `open` (the click that leads
+ * there), fills the contact and delivery address and goes on to the confirmation
+ * step. Pass `guestEmail` when no one is logged in.
  */
-export async function fillOneTimeOrder(
+export async function fillDetailsStep(
   page: Page,
-  options: { guestEmail?: string; recipient?: Recipient } = {},
+  options: { guestEmail?: string; recipient?: Recipient; open: () => Promise<void> },
 ) {
   const recipient = options.recipient ?? defaultRecipient;
   const isGuest = Boolean(options.guestEmail);
-
-  await page.goto('/order');
-  await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
-  await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
-  await page.getByRole('button', { name: 'Напред' }).click();
-
-  await page.getByText('Не, оставам загадка за вас').click();
 
   // For a logged-in customer the details step loads their saved addresses and
   // then re-renders the form. Typing before that finishes can lose a value.
@@ -85,7 +78,7 @@ export async function fillOneTimeOrder(
         (response) =>
           new URL(response.url()).pathname === '/api/address' && response.request().method() === 'GET',
       );
-  await page.getByRole('button', { name: 'Напред' }).click();
+  await options.open();
   await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
   await savedAddressesLoaded;
 
@@ -115,6 +108,28 @@ export async function fillOneTimeOrder(
   await page.getByRole('button', { name: 'Напред' }).click();
 
   await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+}
+
+/**
+ * Goes through the order steps for a one-time standard box delivered to an
+ * address, and stops on the confirmation step. Pass `guestEmail` when no one
+ * is logged in.
+ */
+export async function fillOneTimeOrder(
+  page: Page,
+  options: { guestEmail?: string; recipient?: Recipient } = {},
+) {
+  await page.goto('/order');
+  await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
+  await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
+  await page.getByRole('button', { name: 'Напред' }).click();
+
+  await page.getByText('Не, оставам загадка за вас').click();
+
+  await fillDetailsStep(page, {
+    ...options,
+    open: () => page.getByRole('button', { name: 'Напред' }).click(),
+  });
 }
 
 /** The "Цена" card on the confirmation step. Labels and amounts are separate elements, so match with `\s*` between them. */

@@ -10,7 +10,10 @@ import PriceDisplay from '@/components/PriceDisplay';
 import type { PricesMap, CatalogData, PriceInfo } from '@/lib/catalog';
 import { formatPriceEur, formatSavings, isPremiumBox, isSubscriptionBox } from '@/lib/catalog';
 import type { OrderStep } from '@/lib/order';
-import { formatDeliveryMethodLabel } from '@/lib/order';
+import { formatDeliveryMethodLabel, isImmediateOrderType } from '@/lib/order';
+import { EDITION_TIER_LABELS } from '@/lib/editions/tiers';
+import { formatItemLine } from '@/lib/editions/wizard';
+import { formatWorkingDaysPromise } from '@/lib/utils/working-days';
 
 interface OrderStepConfirmProps {
   prices: PricesMap;
@@ -35,7 +38,12 @@ export default function OrderStepConfirm({
   const cycleName = upcomingDelivery?.cycle?.title || 'следващия цикъл на доставка';
   const hasTrackedStep = useRef(false);
 
-  useEffect(() => { fetchUpcomingDelivery(); }, [fetchUpcomingDelivery]);
+  // Special boxes (immediate orders) ship on their own: no cycle, no personalization
+  const isImmediate = isImmediateOrderType(store.orderType);
+
+  useEffect(() => {
+    if (!isImmediate) fetchUpcomingDelivery();
+  }, [fetchUpcomingDelivery, isImmediate]);
 
   // Track funnel step on mount
   useEffect(() => {
@@ -90,7 +98,13 @@ export default function OrderStepConfirm({
         <svg className="w-4 h-4 sm:w-5 sm:h-5 text-[var(--color-brand-orange)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
         </svg>
-        <span>Поръчката ти ще бъде изпратена през <strong className="font-semibold">{cycleName}</strong></span>
+        <span>
+          {isImmediate ? (
+            <>Ще получиш кутията <strong className="font-semibold">{formatWorkingDaysPromise(store.editionDeliveryWorkingDays ?? 3)}</strong> след поръчката.</>
+          ) : (
+            <>Поръчката ти ще бъде изпратена през <strong className="font-semibold">{cycleName}</strong></>
+          )}
+        </span>
       </div>
 
       {/* Summary Cards */}
@@ -99,17 +113,30 @@ export default function OrderStepConfirm({
         <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg">
           <div className="flex justify-between items-start mb-3 sm:mb-4 border-b pb-2">
             <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Кутия</h3>
-            <button
-              onClick={() => goToStep(1)}
-              className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
-            >
-              Редактирай
-            </button>
+            {isImmediate ? (
+              <Link
+                href={`/box/special/${store.editionSlug ?? ''}`}
+                className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
+              >
+                Редактирай
+              </Link>
+            ) : (
+              <button
+                onClick={() => goToStep(1)}
+                className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
+              >
+                Редактирай
+              </button>
+            )}
           </div>
           <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2 sm:gap-0">
             <div>
               <div className="text-base sm:text-lg font-semibold text-[var(--color-brand-navy)]">
-                {store.boxType && (boxTypeNames[store.boxType] || store.boxType)}
+                {isImmediate
+                  ? [store.editionName, store.editionTier ? EDITION_TIER_LABELS[store.editionTier] : null]
+                      .filter(Boolean)
+                      .join(' – ')
+                  : store.boxType && (boxTypeNames[store.boxType] || store.boxType)}
               </div>
               <div className="flex gap-2 mt-1">
                 <span className={`inline-block text-xs px-2 py-0.5 rounded-full font-semibold ${
@@ -135,6 +162,37 @@ export default function OrderStepConfirm({
             )}
           </div>
 
+          {/* Special box: what is in it */}
+          {isImmediate && (
+            <div className="mt-3 sm:mt-4 pt-3 sm:pt-4 border-t border-gray-100 space-y-3">
+              {store.editionItems.length > 0 && (
+                <div>
+                  <div className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-1">Съдържание:</div>
+                  <ul className="text-sm sm:text-base text-gray-600 space-y-0.5">
+                    {store.editionItems.map((item) => (
+                      <li key={item.variantId}>{formatItemLine(item)}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {(store.sizeUpper || store.sizeLower) && (
+                <div>
+                  <div className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-0.5 sm:mb-1">Размери:</div>
+                  <div className="text-sm sm:text-base text-gray-600">
+                    {store.sizeUpper && <>Горна: {sizeLabels[store.sizeUpper] || store.sizeUpper}</>}
+                    {store.sizeUpper && store.sizeLower && ' / '}
+                    {store.sizeLower && <>Долна: {sizeLabels[store.sizeLower] || store.sizeLower}</>}
+                  </div>
+                </div>
+              )}
+              {store.editionComment.trim() !== '' && (
+                <div className="text-sm sm:text-base text-gray-600 whitespace-pre-line">
+                  Коментар: {store.editionComment.trim()}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Promo discount */}
           {hasDiscount && store.promoCode && priceInfo && (
             <div className="mt-3 sm:mt-4 pt-3 sm:pt-4 border-t border-gray-100">
@@ -153,8 +211,8 @@ export default function OrderStepConfirm({
           )}
         </div>
 
-        {/* Personalization / Revealed Box Info */}
-        {isRevealedBox ? (
+        {/* Personalization / Revealed Box Info (a special box has neither: its items are listed above) */}
+        {isImmediate ? null : isRevealedBox ? (
           <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg">
             <div className="flex justify-between items-start mb-3 sm:mb-4 border-b pb-2">
               <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Съдържание</h3>

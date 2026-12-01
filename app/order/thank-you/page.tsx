@@ -11,6 +11,7 @@ import {
   setUserProperties,
 } from '@/lib/analytics';
 import { trackSubscriptionCreated } from '@/lib/analytics/subscription';
+import { formatDateLong } from '@/lib/utils/date';
 
 interface LastOrderInfo {
   orderNumber: string | null;
@@ -22,6 +23,8 @@ interface LastOrderInfo {
   boxType?: string | null;
   finalPriceEur?: number | null;
   capiEventId?: string | null;
+  /** Special boxes: the day the parcel must arrive by (YYYY-MM-DD) */
+  deliverByDate?: string | null;
 }
 
 export default function OrderThankYou() {
@@ -158,6 +161,11 @@ export default function OrderThankYou() {
               <p className="text-lg sm:text-xl font-bold text-[#023047] font-mono">
                 {orderInfo.orderNumber}
               </p>
+              {orderInfo.deliverByDate && (
+                <p className="text-sm sm:text-base text-[#023047] font-semibold mt-3">
+                  Ще получиш кутията до {formatDateLong(orderInfo.deliverByDate)}.
+                </p>
+              )}
             </div>
           ) : orderInfo.isSubscription ? (
             <div className="bg-green-50 rounded-xl p-4 mb-4 sm:mb-5">

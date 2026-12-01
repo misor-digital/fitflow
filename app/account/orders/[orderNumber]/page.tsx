@@ -4,6 +4,7 @@ import { requireAuth } from '@/lib/auth';
 import {
   getOrderByNumber,
   getOrderStatusHistory,
+  getOrderItems,
   getBoxTypeNames,
   getDeliveryCycleById,
   getUpcomingCycle,
@@ -17,7 +18,9 @@ import {
   formatOrderNumber,
   formatShippingAddress,
   formatDeliveryMethodLabel,
+  isImmediateOrderType,
 } from '@/lib/order';
+import { formatItemLine } from '@/lib/editions/wizard';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateLong } from '@/lib/utils/date';
 import { StatusTimeline } from '@/components/account/StatusTimeline';
@@ -70,11 +73,13 @@ export default async function OrderDetailPage({
   ]);
 
   // Secondary parallel fetches (depend on order data)
-  const [deliveryCycle, upcomingCycle] = await Promise.all([
+  const isImmediate = isImmediateOrderType(order.order_type);
+  const [deliveryCycle, upcomingCycle, orderItems] = await Promise.all([
     order.delivery_cycle_id ? getDeliveryCycleById(order.delivery_cycle_id) : null,
     order.order_type === 'subscription' && order.subscription_id
       ? getUpcomingCycle()
       : null,
+    isImmediate ? getOrderItems(order.id) : [],
   ]);
 
   const statusKey = order.status as OrderStatus;
@@ -88,6 +93,8 @@ export default async function OrderDetailPage({
   const expectedDeliveryDate = deliveryCycle?.delivery_date
     ? formatDateLong(deliveryCycle.delivery_date)
     : null;
+  // A special box has no cycle: it must arrive by its own date
+  const deliverByDate = isImmediate && order.deliver_by_date ? formatDateLong(order.deliver_by_date) : null;
   const nextRenewalDate =
     order.order_type === 'subscription' && upcomingCycle?.delivery_date
       ? formatDateLong(upcomingCycle.delivery_date)
@@ -191,12 +198,14 @@ export default async function OrderDetailPage({
               <dd className="font-semibold text-gray-900">{lastUpdateDate}</dd>
             </div>
           )}
-          <div>
-            <dt className="text-gray-500 mb-1">Очаквана доставка</dt>
-            <dd className="font-semibold text-gray-900">
-              {expectedDeliveryDate ?? '—'}
-            </dd>
-          </div>
+          {!isImmediate && (
+            <div>
+              <dt className="text-gray-500 mb-1">Очаквана доставка</dt>
+              <dd className="font-semibold text-gray-900">
+                {expectedDeliveryDate ?? '—'}
+              </dd>
+            </div>
+          )}
           {nextRenewalDate && (
             <div>
               <dt className="text-gray-500 mb-1">Следващо подновяване</dt>
@@ -215,7 +224,31 @@ export default async function OrderDetailPage({
             </div>
           )}
         </dl>
+        {isImmediate && deliverByDate && (
+          <p className="mt-4 text-sm font-semibold text-gray-900">
+            Очаквана доставка: до {deliverByDate}
+          </p>
+        )}
       </div>
+
+      {/* Special box: what is in it */}
+      {isImmediate && orderItems.length > 0 && (
+        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">
+          <h2 className="text-lg font-bold text-gray-900 mb-4">Съдържание на кутията</h2>
+          <ul className="text-sm text-gray-700 space-y-1">
+            {orderItems.map((item) => (
+              <li key={item.id}>
+                {formatItemLine({
+                  productName: item.product_name,
+                  variantLabel: item.variant_label,
+                  size: item.size,
+                  quantity: item.quantity,
+                })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Cancel request */}
       {canCancel && (

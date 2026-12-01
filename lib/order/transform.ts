@@ -16,6 +16,7 @@ import type {
 import type { ShippingAddressSnapshot } from '@/lib/supabase/types';
 import type { PriceInfo } from '@/lib/catalog';
 import { sortWithOtherAtEnd } from '@/lib/catalog';
+import { isImmediateOrderType } from './immediate';
 
 // ============================================================================
 // Address Transformation
@@ -181,8 +182,9 @@ export function transformOrderToApiRequest(input: OrderUserInput): OrderApiReque
     request.speedyOffice = input.speedyOffice;
   }
 
-  // Preferences (only if personalization is wanted)
-  if (input.wantsPersonalization) {
+  // Preferences (only if personalization is wanted; never for immediate orders)
+  const isImmediate = isImmediateOrderType(input.orderType);
+  if (input.wantsPersonalization && !isImmediate) {
     request.preferences = {
       sports: sortWithOtherAtEnd(input.sports),
       sportOther: input.sportOther.trim() || undefined,
@@ -208,17 +210,26 @@ export function transformOrderToApiRequest(input: OrderUserInput): OrderApiReque
     request.promoCode = input.promoCode;
   }
 
-  // Conversion token
-  if (input.conversionToken) {
+  // Conversion token (never for immediate orders)
+  if (input.conversionToken && !isImmediate) {
     request.conversionToken = input.conversionToken;
   }
 
-  // Delivery cycle
-  if (input.deliveryCycleId) {
+  // Delivery cycle (immediate orders have none)
+  if (input.deliveryCycleId && !isImmediate) {
     request.deliveryCycleId = input.deliveryCycleId;
   }
   if (input.orderType) {
     request.orderType = input.orderType;
+  }
+
+  // Special box: the server takes the items from the reservation
+  if (isImmediate) {
+    if (input.editionSlug) request.editionSlug = input.editionSlug;
+    if (input.orderType === 'immediate-self-pick' && input.reservationId) {
+      request.reservationId = input.reservationId;
+    }
+    request.comment = input.editionComment;
   }
 
   // Admin: on-behalf ordering
@@ -370,4 +381,15 @@ export const INITIAL_ORDER_INPUT: OrderUserInput = {
 
   // Admin: on-behalf ordering
   onBehalfOfUserId: null,
+
+  // Special box
+  editionSlug: null,
+  editionName: null,
+  editionMode: null,
+  editionTier: null,
+  editionItems: [],
+  editionComment: '',
+  editionDeliveryWorkingDays: null,
+  reservationId: null,
+  reservationExpiresAt: null,
 };
