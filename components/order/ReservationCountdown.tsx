@@ -8,8 +8,6 @@ import { editionDraftKey } from '@/lib/editions/wizard';
 interface ReservationCountdownProps {
   /** The reserved items turned out to be taken while re-reserving */
   onSoldOut: (error: string, soldOut: SoldOutItem[]) => void;
-  /** Tells the checkout that a renewal is in flight (confirming is held back meanwhile) */
-  onRenewingChange: (renewing: boolean) => void;
   /** True while the order is being sent: no renewal may start then */
   disabled: boolean;
 }
@@ -26,10 +24,11 @@ function formatRemaining(ms: number): string {
  * the items are held. When the time is up the order can still go through if the
  * items are still free, and "Запази отново" holds them again.
  */
-export default function ReservationCountdown({ onSoldOut, onRenewingChange, disabled }: ReservationCountdownProps) {
+export default function ReservationCountdown({ onSoldOut, disabled }: ReservationCountdownProps) {
   const expiresAt = useOrderStore((s) => s.reservationExpiresAt);
+  // The renewal lock lives in the store: it survives leaving and returning to the checkout
+  const renewing = useOrderStore((s) => s.reservationRenewing !== null);
   const [now, setNow] = useState(() => Date.now());
-  const [renewing, setRenewing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const expiresMs = expiresAt ? new Date(expiresAt).getTime() : NaN;
@@ -47,11 +46,11 @@ export default function ReservationCountdown({ onSoldOut, onRenewingChange, disa
 
   async function renew() {
     const state = useOrderStore.getState();
+    if (state.reservationRenewing) return;
     if (!state.editionSlug || !state.editionTier || state.editionItems.length === 0) return;
     // The box this renewal is for: if it changes while we wait, the answer is not applied
     const draftKey = editionDraftKey(state);
-    setRenewing(true);
-    onRenewingChange(true);
+    const lock = state.startRenewal();
     setError(null);
     const result = await reserveBox(state.editionSlug, {
       tier: state.editionTier,
@@ -59,8 +58,7 @@ export default function ReservationCountdown({ onSoldOut, onRenewingChange, disa
       sizeLower: state.editionSizeLower,
       items: state.editionItems,
     });
-    setRenewing(false);
-    onRenewingChange(false);
+    useOrderStore.getState().finishRenewal(lock);
     if (editionDraftKey(useOrderStore.getState()) !== draftKey) return;
 
     if (result.ok) {

@@ -23,9 +23,13 @@ export interface ReservationMade {
   items: EditionItemInput[];
 }
 
-export type ReserveResult =
+export type ReserveResult = (
   | { ok: true; reservation: ReservationMade }
-  | { ok: false; error: string; soldOut: SoldOutItem[] };
+  | { ok: false; error: string; soldOut: SoldOutItem[] }
+) & {
+  /** Numbers the requests of this tab in the order they were made (see releaseIfLatest) */
+  requestId: number;
+};
 
 const NETWORK_ERROR = 'Няма връзка със сървъра. Опитай отново.';
 
@@ -34,21 +38,42 @@ const NETWORK_ERROR = 'Няма връзка със сървъра. Опитай
  * the answer of an older request can then never arrive after (and overwrite) a newer one.
  */
 let reservationQueue: Promise<unknown> = Promise.resolve();
+let lastRequestId = 0;
 
 /** Reserve a whole box. Never throws: a failure is returned as `{ ok: false }`. */
 export function reserveBox(
   slug: string,
   box: { tier: EditionTier; sizeUpper: string; sizeLower: string; items: EditionItemInput[] },
 ): Promise<ReserveResult> {
-  const run = reservationQueue.then(() => sendReservation(slug, box));
+  const requestId = ++lastRequestId;
+  const run = reservationQueue.then(async () => ({ ...(await sendReservation(slug, box)), requestId }));
   reservationQueue = run;
   return run;
+}
+
+/**
+ * Give back the hold of a request whose answer nobody uses any more (the customer left the page).
+ * Skipped when a newer request was made meanwhile: the visitor has one hold, and that
+ * newer request replaces or owns it.
+ */
+export function releaseIfLatest(slug: string, requestId: number): void {
+  reservationQueue = reservationQueue.then(async () => {
+    if (requestId !== lastRequestId) return;
+    try {
+      await fetch(`/api/editions/${encodeURIComponent(slug)}/reservation`, { method: 'DELETE' });
+    } catch {
+      // the hold runs out by itself after 15 minutes
+    }
+  });
 }
 
 async function sendReservation(
   slug: string,
   box: { tier: EditionTier; sizeUpper: string; sizeLower: string; items: EditionItemInput[] },
-): Promise<ReserveResult> {
+): Promise<
+  | { ok: true; reservation: ReservationMade }
+  | { ok: false; error: string; soldOut: SoldOutItem[] }
+> {
   try {
     const response = await fetch(`/api/editions/${encodeURIComponent(slug)}/reservation`, {
       method: 'POST',

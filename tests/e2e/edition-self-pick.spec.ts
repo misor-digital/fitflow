@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { confirmOrder, fillDetailsStep, login, testDb } from './helpers';
-import { customer } from './test-data';
+import { customer, PASSWORD } from './test-data';
 
 /**
  * The "Избери сам" journey of a special box: the edition page and its wizard,
@@ -634,18 +634,138 @@ test.describe('"Избери сам": special box', () => {
     await expect(page.getByRole('button', { name: 'Запази отново' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeEnabled();
 
-    // The answer takes a while
+    // The answer is held back until both buttons have been seen disabled (no timing window)
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     await page.route('**/api/editions/*/reservation', async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await gate;
       await route.continue();
     });
     await page.getByRole('button', { name: 'Запази отново' }).click();
     await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Запази отново' })).toBeDisabled();
 
+    // Leaving the checkout and coming back before the answer does not unlock the order
+    await page.getByRole('link', { name: 'Редактирай' }).click();
+    await expect(page).toHaveURL(new RegExp(`/box/special/${shop.slug}$`));
+    await page.goBack();
+    await expect(page).toHaveURL(/\/order\?edition=/);
+    await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeDisabled();
+
     // Once it is answered the countdown runs again and the order can be confirmed
+    release();
     await expect(page.getByText(/Продуктите са запазени за теб още \d\d:\d\d\./)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeEnabled();
+  });
+
+  test('a reservation answered after the customer left the wizard is not used and is given back', async ({ page }) => {
+    const shop = await createShop();
+
+    await openEdition(page, shop);
+    await fillStandardBox(page, shop);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/api/editions/*/reservation', async (route) => {
+      if (route.request().method() === 'POST') await gate;
+      await route.continue();
+    });
+    await page.getByRole('button', { name: CONTINUE }).click();
+    await expect(page.getByRole('button', { name: 'Запазваме продуктите…' })).toBeVisible();
+
+    // Leave through the site navigation (no page load), then let the answer arrive
+    await page.getByRole('link', { name: 'Начало' }).first().click();
+    await expect(page).toHaveURL(/\/$/);
+    release();
+
+    // The hold is given back, and nothing redirects the customer to the old checkout
+    await expect
+      .poll(async () => {
+        const { data } = await db
+          .from('inventory_reservations')
+          .select('status')
+          .eq('edition_id', (await db.from('editions').select('id').eq('slug', shop.slug).single()).data!.id);
+        return (data ?? []).map((r) => r.status);
+      })
+      .toEqual(['released']);
+    await expect(page).toHaveURL(/\/$/);
+    const state = await page.evaluate(() => JSON.parse(sessionStorage.getItem('fitflow-order-storage')!).state);
+    expect(state).toMatchObject({ orderType: null, reservationId: null });
+
+    // The normal order flow starts clean at its first step
+    await page.goto('/order');
+    await expect(page.getByRole('heading', { level: 3, name: 'Еднократна' })).toBeVisible();
+  });
+
+  test('signing in from the details step returns to the same reservation', async ({ page }) => {
+    const shop = await createShop();
+
+    await openEdition(page, shop);
+    await fillStandardBox(page, shop);
+    await page.getByRole('button', { name: CONTINUE }).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+
+    const stored = () =>
+      page.evaluate(() => {
+        const state = JSON.parse(sessionStorage.getItem('fitflow-order-storage')!).state;
+        return {
+          reservationId: state.reservationId as string,
+          orderType: state.orderType as string,
+          items: (state.editionItems as Array<{ variantId: string; quantity: number }>).map((i) => `${i.variantId}:${i.quantity}`).sort(),
+        };
+      });
+    const before = await stored();
+    expect(before.reservationId).toBeTruthy();
+
+    await page.getByRole('link', { name: 'Вход в акаунт' }).click();
+    await expect(page).toHaveURL(/\/login\?next=/);
+    await page.locator('#email').fill(customer.email);
+    await page.locator('#password').fill(PASSWORD);
+    await page.locator('button[type="submit"]').click();
+
+    // Back in the same checkout: the reservation and the selection are intact
+    await expect(page).toHaveURL(new RegExp(`/order\\?edition=${shop.slug}$`));
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+    await expect(page.getByText(/Продуктите са запазени за теб още \d\d:\d\d\./)).toBeVisible();
+    await expect(page.getByText(/Здравейте/)).toBeVisible();
+    expect(await stored()).toEqual(before);
+  });
+
+  test('the login page follows only a path on this site', async ({ page }) => {
+    await page.goto(`/login?next=${encodeURIComponent('//evil.example.com/x')}`);
+    await page.locator('#email').fill(customer.email);
+    await page.locator('#password').fill(PASSWORD);
+    await page.locator('button[type="submit"]').click();
+    await page.waitForURL((url) => url.pathname === '/');
+    expect(new URL(page.url()).hostname).not.toBe('evil.example.com');
+  });
+
+  test('the product dialog keeps the keyboard focus inside and gives it back when closed', async ({ page }) => {
+    const shop = await createShop();
+
+    await openEdition(page, shop);
+    await tierCard(page, 'Стандартна').click();
+
+    const more = card(page, shop.snacks, shop.snackA).getByRole('button', { name: 'Повече' });
+    await more.click();
+    const dialog = page.getByRole('dialog', { name: shop.snackA });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute('aria-modal', 'true');
+    await expect(dialog.getByRole('button', { name: 'Затвори' })).toBeFocused();
+
+    const focusIsInside = () => page.evaluate(() => !!document.activeElement?.closest('dialog'));
+    for (const key of ['Tab', 'Tab', 'Shift+Tab']) {
+      await page.keyboard.press(key);
+      expect(await focusIsInside()).toBe(true);
+    }
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(more).toBeFocused();
   });
 
   test('an expired reservation shows the notice and "Запази отново" holds the items again', async ({ page }) => {
