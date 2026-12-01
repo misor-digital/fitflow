@@ -68,7 +68,8 @@ export async function PATCH(
     // 6. Perform update
     let updated;
     try {
-      updated = await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
+      // Pass the status validated above: an immediate order that moved on meanwhile is refused (409)
+      updated = await updateOrderStatus(orderId, newStatus, session.userId, notes || null, order.status);
     } catch (err) {
       // The order's state refuses the change (cancelled, already shipped, or changed since it was read)
       if (err instanceof OrderStatusConflictError) {

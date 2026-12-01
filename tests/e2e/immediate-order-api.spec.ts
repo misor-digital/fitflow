@@ -554,8 +554,9 @@ test.describe('immediate orders', () => {
       expect(placed.status(), await placed.text()).toBe(201);
       const { orderId } = await placed.json();
 
-      expect((await db.from('orders').update({ status: 'delivered' }).eq('id', orderId)).error).toBeNull();
-      expect((await db.from('orders').update({ status: 'refunded' }).eq('id', orderId)).error).toBeNull();
+      for (const status of ['confirmed', 'processing', 'shipped', 'delivered', 'refunded']) {
+        expect((await db.from('orders').update({ status }).eq('id', orderId)).error, status).toBeNull();
+      }
 
       expect(await movementsOf(variantIds(box), 'cancellation')).toHaveLength(0);
       expect(await stockOf(variantIds(box))).toEqual({ [box.a1]: 1, [box.a2]: 4, [box.b1]: 4 });
@@ -695,6 +696,90 @@ test.describe('immediate orders', () => {
       const [order] = await ordersOf(box);
       expect(order).toMatchObject({ user_id: userId, address_id: saved.id });
       expect(order.shipping_address.street_address).toBe(street);
+    } finally {
+      await customerSession?.dispose();
+      await cleanUp(box);
+      await db.auth.admin.deleteUser(userId);
+    }
+  });
+
+  test('an immediate order can only move forward, so a stale update cannot reopen a shipped order for cancellation', async ({ visitor }) => {
+    const box = await createBox();
+    try {
+      const guest = await visitor();
+      const placed = await placeOrder(guest, box, await reserve(guest, box, [box.a2, box.b1]));
+      expect(placed.status(), await placed.text()).toBe(201);
+      const { orderId } = await placed.json();
+      const setStatus = (status: string) => db.from('orders').update({ status }).eq('id', orderId);
+      const statusNow = async () => (await db.from('orders').select('status').eq('id', orderId).single()).data!.status;
+
+      // Steps that skip ahead are refused, and so is every step back
+      expect((await setStatus('shipped')).error?.message).toContain('INVALID_TRANSITION');
+      expect((await setStatus('delivered')).error?.message).toContain('INVALID_TRANSITION');
+      expect((await setStatus('confirmed')).error).toBeNull();
+      expect((await setStatus('confirmed')).error).toBeNull(); // same status: nothing to guard
+      expect((await setStatus('pending')).error?.message).toContain('INVALID_TRANSITION');
+      expect((await setStatus('processing')).error).toBeNull();
+      expect((await setStatus('shipped')).error).toBeNull();
+
+      // A delayed "confirmed -> processing" that resumes after the order shipped is refused...
+      expect((await setStatus('processing')).error?.message).toContain('INVALID_TRANSITION');
+      expect((await setStatus('confirmed')).error?.message).toContain('INVALID_TRANSITION');
+      expect(await statusNow()).toBe('shipped');
+
+      // ...so the order never reaches a state from which cancelling would restock shipped items
+      expect((await setStatus('cancelled')).error?.message).toContain('ORDER_NOT_CANCELLABLE');
+      expect(await statusNow()).toBe('shipped');
+      expect(await movementsOf(variantIds(box), 'cancellation')).toHaveLength(0);
+      expect(await stockOf(variantIds(box))).toEqual({ [box.a1]: 1, [box.a2]: 4, [box.b1]: 4 });
+
+      expect((await setStatus('delivered')).error).toBeNull();
+      expect((await setStatus('shipped')).error?.message).toContain('INVALID_TRANSITION');
+      expect((await setStatus('refunded')).error).toBeNull();
+      expect((await setStatus('delivered')).error?.message).toContain('INVALID_TRANSITION');
+      expect(await statusNow()).toBe('refunded');
+    } finally {
+      await cleanUp(box);
+    }
+  });
+
+  test('two delivery confirmations of the same immediate order both succeed', async ({ page, playwright, baseURL }) => {
+    const box = await createBox();
+    const email = `dostavka.${uniqueSuffix()}@fitflow.test`;
+    const { data: created, error: createError } = await db.auth.admin.createUser({
+      email,
+      password: PASSWORD,
+      email_confirm: true,
+    });
+    expect(createError).toBeNull();
+    const userId = created.user!.id;
+    let customerSession: APIRequestContext | undefined;
+    try {
+      await login(page, email);
+      customerSession = await playwright.request.newContext({
+        baseURL,
+        storageState: await page.context().storageState(),
+        extraHTTPHeaders: { 'x-forwarded-for': '10.77.8.10', origin: new URL(baseURL!).origin },
+      });
+      const placed = await placeOrder(customerSession, box, await reserve(customerSession, box, [box.a2, box.b1]), {
+        isGuest: false,
+        email,
+      });
+      expect(placed.status(), await placed.text()).toBe(201);
+      const { orderId } = await placed.json();
+      for (const status of ['confirmed', 'processing', 'shipped']) {
+        expect((await db.from('orders').update({ status }).eq('id', orderId)).error, status).toBeNull();
+      }
+
+      const [first, second] = await Promise.all([
+        customerSession.patch(`/api/order/${orderId}/confirm-delivery`),
+        customerSession.patch(`/api/order/${orderId}/confirm-delivery`),
+      ]);
+      expect([first.status(), second.status()]).toEqual([200, 200]);
+      const { data: row } = await db.from('orders').select('status').eq('id', orderId).single();
+      expect(row!.status).toBe('delivered');
+      const { data: history } = await db.from('order_status_history').select('to_status').eq('order_id', orderId).eq('to_status', 'delivered');
+      expect(history).toHaveLength(1);
     } finally {
       await customerSession?.dispose();
       await cleanUp(box);

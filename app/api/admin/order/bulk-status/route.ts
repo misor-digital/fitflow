@@ -68,7 +68,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
           continue;
         }
 
-        await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
+        await updateOrderStatus(orderId, newStatus, session.userId, notes || null, order.status);
         results.push({ id: orderId, success: true });
       } catch (err) {
         // The order's state refuses the change: report it per order, with status 409
