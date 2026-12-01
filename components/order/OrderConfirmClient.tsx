@@ -17,10 +17,16 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
   const router = useRouter();
   const [hydrated, setHydrated] = useState(false);
   const boxType = useOrderStore((s) => s.boxType);
+  const promoCode = useOrderStore((s) => s.promoCode);
   const orderType = useOrderStore((s) => s.orderType);
+  const [promoPrices, setPromoPrices] = useState<{ code: string; map: PricesMap } | null>(null);
+  const [promoPriceErrorFor, setPromoPriceErrorFor] = useState<string | null>(null);
   const { submit, isSubmitting, submitError } = useOrderSubmit();
 
   const isRevealedBox = orderType === 'onetime-revealed';
+  const activePromoPrices = promoPrices?.code === promoCode ? promoPrices.map : null;
+  const prices = activePromoPrices ?? initialPrices;
+  const promoPriceError = !!promoCode && promoPriceErrorFor === promoCode;
 
   // Hydration guard
   useEffect(() => {
@@ -46,11 +52,39 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
   }, [hydrated, boxType, router]);
 
   useEffect(() => {
+    if (!hydrated || !promoCode || promoPrices?.code === promoCode) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch(
+          `/api/catalog?type=prices&promoCode=${encodeURIComponent(promoCode)}`,
+        );
+        if (!response.ok) throw new Error('Неуспешно зареждане на промоционалните цени.');
+
+        const data = (await response.json()) as { prices?: PricesMap };
+        if (!data.prices) throw new Error('Липсват промоционалните цени.');
+
+        if (!cancelled) setPromoPrices({ code: promoCode, map: data.prices });
+      } catch (error) {
+        if (!cancelled) {
+          console.error('Error loading promotional order prices:', error);
+          setPromoPriceErrorFor(promoCode);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, promoCode, promoPrices]);
+
+  useEffect(() => {
     if (isSubmitting) return;
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [isSubmitting]);
 
-  if (!hydrated || !boxType) {
+  if (!hydrated || !boxType || (promoCode && !activePromoPrices && !promoPriceError)) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin w-8 h-8 border-4 border-[var(--color-brand-orange)] border-t-transparent rounded-full" />
@@ -58,10 +92,24 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
     );
   }
 
+  if (promoPriceError) {
+    return (
+      <div role="alert" className="max-w-xl mx-auto p-6 text-center text-red-700">
+        <p>Не успяхме да заредим промоционалните цени. Върни се към поръчката и опитай отново.</p>
+        <button
+          onClick={() => router.push('/order')}
+          className="mt-4 rounded-full bg-[var(--color-brand-orange)] px-6 py-3 font-semibold text-white"
+        >
+          Назад към поръчката
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-3xl mx-auto px-4 py-8">
       <OrderStepConfirm
-        prices={initialPrices}
+        prices={prices}
         catalogData={catalogData}
         onBack={() => router.push('/order')}
         onEdit={() => router.push('/order')}
