@@ -150,6 +150,15 @@ export default function ConversionFlow({
         deliveryMethod: currentInput.deliveryMethod,
         speedyOffice: currentInput.speedyOffice,
         onBehalfOfUserId: currentInput.onBehalfOfUserId,
+        editionSlug: currentInput.editionSlug,
+        editionName: currentInput.editionName,
+        editionMode: currentInput.editionMode,
+        editionTier: currentInput.editionTier,
+        editionItems: currentInput.editionItems,
+        editionComment: currentInput.editionComment,
+        editionDeliveryWorkingDays: currentInput.editionDeliveryWorkingDays,
+        reservationId: currentInput.reservationId,
+        reservationExpiresAt: currentInput.reservationExpiresAt,
       });
 
       const response = await fetch('/api/order', {

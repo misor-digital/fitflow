@@ -23,6 +23,7 @@ export type {
 
   // User input
   OrderUserInput,
+  EditionItemInput,
 
   // Derived state
   OrderStep,

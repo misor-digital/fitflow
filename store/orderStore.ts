@@ -8,11 +8,14 @@
  * should be computed using functions from @/lib/order/derived
  */
 
+import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import type { BoxTypeId, UserInput } from '@/lib/catalog';
-import type { OrderUserInput, OrderStep, AddressInput, DeliveryMethod, SpeedyOfficeSelection } from '@/lib/order';
+import type { OrderUserInput, OrderStep, AddressInput, DeliveryMethod, SpeedyOfficeSelection, EditionItemInput } from '@/lib/order';
 import { INITIAL_ORDER_INPUT } from '@/lib/order';
+import { TIER_BOX_TYPE } from '@/lib/editions/tiers';
+import type { EditionTier } from '@/lib/supabase/types';
 
 /**
  * Order store state and actions
@@ -59,6 +62,29 @@ interface OrderStore extends OrderUserInput {
 
   // Admin: on-behalf ordering
   setOnBehalfOfUserId: (id: string | null) => void;
+
+  // Special box ("Специални кутии")
+  /** Start (or resume) building a box of this edition; a draft of another edition is dropped */
+  enterEdition: (edition: { slug: string; name: string; deliveryWorkingDays: number }) => void;
+  /** Change the draft; a change to the tier, sizes or items makes the old reservation stale */
+  updateEditionDraft: (draft: {
+    tier?: EditionTier | null;
+    items?: EditionItemInput[];
+    comment?: string;
+    sizeUpper?: string;
+    sizeLower?: string;
+  }) => void;
+  setReservation: (reservationId: string | null, expiresAt: string | null) => void;
+  /** A reservation was made: from now on the store describes an immediate order */
+  applyEditionReservation: (reservation: {
+    reservationId: string;
+    expiresAt: string;
+    tier: EditionTier;
+    sizeUpper: string | null;
+    sizeLower: string | null;
+    items: EditionItemInput[];
+  }) => void;
+  clearEdition: () => void;
 
   // Navigation
   setStep: (step: OrderStep) => void;
@@ -150,6 +176,84 @@ export const useOrderStore = create<OrderStore>()(
       // Admin: on-behalf ordering
       setOnBehalfOfUserId: (id) => set({ onBehalfOfUserId: id }),
 
+      // Special box
+      enterEdition: (edition) =>
+        set((state) => ({
+          editionSlug: edition.slug,
+          editionName: edition.name,
+          editionMode: 'self_pick' as const,
+          editionDeliveryWorkingDays: edition.deliveryWorkingDays,
+          // A conversion overrides the box and the price: it never mixes with a special box
+          conversionToken: null,
+          ...(state.editionSlug === edition.slug
+            ? {}
+            : {
+                editionTier: null,
+                editionItems: [],
+                editionComment: '',
+                reservationId: null,
+                reservationExpiresAt: null,
+                sizeUpper: '',
+                sizeLower: '',
+              }),
+        })),
+      updateEditionDraft: (draft) =>
+        set((state) => {
+          const next: Partial<OrderStore> = {};
+          let changesContents = false;
+          if (draft.tier !== undefined) {
+            next.editionTier = draft.tier;
+            changesContents = true;
+          }
+          if (draft.items !== undefined) {
+            next.editionItems = draft.items;
+            changesContents = true;
+          }
+          if (draft.sizeUpper !== undefined) {
+            next.sizeUpper = draft.sizeUpper;
+            changesContents = true;
+          }
+          if (draft.sizeLower !== undefined) {
+            next.sizeLower = draft.sizeLower;
+            changesContents = true;
+          }
+          if (draft.comment !== undefined) next.editionComment = draft.comment;
+          if (changesContents && (state.reservationId || state.reservationExpiresAt)) {
+            next.reservationId = null;
+            next.reservationExpiresAt = null;
+          }
+          return next;
+        }),
+      setReservation: (reservationId, expiresAt) =>
+        set({ reservationId, reservationExpiresAt: expiresAt }),
+      applyEditionReservation: (reservation) =>
+        set({
+          boxType: TIER_BOX_TYPE[reservation.tier] as BoxTypeId,
+          orderType: 'immediate-self-pick',
+          deliveryCycleId: null,
+          conversionToken: null,
+          wantsPersonalization: false,
+          editionMode: 'self_pick',
+          editionTier: reservation.tier,
+          sizeUpper: reservation.sizeUpper ?? '',
+          sizeLower: reservation.sizeLower ?? '',
+          editionItems: reservation.items,
+          reservationId: reservation.reservationId,
+          reservationExpiresAt: reservation.expiresAt,
+        }),
+      clearEdition: () =>
+        set({
+          editionSlug: null,
+          editionName: null,
+          editionMode: null,
+          editionTier: null,
+          editionItems: [],
+          editionComment: '',
+          editionDeliveryWorkingDays: null,
+          reservationId: null,
+          reservationExpiresAt: null,
+        }),
+
       // Navigation
       setStep: (step) => set({ currentStep: step }),
       goToNextStep: () => {
@@ -205,7 +309,29 @@ function mapStoreToInput(store: OrderStore): OrderUserInput {
     deliveryCycleId: store.deliveryCycleId,
     orderType: store.orderType,
     onBehalfOfUserId: store.onBehalfOfUserId,
+    editionSlug: store.editionSlug,
+    editionName: store.editionName,
+    editionMode: store.editionMode,
+    editionTier: store.editionTier,
+    editionItems: store.editionItems,
+    editionComment: store.editionComment,
+    editionDeliveryWorkingDays: store.editionDeliveryWorkingDays,
+    reservationId: store.reservationId,
+    reservationExpiresAt: store.reservationExpiresAt,
   };
+}
+
+/**
+ * Whether the persisted order state has been read from sessionStorage.
+ * False on the server and during the first client render, so that pages that
+ * show stored values render the same HTML on both and fill in afterwards.
+ */
+export function useOrderStoreHydrated(): boolean {
+  return useSyncExternalStore(
+    (onChange) => useOrderStore.persist.onFinishHydration(() => onChange()),
+    () => useOrderStore.persist.hasHydrated(),
+    () => false,
+  );
 }
 
 /**

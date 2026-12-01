@@ -1,0 +1,360 @@
+'use client';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import type { EditionStorefront } from '@/lib/data/edition-storefront';
+import type { EditionItemInput } from '@/lib/order/types';
+import type { PricesMap } from '@/lib/catalog';
+import type { EditionTier } from '@/lib/supabase/types';
+import { useOrderStore, useOrderStoreHydrated } from '@/store/orderStore';
+import { reserveBox, soldOutNames } from '@/lib/editions/reservation-client';
+import {
+  SOLD_OUT_NOTICE_KEY,
+  indexVariants,
+  pruneItems,
+  soldOutMessage,
+  toEditionItem,
+} from '@/lib/editions/wizard';
+import TierPicker from './TierPicker';
+import SizePicker from './SizePicker';
+import SlotSection, { type SectionLock } from './SlotSection';
+
+interface EditionPageProps {
+  storefront: EditionStorefront;
+  prices: PricesMap;
+}
+
+const COMMENT_MAX_LENGTH = 2000;
+const LIMIT_MESSAGE_MS = 4000;
+
+/** Same variants with the same quantities (names are ignored). */
+function sameQuantities(a: EditionItemInput[], b: EditionItemInput[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((item, i) => item.variantId === b[i].variantId && item.quantity === b[i].quantity)
+  );
+}
+
+/**
+ * The edition page: choose standard or premium, give sizes when the box has
+ * clothing, fill every slot from stock, write a comment and continue to
+ * reservation and checkout. The choices live in the order store, so going back
+ * from checkout shows the wizard as it was.
+ */
+export default function EditionPage({ storefront: initialStorefront, prices }: EditionPageProps) {
+  const router = useRouter();
+  const hydrated = useOrderStoreHydrated();
+  const [storefront, setStorefront] = useState(initialStorefront);
+  const { edition } = storefront;
+
+  const storeSlug = useOrderStore((s) => s.editionSlug);
+  const storeTier = useOrderStore((s) => s.editionTier);
+  const storeItems = useOrderStore((s) => s.editionItems);
+  const storeSizeUpper = useOrderStore((s) => s.sizeUpper);
+  const storeSizeLower = useOrderStore((s) => s.sizeLower);
+  const comment = useOrderStore((s) => s.editionComment);
+  const promoCode = useOrderStore((s) => s.promoCode);
+
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reserving, setReserving] = useState(false);
+  const [limitCategory, setLimitCategory] = useState<string | null>(null);
+  const [promoPrices, setPromoPrices] = useState<PricesMap>(prices);
+  const noticeRead = useRef(false);
+
+  // The prices with the customer's promo code, like the order flow shows them
+  useEffect(() => {
+    if (!promoCode) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/catalog?type=prices&promoCode=${encodeURIComponent(promoCode)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && data.prices) setPromoPrices(data.prices);
+      } catch {
+        // keep the current prices on a network error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [promoCode]);
+  const shownPrices = promoCode ? promoPrices : prices;
+
+  // Start (or resume) this edition's draft once the stored state is read
+  useEffect(() => {
+    if (!hydrated) return;
+    useOrderStore.getState().enterEdition({
+      slug: edition.slug,
+      name: edition.name,
+      deliveryWorkingDays: edition.deliveryWorkingDays,
+    });
+  }, [hydrated, edition.slug, edition.name, edition.deliveryWorkingDays]);
+
+  // Items sold out at checkout: say so once
+  useEffect(() => {
+    if (!hydrated || noticeRead.current) return;
+    noticeRead.current = true;
+    try {
+      const raw = sessionStorage.getItem(SOLD_OUT_NOTICE_KEY);
+      if (!raw) return;
+      sessionStorage.removeItem(SOLD_OUT_NOTICE_KEY);
+      const names: unknown = JSON.parse(raw);
+      if (Array.isArray(names) && names.length > 0) {
+        const message = soldOutMessage(names.filter((n): n is string => typeof n === 'string'));
+        queueMicrotask(() => setNotice(message));
+      }
+    } catch {
+      // an unreadable notice is not worth showing
+    }
+  }, [hydrated]);
+
+  const sameEdition = hydrated && storeSlug === edition.slug;
+  const tierData = (sameEdition && storefront.tiers.find((t) => t.tier === storeTier)) || null;
+  const needsSizes = tierData?.needsSizes ?? false;
+  const sizeUpper = sameEdition && needsSizes ? storeSizeUpper : '';
+  const sizeLower = sameEdition && needsSizes ? storeSizeLower : '';
+  const sizesChosen = !needsSizes || (Boolean(sizeUpper) && Boolean(sizeLower));
+
+  const index = useMemo(() => indexVariants(storefront), [storefront]);
+  const items = useMemo(
+    () => (sameEdition ? pruneItems(storeItems, tierData, sizeUpper, sizeLower, index) : []),
+    [sameEdition, storeItems, tierData, sizeUpper, sizeLower, index],
+  );
+
+  // Drop what is no longer valid (a sold-out variant that was removed, a size that changed ...)
+  useEffect(() => {
+    if (!sameEdition) return;
+    const state = useOrderStore.getState();
+    if (state.editionSlug === edition.slug && !sameQuantities(state.editionItems, items)) {
+      state.updateEditionDraft({ items });
+    }
+  }, [sameEdition, items, edition.slug]);
+
+  // The "you can choose up to N" message goes away by itself
+  useEffect(() => {
+    if (!limitCategory) return;
+    const timer = setTimeout(() => setLimitCategory(null), LIMIT_MESSAGE_MS);
+    return () => clearTimeout(timer);
+  }, [limitCategory]);
+
+  const quantities = useMemo(() => new Map(items.map((i) => [i.variantId, i.quantity])), [items]);
+
+  function countIn(categoryId: string, list: EditionItemInput[] = items): number {
+    return list.reduce(
+      (sum, item) => (index.get(item.variantId)?.category.id === categoryId ? sum + item.quantity : sum),
+      0,
+    );
+  }
+
+  const complete =
+    tierData !== null &&
+    sizesChosen &&
+    tierData.slots.every((slot) => countIn(slot.categoryId) === slot.quantity);
+
+  const lock: SectionLock = !tierData ? 'tier' : !sizesChosen ? 'size' : null;
+  // Before a tier is chosen the sections of the first tier are shown, dimmed
+  const shownSlots = (tierData ?? storefront.tiers[0])?.slots ?? [];
+
+  function commitItems(next: EditionItemInput[]) {
+    useOrderStore.getState().updateEditionDraft({ items: next });
+  }
+
+  function selectTier(tier: EditionTier) {
+    if (tier === storeTier) return;
+    const next = storefront.tiers.find((t) => t.tier === tier) ?? null;
+    const keepSizes = next?.needsSizes ?? false;
+    const nextUpper = keepSizes ? storeSizeUpper : '';
+    const nextLower = keepSizes ? storeSizeLower : '';
+    useOrderStore.getState().updateEditionDraft({
+      tier,
+      sizeUpper: nextUpper,
+      sizeLower: nextLower,
+      items: pruneItems(items, next, nextUpper, nextLower, index),
+    });
+  }
+
+  function changeSize(part: 'upper' | 'lower', size: string) {
+    const nextUpper = part === 'upper' ? size : sizeUpper;
+    const nextLower = part === 'lower' ? size : sizeLower;
+    useOrderStore.getState().updateEditionDraft({
+      sizeUpper: nextUpper,
+      sizeLower: nextLower,
+      items: pruneItems(items, tierData, nextUpper, nextLower, index),
+    });
+  }
+
+  function setQuantity(variantId: string, quantity: number) {
+    const location = index.get(variantId);
+    if (!location) return;
+    const others = items.filter((i) => i.variantId !== variantId);
+    if (quantity <= 0) return commitItems(others);
+    const entry = toEditionItem(location, quantity);
+    const exists = items.some((i) => i.variantId === variantId);
+    commitItems(exists ? items.map((i) => (i.variantId === variantId ? entry : i)) : [...others, entry]);
+  }
+
+  function selectVariant(variantId: string) {
+    const location = index.get(variantId);
+    const slot = tierData?.slots.find((s) => s.categoryId === location?.category.id);
+    if (!location || !slot) return;
+
+    if ((quantities.get(variantId) ?? 0) > 0) return setQuantity(variantId, 0);
+
+    // One place: the new choice replaces the old one
+    if (slot.quantity === 1) {
+      const kept = items.filter((i) => index.get(i.variantId)?.category.id !== slot.categoryId);
+      return commitItems([...kept, toEditionItem(location, 1)]);
+    }
+
+    if (countIn(slot.categoryId) >= slot.quantity) return setLimitCategory(slot.categoryId);
+    if (location.variant.available < 1) return;
+    setQuantity(variantId, 1);
+  }
+
+  function stepVariant(variantId: string, delta: 1 | -1) {
+    const location = index.get(variantId);
+    const slot = tierData?.slots.find((s) => s.categoryId === location?.category.id);
+    if (!location || !slot) return;
+    const quantity = quantities.get(variantId) ?? 0;
+
+    if (delta < 0) return setQuantity(variantId, quantity - 1);
+    if (countIn(slot.categoryId) >= slot.quantity) return setLimitCategory(slot.categoryId);
+    if (quantity >= location.variant.available) return;
+    setQuantity(variantId, quantity + 1);
+  }
+
+  async function reloadStorefront() {
+    try {
+      const response = await fetch(`/api/editions/${encodeURIComponent(edition.slug)}`, { cache: 'no-store' });
+      if (response.ok) setStorefront(await response.json());
+    } catch {
+      // the page keeps what it has; the next try will say again
+    }
+  }
+
+  async function handleContinue() {
+    if (!complete || !tierData || reserving) return;
+    setReserving(true);
+    setError(null);
+    setNotice(null);
+
+    const result = await reserveBox(edition.slug, { tier: tierData.tier, sizeUpper, sizeLower, items });
+    if (result.ok) {
+      useOrderStore.getState().applyEditionReservation(result.reservation);
+      router.push(`/order?edition=${encodeURIComponent(edition.slug)}`);
+      return;
+    }
+
+    setReserving(false);
+    if (result.soldOut.length > 0) {
+      const gone = new Set(result.soldOut.map((s) => s.variantId));
+      commitItems(items.filter((i) => !gone.has(i.variantId)));
+      setNotice(soldOutMessage(soldOutNames(result.soldOut)));
+      await reloadStorefront();
+    } else {
+      setError(result.error);
+    }
+  }
+
+  return (
+    <div data-edition-preset={edition.preset} className="bg-white text-[var(--edition-ink)]">
+      <section className="bg-[var(--edition-ink)] px-4 pb-12 pt-28 sm:px-5 sm:pb-16 sm:pt-32">
+        <div className="mx-auto max-w-3xl text-center">
+          <h1 className="mb-4 text-3xl font-bold tracking-wide text-white sm:text-4xl md:text-5xl">{edition.name}</h1>
+          {edition.intro && <p className="mx-auto max-w-xl text-base text-white/80 sm:text-lg">{edition.intro}</p>}
+        </div>
+      </section>
+
+      <div className="mx-auto max-w-5xl space-y-8 px-4 py-10 sm:space-y-10 sm:px-5 sm:py-12">
+        {notice && (
+          <div role="alert" className="rounded-xl border-l-4 border-[var(--edition-accent)] bg-[var(--edition-accent-soft)] p-4 text-sm font-semibold text-[var(--edition-ink)]">
+            {notice}
+          </div>
+        )}
+        {error && (
+          <div role="alert" className="rounded-xl bg-red-50 p-4 text-sm font-semibold text-red-700">
+            {error}
+          </div>
+        )}
+
+        {!hydrated ? (
+          <div className="flex min-h-[40vh] items-center justify-center">
+            <div className="h-8 w-8 animate-spin rounded-full border-4 border-[var(--edition-accent)] border-t-transparent" />
+          </div>
+        ) : (
+          <>
+            <TierPicker
+              tiers={storefront.tiers}
+              selected={tierData?.tier ?? null}
+              prices={shownPrices}
+              onSelect={selectTier}
+            />
+
+            {needsSizes && (
+              <SizePicker
+                sizes={storefront.sizes}
+                sizeUpper={sizeUpper}
+                sizeLower={sizeLower}
+                onChange={changeSize}
+              />
+            )}
+
+            <div className="space-y-6">
+              {shownSlots.map((slot) => (
+                <SlotSection
+                  key={slot.categoryId}
+                  slot={slot}
+                  category={storefront.categories.find((c) => c.id === slot.categoryId)}
+                  lock={lock}
+                  count={lock === 'tier' ? 0 : countIn(slot.categoryId)}
+                  overLimit={limitCategory === slot.categoryId}
+                  sizeUpper={sizeUpper}
+                  sizeLower={sizeLower}
+                  quantities={quantities}
+                  onSelect={selectVariant}
+                  onStep={stepVariant}
+                />
+              ))}
+            </div>
+
+            <section>
+              <label htmlFor="edition-comment" className="mb-2 block text-lg font-bold text-[var(--edition-ink)]">
+                Коментар (по желание)
+              </label>
+              <textarea
+                id="edition-comment"
+                rows={3}
+                maxLength={COMMENT_MAX_LENGTH}
+                value={comment}
+                onChange={(event) => useOrderStore.getState().updateEditionDraft({ comment: event.target.value })}
+                className="w-full rounded-xl border-2 border-gray-200 bg-[var(--edition-surface)] p-3 text-sm text-gray-800 focus:border-[var(--edition-accent)] focus:outline-none"
+              />
+            </section>
+          </>
+        )}
+      </div>
+
+      <div className="sticky bottom-0 z-30 border-t border-gray-200 bg-white/95 shadow-[0_-4px_12px_rgba(0,0,0,0.08)] backdrop-blur-sm">
+        <div className="mx-auto flex max-w-5xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-semibold text-[var(--edition-ink)]">
+            {tierData?.slots.map((slot) => (
+              <li key={slot.categoryId}>
+                {slot.categoryName} {countIn(slot.categoryId)}/{slot.quantity}
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            disabled={!complete || reserving}
+            onClick={handleContinue}
+            className="rounded-full bg-[var(--edition-accent)] px-6 py-3 text-sm font-semibold uppercase tracking-wide text-white shadow-lg transition-all hover:-translate-y-0.5 hover:shadow-xl disabled:cursor-not-allowed disabled:bg-gray-300 disabled:shadow-none disabled:hover:translate-y-0 sm:px-8"
+          >
+            {reserving ? 'Запазваме продуктите…' : 'Продължи към данни за доставка'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

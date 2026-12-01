@@ -33,6 +33,14 @@ body {
   padding-top: var(--banner-h);
 }
 
+/* Special box page: accents of the edition. Presets override these per [data-edition-preset]. */
+[data-edition-preset] {
+  --edition-accent: var(--color-brand-orange);
+  --edition-accent-soft: #fff3e6;
+  --edition-ink: var(--color-brand-navy);
+  --edition-surface: #ffffff;
+}
+
 /* Hero image orientation switching */
 .hero-portrait { display: block !important; }
 .hero-landscape { display: none !important; }
