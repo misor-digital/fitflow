@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifySession } from '@/lib/auth/dal';
 import { ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
-import { getOrderById, updateOrderStatus } from '@/lib/data';
+import {
+  getOrderById,
+  updateOrderStatus,
+  OrderCancelledError,
+  ORDER_CANCELLED_MESSAGE,
+} from '@/lib/data';
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
 import type { OrderStatus } from '@/lib/supabase/types';
-import { isValidTransition, ALLOWED_TRANSITIONS } from '@/lib/order';
+import { isValidTransition, isImmediateOrderType, ALLOWED_TRANSITIONS } from '@/lib/order';
 
 // ============================================================================
 // PATCH /api/admin/order/bulk-status - Bulk update order statuses
@@ -49,6 +54,11 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
           continue;
         }
 
+        if (order.status === 'cancelled' && isImmediateOrderType(order.order_type)) {
+          results.push({ id: orderId, success: false, error: ORDER_CANCELLED_MESSAGE });
+          continue;
+        }
+
         if (!isValidTransition(order.status, newStatus)) {
           results.push({
             id: orderId,
@@ -60,8 +70,12 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
 
         await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
         results.push({ id: orderId, success: true });
-      } catch {
-        results.push({ id: orderId, success: false, error: 'Грешка при обновяване.' });
+      } catch (err) {
+        results.push({
+          id: orderId,
+          success: false,
+          error: err instanceof OrderCancelledError ? ORDER_CANCELLED_MESSAGE : 'Грешка при обновяване.',
+        });
       }
     }
 

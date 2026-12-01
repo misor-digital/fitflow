@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifySession } from '@/lib/auth/dal';
 import { ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
-import { updateOrderStatus, getOrderById, getOrderStatusHistory } from '@/lib/data';
+import {
+  updateOrderStatus,
+  getOrderById,
+  getOrderStatusHistory,
+  OrderCancelledError,
+  ORDER_CANCELLED_MESSAGE,
+} from '@/lib/data';
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
 import type { OrderStatus } from '@/lib/supabase/types';
-import { isValidTransition, ALLOWED_TRANSITIONS } from '@/lib/order';
+import { isValidTransition, isImmediateOrderType, ALLOWED_TRANSITIONS } from '@/lib/order';
 
 // ============================================================================
 // PATCH /api/admin/order/:id/status - Update order status
@@ -44,7 +50,12 @@ export async function PATCH(
       return NextResponse.json({ error: 'Поръчката не е намерена.' }, { status: 404 });
     }
 
-    // 5. Validate transition
+    // 5. A cancelled immediate order never changes status again (its stock was already returned)
+    if (order.status === 'cancelled' && isImmediateOrderType(order.order_type)) {
+      return NextResponse.json({ error: ORDER_CANCELLED_MESSAGE }, { status: 409 });
+    }
+
+    // 5b. Validate transition
     if (!isValidTransition(order.status, newStatus)) {
       return NextResponse.json(
         {
@@ -55,7 +66,16 @@ export async function PATCH(
     }
 
     // 6. Perform update
-    const updated = await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
+    let updated;
+    try {
+      updated = await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
+    } catch (err) {
+      // Another request cancelled the order between the read above and the update
+      if (err instanceof OrderCancelledError) {
+        return NextResponse.json({ error: ORDER_CANCELLED_MESSAGE }, { status: 409 });
+      }
+      throw err;
+    }
     revalidateDataTag(TAG_ORDERS);
 
     return NextResponse.json({ success: true, order: updated });

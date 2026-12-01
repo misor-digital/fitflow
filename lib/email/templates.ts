@@ -171,7 +171,7 @@ function generateDeliverySection(data: ConfirmationEmailData): string {
     <div style="background-color: ${EMAIL.sections.delivery}; padding: 20px; border-radius: 8px; margin: 20px 0;">
       <h3 style="color: ${EMAIL.colors.textHeading}; margin-top: 0;">🚚 Данни за доставка</h3>
       ${recipientHtml}
-      ${data.deliveryDate ? `<p style="margin: 5px 0;"><strong>Дата на доставка:</strong> ${formatDateLong(data.deliveryDate)}</p>` : ''}
+      ${data.deliveryDate && !data.isImmediate ? `<p style="margin: 5px 0;"><strong>Дата на доставка:</strong> ${formatDateLong(data.deliveryDate)}</p>` : ''}
       <p style="margin: 5px 0;"><strong>Цена:</strong> ${data.deliveryFeeEur != null && data.deliveryFeeEur > 0 ? safePriceEur(data.deliveryFeeEur) : 'Безплатна'}</p>
       ${addressHtml}
       ${notesHtml}
@@ -203,6 +203,43 @@ function generatePromoCodeSection(data: ConfirmationEmailData): string {
 }
 
 /**
+ * One item of an immediate box: "{product} – {variant} ({size}) ×{quantity}".
+ * Empty parts are left out, and so is "×1".
+ */
+function formatBoxItemLine(item: NonNullable<ConfirmationEmailData['boxItems']>[number]): string {
+  let line = escapeHtml(item.productName);
+  if (item.variantLabel) line += ` – ${escapeHtml(item.variantLabel)}`;
+  if (item.size) line += ` (${escapeHtml(item.size)})`;
+  if (item.quantity > 1) line += ` ×${item.quantity}`;
+  return line;
+}
+
+/**
+ * "🎁 Съдържание на кутията" section of an immediate order: the chosen items, or
+ * a note that staff choose them. Empty when there is nothing to show.
+ */
+function generateBoxContentsSection(data: ConfirmationEmailData): string {
+  if (!data.isImmediate) return '';
+
+  let contents = '';
+  if (data.staffPicks) {
+    contents = '<p style="margin: 5px 0;">Ще подберем продуктите специално за теб.</p>';
+  } else if (data.boxItems?.length) {
+    contents = data.boxItems
+      .map((item) => `<p style="margin: 5px 0;">${formatBoxItemLine(item)}</p>`)
+      .join('');
+  }
+  if (!contents) return '';
+
+  return `
+    <div style="background-color: ${EMAIL.sections.personalization}; padding: 20px; border-radius: 8px; margin: 20px 0;">
+      <h3 style="color: ${EMAIL.colors.textHeading}; margin-top: 0;">🎁 Съдържание на кутията</h3>
+      ${contents}
+    </div>
+  `;
+}
+
+/**
  * Generate confirmation email HTML
  * Unified template for both legacy conversion and standard order confirmation emails.
  * 
@@ -226,7 +263,7 @@ export function generateConfirmationEmail(
   const flavorsDisplay = data.flavors?.length ? mapToDisplayNames(data.flavors, flavorLabels) : [];
   const dietaryDisplay = data.dietary?.length ? mapToDisplayNames(data.dietary, dietaryLabels) : [];
 
-  const personalizationSection = data.wantsPersonalization
+  const personalizationSection = data.wantsPersonalization && !data.isImmediate
     ? `
       <div style="background-color: ${EMAIL.sections.personalization}; padding: 20px; border-radius: 8px; margin: 20px 0;">
         <h3 style="color: ${EMAIL.colors.textHeading}; margin-top: 0;">🎯 Твоите предпочитания</h3>
@@ -258,6 +295,23 @@ export function generateConfirmationEmail(
     `
     : '';
 
+  // Immediate orders (special boxes) ship on their own: the box line names the
+  // special box, "Доставка" replaces the cycle line, and there is no personalization
+  const boxLabel = data.isImmediate && data.editionName
+    ? `${escapeHtml(data.editionName)} – ${data.boxTypeDisplay}`
+    : data.boxTypeDisplay;
+
+  const deliveryPromiseText = [
+    data.deliveryPromise ? escapeHtml(data.deliveryPromise) : '',
+    data.deliverByDate ? `(до ${formatDateLong(data.deliverByDate)})` : '',
+  ].filter(Boolean).join(' ');
+
+  const cycleAndPersonalizationLines = data.isImmediate
+    ? `${deliveryPromiseText ? `<p style="margin: 5px 0;"><strong>Доставка:</strong> ${deliveryPromiseText}</p>` : ''}
+              ${data.comment ? `<p style="margin: 5px 0;"><strong>Коментар:</strong> ${escapeHtml(data.comment)}</p>` : ''}`
+    : `<p style="margin: 5px 0;"><strong>Цикъл:</strong> ${data.deliveryCycleName ? escapeHtml(data.deliveryCycleName) : 'следващия цикъл на доставка'}</p>
+              <p style="margin: 5px 0;"><strong>Персонализация:</strong> ${data.wantsPersonalization ? 'Да' : 'Не'}</p>`;
+
   const bodyHtml = `
             <h2 style="color: ${EMAIL.colors.textHeading}; margin-top: 0; font-size: 24px;">
               Благодарим ти, ${escapeHtml(data.firstName)}!
@@ -273,10 +327,11 @@ export function generateConfirmationEmail(
             <div style="background-color: ${EMAIL.sections.personalization}; padding: 20px; border-radius: 8px; margin: 20px 0;">
               <h3 style="color: ${EMAIL.colors.textHeading}; margin-top: 0;">📦 Детайли на поръчката</h3>
               <p style="margin: 5px 0;"><strong>Поръчка:</strong> ${data.orderId}</p>
-              <p style="margin: 5px 0;"><strong>Кутия:</strong> ${data.boxTypeDisplay}${!data.hasPromoCode ? ` (${safePriceEur(data.originalPriceEur)})` : ''}</p>
-              <p style="margin: 5px 0;"><strong>Цикъл:</strong> ${data.deliveryCycleName ? escapeHtml(data.deliveryCycleName) : 'следващия цикъл на доставка'}</p>
-              <p style="margin: 5px 0;"><strong>Персонализация:</strong> ${data.wantsPersonalization ? 'Да' : 'Не'}</p>
+              <p style="margin: 5px 0;"><strong>Кутия:</strong> ${boxLabel}${!data.hasPromoCode ? ` (${safePriceEur(data.originalPriceEur)})` : ''}</p>
+              ${cycleAndPersonalizationLines}
             </div>
+            
+            ${generateBoxContentsSection(data)}
             
             ${generateDeliverySection(data)}
             
