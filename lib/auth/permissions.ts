@@ -76,6 +76,30 @@ export const ORDER_EDIT_ROLES: ReadonlySet<StaffRole> = new Set([
   'manager',
 ]);
 
+/** Roles that can view inventory (stock, products, movement history). */
+export const INVENTORY_VIEW_ROLES: ReadonlySet<StaffRole> = new Set([
+  'super_admin',
+  'admin',
+  'manager',
+  'support',
+  'warehouse',
+]);
+
+/** Roles that can manage products/photos, change stock and assign box contents. */
+export const INVENTORY_MANAGE_ROLES: ReadonlySet<StaffRole> = new Set([
+  'super_admin',
+  'admin',
+  'manager',
+  'warehouse',
+]);
+
+/** Roles that can manage editions ("Специални кутии"). */
+export const EDITION_MANAGE_ROLES: ReadonlySet<StaffRole> = new Set([
+  'super_admin',
+  'admin',
+  'manager',
+]);
+
 /**
  * Roles that can view the customer listing page.
  * Mirrors ORDER_VIEW_ROLES - separate constant allows future divergence.
