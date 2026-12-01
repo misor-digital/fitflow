@@ -52,13 +52,18 @@ export default function ReservationCountdown({ onSoldOut, disabled }: Reservatio
     const draftKey = editionDraftKey(state);
     const lock = state.startRenewal();
     setError(null);
-    const result = await reserveBox(state.editionSlug, {
-      tier: state.editionTier,
-      sizeUpper: state.editionSizeUpper,
-      sizeLower: state.editionSizeLower,
-      items: state.editionItems,
-    });
-    useOrderStore.getState().finishRenewal(lock);
+    let result: Awaited<ReturnType<typeof reserveBox>>;
+    try {
+      result = await reserveBox(state.editionSlug, {
+        tier: state.editionTier,
+        sizeUpper: state.editionSizeUpper,
+        sizeLower: state.editionSizeLower,
+        items: state.editionItems,
+      });
+    } finally {
+      // Whatever happened, the order may go on once the request is over
+      useOrderStore.getState().finishRenewal(lock);
+    }
     if (editionDraftKey(useOrderStore.getState()) !== draftKey) return;
 
     if (result.ok) {

@@ -65,16 +65,23 @@ async function fillField(page: Page, label: string, value: string, nth = 0) {
  */
 export async function fillDetailsStep(
   page: Page,
-  options: { guestEmail?: string; recipient?: Recipient; open: () => Promise<void> },
+  options: {
+    guestEmail?: string;
+    recipient?: Recipient;
+    open: () => Promise<void>;
+    /** The step is already open and a logged-in customer's saved addresses have already loaded */
+    addressesAlreadyLoaded?: boolean;
+  },
 ) {
   const recipient = options.recipient ?? defaultRecipient;
   const isGuest = Boolean(options.guestEmail);
 
   // For a logged-in customer the details step loads their saved addresses and
   // then re-renders the form. Typing before that finishes can lose a value.
-  const savedAddressesLoaded = isGuest
-    ? null
-    : page.waitForResponse(
+  const savedAddressesLoaded =
+    isGuest || options.addressesAlreadyLoaded
+      ? null
+      : page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === '/api/address' && response.request().method() === 'GET',
       );

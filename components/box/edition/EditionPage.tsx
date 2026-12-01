@@ -7,7 +7,7 @@ import type { EditionItemInput } from '@/lib/order/types';
 import type { PricesMap } from '@/lib/catalog';
 import type { EditionTier } from '@/lib/supabase/types';
 import { useOrderStore, useOrderStoreHydrated } from '@/store/orderStore';
-import { releaseIfLatest, reserveBox, soldOutNames } from '@/lib/editions/reservation-client';
+import { reserveBox, soldOutNames } from '@/lib/editions/reservation-client';
 import {
   SOLD_OUT_NOTICE_KEY,
   editionDraftKey,
@@ -70,6 +70,7 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   const [promoPrices, setPromoPrices] = useState<PricesMap>(prices);
   const noticeRead = useRef(false);
   const visitRef = useRef<string | null>(null);
+  const commentRef = useRef<HTMLTextAreaElement>(null);
 
   // A new visit id each time the page is shown
   useEffect(() => {
@@ -256,6 +257,11 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
 
   async function handleContinue() {
     if (!complete || !tierData || reserving) return;
+    // What is typed in the comment box is what is ordered, even if its last change event was missed
+    const typedComment = commentRef.current?.value;
+    if (typedComment !== undefined && typedComment !== useOrderStore.getState().editionComment) {
+      useOrderStore.getState().updateEditionDraft({ comment: typedComment });
+    }
     setReserving(true);
     setError(null);
     setNotice(null);
@@ -267,8 +273,9 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     const result = await reserveBox(edition.slug, { tier: tierData.tier, sizeUpper, sizeLower, items });
 
     if (visit === null || activeWizardVisit !== visit) {
-      // Nobody is waiting for this answer any more: no redirect, and the hold is given back
-      if (result.ok) releaseIfLatest(edition.slug, result.requestId);
+      // Nobody is waiting for this answer any more: no redirect and nothing is applied.
+      // The hold it made runs out by itself (15 minutes); it is not released from here,
+      // because the visitor's cookie may meanwhile belong to a newer hold made in another tab.
       return;
     }
     const unchanged = editionDraftKey(useOrderStore.getState()) === draftKey;
@@ -362,6 +369,7 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
               </label>
               <textarea
                 id="edition-comment"
+                ref={commentRef}
                 rows={3}
                 maxLength={COMMENT_MAX_LENGTH}
                 value={comment}
