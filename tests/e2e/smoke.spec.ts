@@ -61,4 +61,22 @@ test.describe('order page', () => {
     await expect(page.getByRole('heading', { level: 3, name: 'Еднократна' })).toBeVisible();
     await expect(page.getByText('€').first()).toBeVisible();
   });
+
+  test('premium delivery details unlock only after both sizes and a dietary choice', async ({ page }) => {
+    await page.goto('/order');
+    await page.getByRole('heading', { level: 4, name: 'Премиум', exact: true }).nth(1).click();
+
+    await expect(page.getByRole('heading', { level: 2, name: 'Какъв размер спортни дрехи носиш?' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Имаш ли хранителни ограничения?' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).not.toBeVisible();
+
+    const mediumSizes = page.getByRole('button', { name: 'M', exact: true });
+    await mediumSizes.nth(0).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).not.toBeVisible();
+    await mediumSizes.nth(1).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).not.toBeVisible();
+
+    await page.getByText('Не', { exact: true }).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+  });
 });

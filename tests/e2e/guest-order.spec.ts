@@ -64,4 +64,34 @@ test.describe('guest order', () => {
     expect(Number(order!.final_price_eur)).toBe(26.91);
     expect(Number(order!.delivery_fee_eur)).toBe(7);
   });
+
+  test('a guest can finish personalizing a one-time order from the thank-you page', async ({ page }) => {
+    const email = `guest.personalized.${Date.now()}@fitflow.test`;
+
+    await fillOneTimeOrder(page, { guestEmail: email });
+    const orderNumber = await confirmOrder(page);
+    const { data: order, error } = await testDb()
+      .from('orders')
+      .select('id, personalization_token')
+      .eq('order_number', orderNumber)
+      .single();
+
+    expect(error).toBeNull();
+    expect(order?.personalization_token).toBeTruthy();
+
+    await page.getByRole('button', { name: /персонализирай/ }).click();
+    await expect(page.getByRole('heading', { name: 'Промяна на предпочитания' })).toBeVisible();
+    await page.getByRole('button', { name: 'Хранителен режим' }).click();
+    await page.getByRole('button', { name: 'Веган', exact: true }).click();
+    await page.getByRole('button', { name: 'Запази', exact: true }).click();
+    await expect(page.getByText('Запазено!')).toBeVisible();
+
+    const { data: updatedOrder, error: updateError } = await testDb()
+      .from('orders')
+      .select('dietary, personalization_token')
+      .eq('id', order!.id)
+      .single();
+    expect(updateError).toBeNull();
+    expect(updatedOrder).toMatchObject({ dietary: ['vegan'], personalization_token: null });
+  });
 });

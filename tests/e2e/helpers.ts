@@ -73,19 +73,15 @@ export async function fillOneTimeOrder(
   await page.goto('/order');
   await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
   await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
-  await page.getByRole('button', { name: 'Напред' }).click();
-
-  await page.getByText('Не, оставам загадка за вас').click();
-
-  // For a logged-in customer the details step loads their saved addresses and
-  // then re-renders the form. Typing before that finishes can lose a value.
+  await expect(page.getByRole('heading', { level: 2, name: 'Имаш ли хранителни ограничения?' })).toBeVisible();
   const savedAddressesLoaded = isGuest
     ? null
     : page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === '/api/address' && response.request().method() === 'GET',
       );
-  await page.getByRole('button', { name: 'Напред' }).click();
+  await page.getByText('Не', { exact: true }).click();
+
   await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
   await savedAddressesLoaded;
 
@@ -97,7 +93,7 @@ export async function fillOneTimeOrder(
     await fillField(page, 'Телефон', recipient.phone, 0);
   }
 
-  await page.getByRole('button', { name: /Доставка до адрес/ }).click();
+  await page.getByRole('button', { name: /До адрес/ }).click();
 
   // A customer who has ordered before is offered their saved addresses instead of the empty form.
   const addNewAddress = page.getByRole('button', { name: '+ Добави нов адрес' });
