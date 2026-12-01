@@ -729,6 +729,8 @@ export interface InventoryVariantUpdate {
 /** Append-only stock ledger row */
 export interface InventoryMovementRow {
   id: string;
+  /** Monotonic write order; sort history by this, not created_at */
+  seq: number;
   variant_id: string;
   delta: number;
   quantity_after: number;
