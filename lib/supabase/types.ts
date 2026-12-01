@@ -2130,9 +2130,11 @@ export interface Database {
           /** null = the edition has no product limit */
           p_edition_product_ids: string[] | null;
           p_items: { variant_id: string; quantity: number }[];
+          /** The edition's updated_at the caller validated against; EDITION_CHANGED when it differs */
+          p_expected_edition_updated_at: string;
           p_ttl_minutes?: number;
         };
-        /** Raises EDITION_INACTIVE, or SOLD_OUT:<variant ids, comma separated> */
+        /** Raises EDITION_INACTIVE, EDITION_CHANGED, or SOLD_OUT:<variant ids, comma separated> */
         Returns: InventoryReservationRow;
       };
       release_inventory_reservation: {

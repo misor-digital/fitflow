@@ -14,6 +14,28 @@ export async function checkRateLimit(
   maxRequests: number,
   windowSeconds: number
 ): Promise<boolean> {
+  return runRateLimit(key, maxRequests, windowSeconds, true);
+}
+
+/**
+ * Same as checkRateLimit, but fails CLOSED: when the counter cannot be read or
+ * written, the request is refused. For operations that hold a limited resource
+ * (such as stock reservations), where "no limit" is worse than a short outage.
+ */
+export async function checkRateLimitStrict(
+  key: string,
+  maxRequests: number,
+  windowSeconds: number
+): Promise<boolean> {
+  return runRateLimit(key, maxRequests, windowSeconds, false);
+}
+
+async function runRateLimit(
+  key: string,
+  maxRequests: number,
+  windowSeconds: number,
+  failOpen: boolean
+): Promise<boolean> {
   try {
     const { data, error } = await supabaseAdmin.rpc('check_rate_limit', {
       p_key: key,
@@ -23,12 +45,12 @@ export async function checkRateLimit(
 
     if (error) {
       console.error('Rate limit check failed:', error);
-      return true; // Fail open - don't block requests if rate limiting fails
+      return failOpen; // checkRateLimit: don't block requests if rate limiting fails
     }
 
     return data as boolean;
   } catch (err) {
     console.error('Rate limit error:', err);
-    return true; // Fail open
+    return failOpen;
   }
 }

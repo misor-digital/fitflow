@@ -15,7 +15,7 @@ import type {
 /** How long a reservation holds the items, in minutes. */
 export const RESERVATION_TTL_MINUTES = 15;
 
-export type ReservationErrorCode = 'SOLD_OUT' | 'EDITION_INACTIVE' | 'DB_ERROR';
+export type ReservationErrorCode = 'SOLD_OUT' | 'EDITION_INACTIVE' | 'EDITION_CHANGED' | 'DB_ERROR';
 
 export class ReservationError extends Error {
   readonly code: ReservationErrorCode;
@@ -41,6 +41,9 @@ function toReservationError(context: string, error: unknown): ReservationError {
   if (message.includes('EDITION_INACTIVE')) {
     return new ReservationError('EDITION_INACTIVE', 'Тази кутия в момента не е достъпна.');
   }
+  if (message.includes('EDITION_CHANGED')) {
+    return new ReservationError('EDITION_CHANGED', 'Кутията току-що беше променена. Моля, презареди страницата.');
+  }
   const soldOut = /SOLD_OUT:(.*)$/.exec(message);
   if (soldOut) {
     return new ReservationError(
@@ -57,6 +60,8 @@ function toReservationError(context: string, error: unknown): ReservationError {
 export interface ReserveInventoryInput {
   token: string;
   editionId: string;
+  /** The edition's `updated_at` as read when the selection was validated */
+  editionUpdatedAt: string;
   tier: EditionTier;
   sizeUpper: string | null;
   sizeLower: string | null;
@@ -70,7 +75,7 @@ export interface ReserveInventoryInput {
 /**
  * Reserve a whole box for 15 minutes, all-or-nothing. Replaces the token's
  * previous active reservation. Throws ReservationError (SOLD_OUT with the
- * variant ids, EDITION_INACTIVE or DB_ERROR); then nothing was changed.
+ * variant ids, EDITION_INACTIVE, EDITION_CHANGED or DB_ERROR); then nothing was changed.
  */
 export async function reserveInventory(input: ReserveInventoryInput): Promise<InventoryReservationRow> {
   const { data, error } = await supabaseAdmin.rpc('reserve_inventory', {
@@ -82,6 +87,7 @@ export async function reserveInventory(input: ReserveInventoryInput): Promise<In
     p_edition_slots: input.slots,
     p_edition_product_ids: input.productIds,
     p_items: input.items.map((i) => ({ variant_id: i.variantId, quantity: i.quantity })),
+    p_expected_edition_updated_at: input.editionUpdatedAt,
     p_ttl_minutes: RESERVATION_TTL_MINUTES,
   });
   if (error) throw toReservationError('reserving', error);

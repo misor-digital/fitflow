@@ -24,6 +24,12 @@ export const EDITION_TIER_LABELS: Record<EditionTier, string> = {
   premium: 'Премиум',
 };
 
+/**
+ * The most items one self-pick box can hold: a reservation takes at most this
+ * many items, so an edition that offers self_pick cannot have a larger tier.
+ */
+export const MAX_SELF_PICK_BOX_ITEMS = 30;
+
 /** URL prefix of the customer page of an edition */
 export const EDITION_PAGE_PATH = '/box/special';
 

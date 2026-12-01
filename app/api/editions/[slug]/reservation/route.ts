@@ -15,7 +15,7 @@ import {
 } from '@/lib/editions/reservation-cookie';
 import { EDITION_TIERS } from '@/lib/editions/tiers';
 import type { EditionTier } from '@/lib/supabase/types';
-import { EDITION_NOT_FOUND_MESSAGE, rateLimitReservations, SERVER_ERROR_MESSAGE } from '../../_shared';
+import { EDITION_NOT_FOUND_MESSAGE, rateLimitReservations, rejectForeignRequest, SERVER_ERROR_MESSAGE } from '../../_shared';
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
@@ -70,6 +70,9 @@ export async function POST(
   { params }: { params: Promise<{ slug: string }> },
 ): Promise<NextResponse> {
   try {
+    const foreign = rejectForeignRequest(request, { requireJson: true });
+    if (foreign) return foreign;
+
     const limited = await rateLimitReservations();
     if (limited) return limited;
 
@@ -89,6 +92,7 @@ export async function POST(
       const reservation = await reserveInventory({
         token,
         editionId: edition.id,
+        editionUpdatedAt: edition.updated_at,
         tier: selection.tier,
         sizeUpper: selection.sizeUpper,
         sizeLower: selection.sizeLower,
@@ -112,6 +116,7 @@ export async function POST(
     } catch (err) {
       if (err instanceof ReservationError) {
         if (err.code === 'EDITION_INACTIVE') return json({ error: UNAVAILABLE_MESSAGE }, 409);
+        if (err.code === 'EDITION_CHANGED') return json({ error: err.message }, 409);
         if (err.code === 'SOLD_OUT') {
           const soldOut = selection.items
             .filter((i) => err.variantIds.includes(i.variantId))
@@ -133,8 +138,11 @@ export async function POST(
 }
 
 // DELETE /api/editions/:slug/reservation - release the visitor's active reservation (204 also when none)
-export async function DELETE(): Promise<NextResponse> {
+export async function DELETE(request: NextRequest): Promise<NextResponse> {
   try {
+    const foreign = rejectForeignRequest(request);
+    if (foreign) return foreign;
+
     const limited = await rateLimitReservations();
     if (limited) return limited;
 

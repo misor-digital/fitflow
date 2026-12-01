@@ -1757,6 +1757,14 @@ ALTER TABLE inventory_reservation_items ENABLE ROW LEVEL SECURITY;
 CREATE POLICY inventory_reservation_items_service ON inventory_reservation_items
   FOR ALL USING (auth.role() = 'service_role');
 
+-- Privileges (migration 20261201141000_harden_reservations): no default table
+-- grants (RLS does not cover TRUNCATE). service_role reads, and may set status /
+-- expires_at; rows are written by the SECURITY DEFINER reservation functions only.
+REVOKE ALL ON inventory_reservations, inventory_reservation_items
+FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON inventory_reservations, inventory_reservation_items TO service_role;
+GRANT UPDATE (status, expires_at) ON inventory_reservations TO service_role;
+
 
 -- ============================================================================
 -- 4. RPC Functions
@@ -2252,9 +2260,10 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_tiers TEXT[];
+  v_modes TEXT[];
   v_tier TEXT;
 BEGIN
-  SELECT tiers INTO v_tiers FROM editions WHERE id = p_edition_id;
+  SELECT tiers, modes INTO v_tiers, v_modes FROM editions WHERE id = p_edition_id;
 
   IF EXISTS (
     SELECT 1 FROM edition_slots WHERE edition_id = p_edition_id AND NOT (tier = ANY (v_tiers))
@@ -2276,6 +2285,18 @@ BEGIN
       AND p.category_id NOT IN (SELECT category_id FROM edition_slots WHERE edition_id = p_edition_id)
   ) THEN
     RAISE EXCEPTION 'PRODUCT_NOT_IN_SLOT_CATEGORIES';
+  END IF;
+
+  -- A reservation holds at most 30 items, so a self-pick tier cannot be larger
+  -- (migration 20261201141000_harden_reservations)
+  IF 'self_pick' = ANY (v_modes) AND EXISTS (
+    SELECT 1
+    FROM edition_slots
+    WHERE edition_id = p_edition_id
+    GROUP BY tier
+    HAVING SUM(quantity) > 30
+  ) THEN
+    RAISE EXCEPTION 'SELF_PICK_BOX_TOO_LARGE';
   END IF;
 END;
 $$;
@@ -2468,9 +2489,12 @@ COMMENT ON FUNCTION get_editions_full IS 'Editions with slots (category name, is
 REVOKE ALL ON FUNCTION get_editions_full(UUID, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION get_editions_full(UUID, TEXT) TO service_role;
 
--- Inventory reservation functions (migration 20261201140000_create_inventory_reservations).
--- Invoker-rights, called by service_role. Every reserving function takes the global
--- inventory advisory lock first. Phase 9 replaces inventory_category_availability on
+-- Inventory reservation functions (migrations 20261201140000_create_inventory_reservations
+-- and 20261201141000_harden_reservations).
+-- The availability functions are invoker-rights, called by service_role. The functions
+-- that write reservations are SECURITY DEFINER (pinned search_path, EXECUTE for
+-- service_role only). Every reserving function takes the global inventory advisory
+-- lock first. Phase 9 replaces inventory_category_availability on
 -- the same signature to also subtract the staff-pick hold-back.
 
 -- Per variant: stock, units held by unexpired active reservations (other than the
@@ -2527,8 +2551,10 @@ REVOKE ALL ON FUNCTION inventory_category_availability(TEXT, UUID) FROM PUBLIC, 
 GRANT EXECUTE ON FUNCTION inventory_category_availability(TEXT, UUID) TO service_role;
 
 -- All-or-nothing reservation for one token (one active per token; a new one releases
--- the old). Raises EDITION_INACTIVE, or SOLD_OUT:<variant ids, comma separated> and
--- then writes nothing. Never changes stock or writes movements.
+-- the old). Raises EDITION_INACTIVE, EDITION_CHANGED (the edition is not at the
+-- revision the caller validated), or SOLD_OUT:<variant ids, comma separated> (not
+-- enough stock, or an item no longer eligible) and then writes nothing. Never changes
+-- stock or writes movements.
 CREATE OR REPLACE FUNCTION reserve_inventory(
   p_token TEXT,
   p_edition_id UUID,
@@ -2538,13 +2564,16 @@ CREATE OR REPLACE FUNCTION reserve_inventory(
   p_edition_slots JSONB,
   p_edition_product_ids UUID[],
   p_items JSONB,
+  p_expected_edition_updated_at TIMESTAMPTZ,
   p_ttl_minutes INTEGER DEFAULT 15
 ) RETURNS inventory_reservations
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_active BOOLEAN;
+  v_updated_at TIMESTAMPTZ;
   v_sold_out TEXT;
   v_row inventory_reservations;
 BEGIN
@@ -2555,6 +2584,9 @@ BEGIN
   END IF;
   IF p_ttl_minutes IS NULL OR p_ttl_minutes < 1 OR p_ttl_minutes > 1440 THEN
     RAISE EXCEPTION 'INVALID_TTL';
+  END IF;
+  IF p_edition_slots IS NULL OR jsonb_typeof(p_edition_slots) <> 'array' THEN
+    RAISE EXCEPTION 'INVALID_SLOTS';
   END IF;
   IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0
      OR EXISTS (
@@ -2568,10 +2600,22 @@ BEGIN
     RAISE EXCEPTION 'INVALID_ITEMS';
   END IF;
 
-  SELECT is_active INTO v_active FROM editions WHERE id = p_edition_id FOR SHARE;
+  SELECT is_active, updated_at INTO v_active, v_updated_at
+  FROM editions WHERE id = p_edition_id FOR SHARE;
   IF NOT FOUND OR NOT v_active THEN
     RAISE EXCEPTION 'EDITION_INACTIVE';
   END IF;
+  IF p_expected_edition_updated_at IS NULL OR v_updated_at <> p_expected_edition_updated_at THEN
+    RAISE EXCEPTION 'EDITION_CHANGED';
+  END IF;
+
+  PERFORM 1
+  FROM inventory_variants v
+  JOIN inventory_products p ON p.id = v.product_id
+  JOIN inventory_categories c ON c.id = p.category_id
+  WHERE v.id IN (SELECT (e->>'variant_id')::UUID FROM jsonb_array_elements(p_items) AS e)
+  ORDER BY c.id, p.id, v.id
+  FOR SHARE OF c, p, v;
 
   UPDATE inventory_reservations
   SET status = 'released'
@@ -2584,8 +2628,23 @@ BEGIN
     FROM jsonb_array_elements(p_items) AS e
     GROUP BY 1
   ) it
+  LEFT JOIN inventory_variants v ON v.id = it.variant_id
+  LEFT JOIN inventory_products p ON p.id = v.product_id
+  LEFT JOIN inventory_categories c ON c.id = p.category_id
   LEFT JOIN inventory_variant_availability(NULL) a ON a.variant_id = it.variant_id
-  WHERE COALESCE(a.available, 0) < it.quantity;
+  WHERE v.id IS NULL
+     OR NOT v.is_active
+     OR NOT p.is_active
+     OR NOT c.is_active
+     OR NOT EXISTS (
+       SELECT 1 FROM jsonb_array_elements(p_edition_slots) AS s WHERE s->>'category_id' = c.id::TEXT
+     )
+     OR (p_edition_product_ids IS NOT NULL AND NOT (p.id = ANY (p_edition_product_ids)))
+     OR (c.is_sized AND (
+           p.garment_part IS NULL
+           OR v.size IS DISTINCT FROM (CASE p.garment_part WHEN 'top' THEN p_size_upper ELSE p_size_lower END)
+         ))
+     OR COALESCE(a.available, 0) < it.quantity;
 
   IF v_sold_out IS NOT NULL THEN
     RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'SOLD_OUT:' || v_sold_out;
@@ -2609,15 +2668,16 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION reserve_inventory IS 'All-or-nothing reservation for a token (one active per token, a new one releases the old). Raises EDITION_INACTIVE or SOLD_OUT:<variant ids>. Never changes stock or writes movements.';
+COMMENT ON FUNCTION reserve_inventory IS 'All-or-nothing reservation for a token (one active per token, a new one releases the old). Checks the edition is active and still at p_expected_edition_updated_at (EDITION_CHANGED), and that every item is still eligible and in stock (SOLD_OUT:<variant ids>). Raises EDITION_INACTIVE. Never changes stock or writes movements.';
 
-REVOKE ALL ON FUNCTION reserve_inventory(TEXT, UUID, TEXT, TEXT, TEXT, JSONB, UUID[], JSONB, INTEGER) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION reserve_inventory(TEXT, UUID, TEXT, TEXT, TEXT, JSONB, UUID[], JSONB, INTEGER) TO service_role;
+REVOKE ALL ON FUNCTION reserve_inventory(TEXT, UUID, TEXT, TEXT, TEXT, JSONB, UUID[], JSONB, TIMESTAMPTZ, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION reserve_inventory(TEXT, UUID, TEXT, TEXT, TEXT, JSONB, UUID[], JSONB, TIMESTAMPTZ, INTEGER) TO service_role;
 
 -- Releases the token's active reservation (no-op when none).
 CREATE OR REPLACE FUNCTION release_inventory_reservation(p_token TEXT)
 RETURNS VOID
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
