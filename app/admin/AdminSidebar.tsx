@@ -35,6 +35,8 @@ const NAV_ITEMS: Array<{
     allowedRoles: ['super_admin', 'admin', 'manager'] },
   { href: '/admin/inventory', label: 'Склад', icon: '🗃️',
     allowedRoles: ['super_admin', 'admin', 'manager', 'support', 'warehouse'] },
+  { href: '/admin/editions', label: 'Специални кутии', icon: '🎁',
+    allowedRoles: ['super_admin', 'admin', 'manager'] },
   { href: '/admin/staff', label: 'Служители', icon: '👥',
     allowedRoles: ['super_admin', 'admin'] },
   {

@@ -55,6 +55,15 @@ export type {
   InventoryVariantInsert,
   InventoryVariantUpdate,
   InventoryMovementRow,
+  EditionMode,
+  EditionTier,
+  EditionRow,
+  EditionInsert,
+  EditionUpdate,
+  EditionSlotRow,
+  EditionSlotInsert,
+  EditionSlotUpdate,
+  EditionProductRow,
 } from './types';
 
 
