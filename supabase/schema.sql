@@ -1581,6 +1581,7 @@ CREATE POLICY inventory_variants_service ON inventory_variants
 
 CREATE TABLE inventory_movements (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  seq BIGINT GENERATED ALWAYS AS IDENTITY,
   variant_id UUID NOT NULL REFERENCES inventory_variants(id) ON DELETE RESTRICT,
   delta INTEGER NOT NULL CHECK (delta <> 0),
   quantity_after INTEGER NOT NULL CHECK (quantity_after >= 0),
@@ -1592,8 +1593,10 @@ CREATE TABLE inventory_movements (
 );
 
 COMMENT ON TABLE inventory_movements IS 'Append-only stock ledger: who changed which variant quantity, why, and for which order';
+COMMENT ON COLUMN inventory_movements.seq IS 'Monotonic write order (assigned while the inventory lock is held); use it, not created_at, to order history';
 
 CREATE INDEX idx_inventory_movements_variant ON inventory_movements(variant_id, created_at DESC);
+CREATE INDEX idx_inventory_movements_variant_seq ON inventory_movements(variant_id, seq DESC);
 CREATE INDEX idx_inventory_movements_order ON inventory_movements(order_id);
 
 -- Rejects every UPDATE/DELETE except the ON DELETE SET NULL cascades
@@ -1929,7 +1932,10 @@ CREATE OR REPLACE FUNCTION record_inventory_movement(
   p_order_id UUID,
   p_actor UUID
 ) RETURNS inventory_movements
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
 DECLARE
   v_quantity INTEGER;
   v_new_qty INTEGER;
@@ -1974,6 +1980,114 @@ COMMENT ON FUNCTION record_inventory_movement IS 'Only way to change inventory_v
 
 REVOKE ALL ON FUNCTION record_inventory_movement(UUID, INTEGER, TEXT, TEXT, UUID, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION record_inventory_movement(UUID, INTEGER, TEXT, TEXT, UUID, UUID) TO service_role;
+
+-- Inventory write protection (migration 20261201120500_harden_inventory):
+-- API roles cannot write the ledger, write variant quantity or TRUNCATE.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON
+  inventory_categories, inventory_category_properties, inventory_products,
+  inventory_variants, inventory_movements
+FROM anon, authenticated;
+REVOKE TRUNCATE ON inventory_categories, inventory_category_properties, inventory_products FROM service_role;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON inventory_movements FROM service_role;
+REVOKE INSERT, UPDATE, TRUNCATE ON inventory_variants FROM service_role;
+GRANT INSERT (id, product_id, label, colour_hex, size, image_url, properties, is_active, sort_order, created_at, updated_at),
+      UPDATE (id, product_id, label, colour_hex, size, image_url, properties, is_active, sort_order, created_at, updated_at)
+ON inventory_variants TO service_role;
+
+-- Sized / non-sized rules, enforced under the category row lock so they cannot race
+CREATE OR REPLACE FUNCTION check_inventory_product_category()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_sized BOOLEAN;
+BEGIN
+  SELECT is_sized INTO v_sized
+  FROM inventory_categories
+  WHERE id = NEW.category_id
+  FOR SHARE;
+
+  IF NOT FOUND THEN
+    RETURN NEW; -- the foreign key reports the missing category
+  END IF;
+
+  IF TG_OP = 'UPDATE'
+     AND NEW.category_id IS DISTINCT FROM OLD.category_id
+     AND EXISTS (SELECT 1 FROM inventory_variants WHERE product_id = NEW.id) THEN
+    RAISE EXCEPTION 'PRODUCT_HAS_VARIANTS';
+  END IF;
+
+  IF v_sized AND NEW.garment_part IS NULL THEN
+    RAISE EXCEPTION 'GARMENT_PART_REQUIRED';
+  END IF;
+  IF NOT v_sized AND NEW.garment_part IS NOT NULL THEN
+    RAISE EXCEPTION 'GARMENT_PART_NOT_ALLOWED';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trigger_inventory_products_category_check
+  BEFORE INSERT OR UPDATE OF category_id, garment_part ON inventory_products FOR EACH ROW
+  EXECUTE FUNCTION check_inventory_product_category();
+
+CREATE OR REPLACE FUNCTION check_inventory_variant_size()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_sized BOOLEAN;
+BEGIN
+  -- Lock the product too: its category cannot change while a variant is written
+  SELECT c.is_sized INTO v_sized
+  FROM inventory_products p
+  JOIN inventory_categories c ON c.id = p.category_id
+  WHERE p.id = NEW.product_id
+  FOR SHARE OF p, c;
+
+  IF NOT FOUND THEN
+    RETURN NEW; -- the foreign key reports the missing product
+  END IF;
+
+  IF v_sized AND (NEW.size IS NULL OR btrim(NEW.size) = '') THEN
+    RAISE EXCEPTION 'SIZE_REQUIRED';
+  END IF;
+  IF NOT v_sized AND NEW.size IS NOT NULL THEN
+    RAISE EXCEPTION 'SIZE_NOT_ALLOWED';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trigger_inventory_variants_size_check
+  BEFORE INSERT OR UPDATE OF product_id, size ON inventory_variants FOR EACH ROW
+  EXECUTE FUNCTION check_inventory_variant_size();
+
+CREATE OR REPLACE FUNCTION check_inventory_category_sized_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NEW.is_sized IS DISTINCT FROM OLD.is_sized
+     AND EXISTS (SELECT 1 FROM inventory_products WHERE category_id = OLD.id) THEN
+    RAISE EXCEPTION 'CATEGORY_HAS_PRODUCTS';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trigger_inventory_categories_sized_check
+  BEFORE UPDATE OF is_sized ON inventory_categories FOR EACH ROW
+  EXECUTE FUNCTION check_inventory_category_sized_change();
 
 
 -- ============================================================================

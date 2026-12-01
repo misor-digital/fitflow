@@ -59,6 +59,31 @@ const MAX_PROPERTY_VALUE_LENGTH = 200;
 const COLOUR_HEX_PATTERN = /^#[0-9A-Fa-f]{6}$/;
 
 function dbError(context: string, error: unknown): InventoryError {
+  // Rules enforced by database triggers (they hold the real guarantee; the
+  // checks in this file only give friendlier early messages).
+  const message =
+    typeof error === 'object' && error !== null && 'message' in error
+      ? String((error as { message: unknown }).message)
+      : '';
+  if (message.startsWith('GARMENT_PART_REQUIRED')) {
+    return validation('Изберете дали продуктът е горна или долна част.');
+  }
+  if (message.startsWith('GARMENT_PART_NOT_ALLOWED')) {
+    return validation('Само продукти от категория с размери могат да са горна или долна част.');
+  }
+  if (message.startsWith('SIZE_REQUIRED')) {
+    return validation('Изберете размер.');
+  }
+  if (message.startsWith('SIZE_NOT_ALLOWED')) {
+    return validation('Само продукти от категория с размери могат да имат размер.');
+  }
+  if (message.startsWith('CATEGORY_HAS_PRODUCTS')) {
+    return validation('Не можеш да променяш дали категорията е с размери, след като има продукти в нея.');
+  }
+  if (message.startsWith('PRODUCT_HAS_VARIANTS')) {
+    return validation('Не можеш да местиш продукт с варианти в друга категория.');
+  }
+
   console.error(`Inventory: ${context}:`, error);
   return new InventoryError('DB_ERROR', DB_ERROR_MESSAGE);
 }
@@ -91,6 +116,11 @@ export type StaffInventoryMovementReason = Extract<
 // ============================================================================
 // Helpers
 // ============================================================================
+
+/** True when at least one field of an update payload is set (undefined fields are not sent). */
+function hasDefinedValues(payload: object): boolean {
+  return Object.values(payload).some((v) => v !== undefined);
+}
 
 function cleanText(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
@@ -263,19 +293,12 @@ export async function updateInventoryCategory(
     payload.name = requireName(input.name, 'Въведете име на категорията.');
   }
 
-  // Products and variants carry garment_part / size according to this flag,
-  // so it cannot change once the category has products.
-  if (input.is_sized !== undefined && input.is_sized !== existing.is_sized) {
-    const { count, error: countError } = await supabaseAdmin
-      .from('inventory_products')
-      .select('id', { count: 'exact', head: true })
-      .eq('category_id', id);
-    if (countError) throw dbError('counting category products', countError);
-    if ((count ?? 0) > 0) {
-      throw validation('Не можеш да променяш дали категорията е с размери, след като има продукти в нея.');
-    }
-    payload.is_sized = input.is_sized;
-  }
+  // `is_sized` decides whether products carry garment_part and variants a size,
+  // so a database trigger refuses to change it once the category has products
+  // (atomically, under the category row lock); dbError maps that to a message.
+  if (input.is_sized !== undefined) payload.is_sized = input.is_sized;
+
+  if (!hasDefinedValues(payload)) return existing;
 
   const { data, error } = await supabaseAdmin
     .from('inventory_categories')
@@ -486,12 +509,17 @@ export async function updateInventoryProduct(
   if (input.description !== undefined) payload.description = cleanText(input.description);
   if (input.image_url !== undefined) payload.image_url = cleanText(input.image_url);
 
-  const garmentPart = input.garment_part !== undefined ? input.garment_part : existing.garment_part;
-  payload.garment_part = checkGarmentPart(category, garmentPart);
+  // Only when the caller supplies it: re-sending the value read earlier could undo
+  // a concurrent correction of the classification.
+  if (input.garment_part !== undefined) {
+    payload.garment_part = checkGarmentPart(category, input.garment_part);
+  }
 
   if (input.properties !== undefined) {
     payload.properties = await normaliseProperties(category.id, 'product', input.properties);
   }
+
+  if (!hasDefinedValues(payload)) return existing;
 
   const { data, error } = await supabaseAdmin
     .from('inventory_products')
@@ -562,12 +590,15 @@ export async function updateInventoryVariant(
   if (input.colour_hex !== undefined) payload.colour_hex = normaliseColourHex(input.colour_hex);
   if (input.image_url !== undefined) payload.image_url = cleanText(input.image_url);
 
-  const size = input.size !== undefined ? input.size : existing.size;
-  payload.size = await checkVariantSize(category, size);
+  if (input.size !== undefined) {
+    payload.size = await checkVariantSize(category, input.size);
+  }
 
   if (input.properties !== undefined) {
     payload.properties = await normaliseProperties(category.id, 'variant', input.properties);
   }
+
+  if (!hasDefinedValues(payload)) return existing;
 
   const { data, error } = await supabaseAdmin
     .from('inventory_variants')
@@ -659,8 +690,7 @@ export async function listVariantMovements(
     .from('inventory_movements')
     .select('*')
     .eq('variant_id', variantId)
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false })
+    .order('seq', { ascending: false })
     .limit(limit);
   if (error) throw dbError('listing movements', error);
 
