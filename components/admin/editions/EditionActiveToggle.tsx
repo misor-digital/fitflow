@@ -38,7 +38,7 @@ export default function EditionActiveToggle({
     setBusy(true);
     setError(null);
 
-    const result = await sendJson<{ edition: { updated_at: string } }>(
+    const result = await sendJson<{ edition: { is_active: boolean; updated_at: string } }>(
       `/api/admin/editions/${editionId}/active`,
       'PATCH',
       { active: next, expectedUpdatedAt: revision },
@@ -52,7 +52,8 @@ export default function EditionActiveToggle({
       return;
     }
 
-    setActive(next);
+    // State and version come from the same committed write, not from the requested state
+    setActive(result.data.edition.is_active);
     setRevision(result.data.edition.updated_at);
     router.refresh();
   }

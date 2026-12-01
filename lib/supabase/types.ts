@@ -2019,7 +2019,8 @@ export interface Database {
           /** Raises STALE_EDITION when it differs from the edition's updated_at */
           p_expected_updated_at?: string | null;
         };
-        Returns: string;
+        /** The saved edition as JSON (see get_editions_full), read under the edition row lock */
+        Returns: unknown;
       };
       set_edition_active: {
         Args: {
@@ -2027,7 +2028,8 @@ export interface Database {
           p_active: boolean;
           p_expected_updated_at?: string | null;
         };
-        Returns: undefined;
+        /** The edition as JSON (see get_editions_full), read under the edition row lock */
+        Returns: unknown;
       };
       get_editions_full: {
         Args: { p_id?: string | null; p_slug?: string | null };

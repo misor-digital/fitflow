@@ -2236,7 +2236,7 @@ CREATE OR REPLACE FUNCTION save_edition(
   p_slots JSONB,
   p_product_ids UUID[],
   p_expected_updated_at TIMESTAMPTZ DEFAULT NULL
-) RETURNS UUID
+) RETURNS JSONB
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
@@ -2245,6 +2245,7 @@ DECLARE
   v_current TIMESTAMPTZ;
   v_tiers TEXT[];
   v_replace_slots BOOLEAN := p_slots IS NOT NULL AND jsonb_typeof(p_slots) = 'array';
+  v_result JSONB;
 BEGIN
   IF p_id IS NULL THEN
     INSERT INTO editions (slug, name, intro, is_active, modes, tiers, delivery_working_days, preset, sort_order)
@@ -2313,11 +2314,13 @@ BEGIN
 
   PERFORM check_edition_structure(v_id);
 
-  RETURN v_id;
+  -- Read back while the row lock is still held: this is exactly what was committed
+  SELECT get_editions_full(v_id, NULL) -> 0 INTO v_result;
+  RETURN v_result;
 END;
 $$;
 
-COMMENT ON FUNCTION save_edition IS 'Creates or updates an edition with its slots and product limit list in one transaction; locks the edition row, rejects stale saves (STALE_EDITION) and enforces the structure rules';
+COMMENT ON FUNCTION save_edition IS 'Creates or updates an edition with its slots and product limit list in one transaction; locks the edition row, rejects stale saves (STALE_EDITION) and enforces the structure rules and returns the saved edition (JSON, as one element of get_editions_full) read under the lock';
 
 REVOKE ALL ON FUNCTION save_edition(UUID, JSONB, JSONB, UUID[], TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION save_edition(UUID, JSONB, JSONB, UUID[], TIMESTAMPTZ) TO service_role;
@@ -2326,12 +2329,13 @@ CREATE OR REPLACE FUNCTION set_edition_active(
   p_id UUID,
   p_active BOOLEAN,
   p_expected_updated_at TIMESTAMPTZ DEFAULT NULL
-) RETURNS VOID
+) RETURNS JSONB
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_current TIMESTAMPTZ;
+  v_result JSONB;
 BEGIN
   SELECT updated_at INTO v_current FROM editions WHERE id = p_id FOR UPDATE;
   IF NOT FOUND THEN
@@ -2346,10 +2350,13 @@ BEGIN
   END IF;
 
   UPDATE editions SET is_active = p_active WHERE id = p_id;
+
+  SELECT get_editions_full(p_id, NULL) -> 0 INTO v_result;
+  RETURN v_result;
 END;
 $$;
 
-COMMENT ON FUNCTION set_edition_active IS 'Switches an edition on or off under the edition row lock; switching on needs a valid structure';
+COMMENT ON FUNCTION set_edition_active IS 'Switches an edition on or off under the edition row lock; switching on needs a valid structure; returns the edition (JSON) read under the lock';
 
 REVOKE ALL ON FUNCTION set_edition_active(UUID, BOOLEAN, TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION set_edition_active(UUID, BOOLEAN, TIMESTAMPTZ) TO service_role;

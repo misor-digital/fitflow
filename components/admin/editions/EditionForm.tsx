@@ -145,6 +145,22 @@ export default function EditionForm({ edition, categories, products, prices }: E
     setRows((current) => ({ ...current, [tier]: current[tier].filter((row) => row.key !== key) }));
   }
 
+  /** Reset every field of the form from a saved edition. */
+  function applySaved(committed: EditionFormEdition) {
+    setRevision(committed.updated_at);
+    setName(committed.name);
+    setSlug(committed.slug);
+    setIntro(committed.intro ?? '');
+    setModes(committed.modes);
+    setTiers(committed.tiers);
+    setRows(initialRows(committed));
+    setDeliveryDays(String(committed.delivery_working_days));
+    setProductIds(committed.product_ids);
+    setPreset(committed.preset);
+    setSortOrder(String(committed.sort_order));
+    setIsActive(committed.is_active);
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -198,7 +214,7 @@ export default function EditionForm({ edition, categories, products, prices }: E
 
     setBusy(true);
     const result = edition
-      ? await sendJson<{ edition: { updated_at: string } }>(`/api/admin/editions/${edition.id}`, 'PATCH', {
+      ? await sendJson<{ edition: EditionFormEdition }>(`/api/admin/editions/${edition.id}`, 'PATCH', {
           ...payload,
           expectedUpdatedAt: revision,
         })
@@ -211,8 +227,10 @@ export default function EditionForm({ edition, categories, products, prices }: E
     }
 
     if (edition) {
+      // Everything is reset from what the save committed (including the on/off state and the
+      // version), never from a later read that another writer's change could have reached.
+      applySaved((result.data as { edition: EditionFormEdition }).edition);
       setSaved(true);
-      setRevision((result.data as { edition: { updated_at: string } }).edition.updated_at);
       router.refresh();
     } else {
       router.push('/admin/editions');
