@@ -86,6 +86,8 @@ interface Shop {
   /** Product names */
   snackA: string;
   snackB: string;
+  /** Only 1 in stock: below the slot's count of 2 */
+  snackC: string;
   accessory: string;
   top: string;
   otherTop: string;
@@ -94,6 +96,7 @@ interface Shop {
   v: {
     snackA: string;
     snackB: string;
+    snackC: string;
     accessory: string;
     topS: string;
     topM: string;
@@ -124,7 +127,7 @@ async function createEdition(slug: string, name: string, tiers: Array<'standard'
 
 /**
  * An edition with a standard tier (2 snacks + 1 accessory) and a premium tier
- * (the same + 1 garment). Stock: snack A 3, snack B 3, accessory 3; top "син" in
+ * (the same + 1 garment). Stock: snack A 3, snack B 3, snack C 1, accessory 3; top "син" in
  * S (2) and M (2); another top only in L (2); bottom "черен" in M (2) and L (1).
  */
 async function createShop(): Promise<Shop> {
@@ -144,6 +147,7 @@ async function createShop(): Promise<Shop> {
     clothes,
     snackA: `Бар Алфа ${unique}`,
     snackB: `Бар Бета ${unique}`,
+    snackC: `Бар Гама ${unique}`,
     accessory: `Шейкър ${unique}`,
     top: `Горнище ${unique}`,
     otherTop: `Тениска ${unique}`,
@@ -153,6 +157,7 @@ async function createShop(): Promise<Shop> {
 
   const snackA = await createProduct(snacksId, shop.snackA);
   const snackB = await createProduct(snacksId, shop.snackB);
+  const snackC = await createProduct(snacksId, shop.snackC);
   const accessory = await createProduct(accessoriesId, shop.accessory);
   const top = await createProduct(clothesId, shop.top, 'top');
   const otherTop = await createProduct(clothesId, shop.otherTop, 'top');
@@ -161,6 +166,7 @@ async function createShop(): Promise<Shop> {
   shop.v = {
     snackA: await createVariant(snackA, '', 3),
     snackB: await createVariant(snackB, '', 3),
+    snackC: await createVariant(snackC, '', 1),
     accessory: await createVariant(accessory, '', 3),
     topS: await createVariant(top, 'син', 2, 'S'),
     topM: await createVariant(top, 'син', 2, 'M'),
@@ -276,8 +282,10 @@ test.describe('"Избери сам": special box', () => {
 
     // The thank-you page promises the date saved on the order
     await expect(page.locator('body')).toContainText(
-      `Ще получиш кутията до ${longDate(order!.deliver_by_date!)}.`,
+      `Ще получиш кутията до ${longDate(order!.deliver_by_date!)}`,
     );
+    // The long date already ends with „г.“: no second full stop
+    await expect(page.locator('body')).not.toContainText('г..');
 
     const { data: items } = await db
       .from('order_items')
@@ -338,6 +346,21 @@ test.describe('"Избери сам": special box', () => {
     // Fewer again
     await snackA.getByRole('button', { name: 'Намали' }).click();
     await expect(section(page, shop.snacks).getByText('1 от 2')).toBeVisible();
+
+    // A snack with 1 in stock: "+" stops at the stock although the slot still has room
+    await snackA.getByRole('button', { name: 'Намали' }).click();
+    await expect(section(page, shop.snacks).getByText('0 от 2')).toBeVisible();
+    const snackC = card(page, shop.snacks, shop.snackC);
+    await expect(snackC.getByText('Последна бройка')).toBeVisible();
+    await choose(page, shop.snacks, shop.snackC);
+    await expect(section(page, shop.snacks).getByText('1 от 2')).toBeVisible();
+    const more = snackC.getByRole('button', { name: 'Увеличи' });
+    await expect(more).toHaveAttribute('aria-disabled', 'true');
+    // aria-disabled: Playwright would wait for it to become enabled, so force the click
+    await more.click({ force: true });
+    await expect(section(page, shop.snacks).getByText('1 от 2')).toBeVisible();
+    await expect(snackC.getByText('1', { exact: true })).toBeVisible();
+    await expect(section(page, shop.snacks).getByText('Можеш да избереш до 2')).toHaveCount(0);
   });
 
   test('two visitors compete for the last unit', async ({ page, secondPage }) => {
@@ -491,6 +514,138 @@ test.describe('"Избери сам": special box', () => {
     await expect(section(page, shop.clothes).getByText('1 от 1')).toBeVisible();
     await expect(page.getByLabel('Коментар (по желание)')).toHaveValue(comment);
     await expect(page.getByRole('button', { name: CONTINUE })).toBeEnabled();
+
+    // The sizes still decide what the clothing section shows, and the chosen top is still the M one
+    const clothes = section(page, shop.clothes);
+    await expect(clothes.getByRole('group', { name: shop.otherTop, exact: true })).toHaveCount(0);
+    await expect(card(page, shop.clothes, shop.top).getByRole('button', { name: 'син · M' })).toBeVisible();
+    await expect(card(page, shop.clothes, shop.top).getByRole('button', { name: 'Избрано ✓' })).toBeVisible();
+
+    // And the box can be taken forward again
+    await page.getByRole('button', { name: CONTINUE }).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+    await expect(page.getByText(/Продуктите са запазени за теб още/)).toBeVisible();
+  });
+
+  test('a changed box goes through the delivery details again', async ({ page }) => {
+    const shop = await createShop();
+
+    await openEdition(page, shop);
+    await fillStandardBox(page, shop);
+    await fillDetailsStep(page, {
+      guestEmail: `promyana.${uniqueSuffix()}@fitflow.test`,
+      open: () => page.getByRole('button', { name: CONTINUE }).click(),
+    });
+
+    // From the confirmation step back to the wizard: take snack B out and put a second snack A in
+    await page.getByRole('link', { name: 'Редактирай' }).click();
+    await expect(page).toHaveURL(new RegExp(`/box/special/${shop.slug}$`));
+    await card(page, shop.snacks, shop.snackB).getByRole('button', { name: 'Избрано ✓' }).click();
+    await card(page, shop.snacks, shop.snackA).getByRole('button', { name: 'Увеличи' }).click();
+    await page.getByRole('button', { name: CONTINUE }).click();
+
+    // The new reservation starts at the details step, not at the confirmation
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Напред' }).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+    await expect(page.locator('main')).toContainText(`${shop.snackA} ×2`);
+    await expect(page.locator('main')).not.toContainText(shop.snackB);
+  });
+
+  test('looking at an edition does not touch a normal order in progress', async ({ page }) => {
+    const shop = await createShop();
+    const stored = () =>
+      page.evaluate(() => {
+        const state = JSON.parse(sessionStorage.getItem('fitflow-order-storage')!).state;
+        return { boxType: state.boxType, step: state.currentStep, sizeUpper: state.sizeUpper, orderType: state.orderType };
+      });
+
+    // A normal order: one-time standard box, now on the personalization step
+    await page.goto('/order');
+    await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
+    await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
+    await page.getByRole('button', { name: 'Напред' }).click();
+    await expect(page.getByText('Не, оставам загадка за вас')).toBeVisible();
+    expect(await stored()).toMatchObject({ boxType: 'onetime-standard', step: 2, orderType: null });
+
+    // Browse an edition: pick a tier and sizes, reserve nothing
+    await openEdition(page, shop);
+    await tierCard(page, 'Премиум').click();
+    await chooseSizes(page, 'M', 'L');
+    await expect(section(page, shop.clothes).getByRole('group', { name: shop.top, exact: true })).toBeVisible();
+    expect(await stored()).toMatchObject({ boxType: 'onetime-standard', step: 2, sizeUpper: '' });
+
+    // Back in the normal order: the draft is still there
+    await page.goto('/order');
+    await expect(page.getByText('Не, оставам загадка за вас')).toBeVisible();
+    expect(await stored()).toMatchObject({ boxType: 'onetime-standard', step: 2, sizeUpper: '', orderType: null });
+  });
+
+  test('a conversion or an order on behalf of someone is dropped when an edition is opened', async ({ page }) => {
+    const shop = await createShop();
+
+    await page.goto('/faqs');
+    await page.evaluate(() => {
+      sessionStorage.setItem(
+        'fitflow-order-storage',
+        JSON.stringify({
+          version: 0,
+          state: {
+            onBehalfOfUserId: '00000000-0000-4000-8000-000000000000',
+            conversionToken: 'stara-poruchka',
+            boxType: 'onetime-standard',
+            firstName: 'Чужда',
+            email: 'chuzhda@fitflow.test',
+            currentStep: 3,
+          },
+        }),
+      );
+    });
+
+    await openEdition(page, shop);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const state = JSON.parse(sessionStorage.getItem('fitflow-order-storage')!).state;
+          return [state.onBehalfOfUserId, state.conversionToken, state.firstName, state.email, state.editionSlug];
+        }),
+      )
+      .toEqual([null, null, '', '', shop.slug]);
+  });
+
+  test('the order cannot be confirmed while "Запази отново" is waiting for its answer', async ({ page }) => {
+    const shop = await createShop();
+
+    await openEdition(page, shop);
+    await fillStandardBox(page, shop);
+    await fillDetailsStep(page, {
+      guestEmail: `chakane.${uniqueSuffix()}@fitflow.test`,
+      open: () => page.getByRole('button', { name: CONTINUE }).click(),
+    });
+
+    await page.evaluate(() => {
+      const raw = JSON.parse(sessionStorage.getItem('fitflow-order-storage')!);
+      raw.state.reservationExpiresAt = new Date(Date.now() - 1000).toISOString();
+      sessionStorage.setItem('fitflow-order-storage', JSON.stringify(raw));
+    });
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Запази отново' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeEnabled();
+
+    // The answer takes a while
+    await page.route('**/api/editions/*/reservation', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await route.continue();
+    });
+    await page.getByRole('button', { name: 'Запази отново' }).click();
+    await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Запази отново' })).toBeDisabled();
+
+    // Once it is answered the countdown runs again and the order can be confirmed
+    await expect(page.getByText(/Продуктите са запазени за теб още \d\d:\d\d\./)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeEnabled();
   });
 
   test('an expired reservation shows the notice and "Запази отново" holds the items again', async ({ page }) => {

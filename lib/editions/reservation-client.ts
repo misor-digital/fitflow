@@ -29,8 +29,23 @@ export type ReserveResult =
 
 const NETWORK_ERROR = 'Няма връзка със сървъра. Опитай отново.';
 
+/**
+ * Reservation requests of this browser tab run one at a time, in the order they were made:
+ * the answer of an older request can then never arrive after (and overwrite) a newer one.
+ */
+let reservationQueue: Promise<unknown> = Promise.resolve();
+
 /** Reserve a whole box. Never throws: a failure is returned as `{ ok: false }`. */
-export async function reserveBox(
+export function reserveBox(
+  slug: string,
+  box: { tier: EditionTier; sizeUpper: string; sizeLower: string; items: EditionItemInput[] },
+): Promise<ReserveResult> {
+  const run = reservationQueue.then(() => sendReservation(slug, box));
+  reservationQueue = run;
+  return run;
+}
+
+async function sendReservation(
   slug: string,
   box: { tier: EditionTier; sizeUpper: string; sizeLower: string; items: EditionItemInput[] },
 ): Promise<ReserveResult> {

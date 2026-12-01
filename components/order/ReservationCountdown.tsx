@@ -3,10 +3,15 @@
 import { useEffect, useState } from 'react';
 import { useOrderStore } from '@/store/orderStore';
 import { reserveBox, type SoldOutItem } from '@/lib/editions/reservation-client';
+import { editionDraftKey } from '@/lib/editions/wizard';
 
 interface ReservationCountdownProps {
   /** The reserved items turned out to be taken while re-reserving */
   onSoldOut: (error: string, soldOut: SoldOutItem[]) => void;
+  /** Tells the checkout that a renewal is in flight (confirming is held back meanwhile) */
+  onRenewingChange: (renewing: boolean) => void;
+  /** True while the order is being sent: no renewal may start then */
+  disabled: boolean;
 }
 
 function formatRemaining(ms: number): string {
@@ -21,7 +26,7 @@ function formatRemaining(ms: number): string {
  * the items are held. When the time is up the order can still go through if the
  * items are still free, and "Запази отново" holds them again.
  */
-export default function ReservationCountdown({ onSoldOut }: ReservationCountdownProps) {
+export default function ReservationCountdown({ onSoldOut, onRenewingChange, disabled }: ReservationCountdownProps) {
   const expiresAt = useOrderStore((s) => s.reservationExpiresAt);
   const [now, setNow] = useState(() => Date.now());
   const [renewing, setRenewing] = useState(false);
@@ -43,18 +48,25 @@ export default function ReservationCountdown({ onSoldOut }: ReservationCountdown
   async function renew() {
     const state = useOrderStore.getState();
     if (!state.editionSlug || !state.editionTier || state.editionItems.length === 0) return;
+    // The box this renewal is for: if it changes while we wait, the answer is not applied
+    const draftKey = editionDraftKey(state);
     setRenewing(true);
+    onRenewingChange(true);
     setError(null);
     const result = await reserveBox(state.editionSlug, {
       tier: state.editionTier,
-      sizeUpper: state.sizeUpper,
-      sizeLower: state.sizeLower,
+      sizeUpper: state.editionSizeUpper,
+      sizeLower: state.editionSizeLower,
       items: state.editionItems,
     });
     setRenewing(false);
+    onRenewingChange(false);
+    if (editionDraftKey(useOrderStore.getState()) !== draftKey) return;
+
     if (result.ok) {
-      useOrderStore.getState().setReservation(result.reservation.reservationId, result.reservation.expiresAt);
-      setNow(Date.now());
+      if (useOrderStore.getState().renewReservation(draftKey, result.reservation.reservationId, result.reservation.expiresAt)) {
+        setNow(Date.now());
+      }
     } else if (result.soldOut.length > 0) {
       onSoldOut(result.error, result.soldOut);
     } else {
@@ -73,7 +85,7 @@ export default function ReservationCountdown({ onSoldOut }: ReservationCountdown
         <button
           type="button"
           onClick={renew}
-          disabled={renewing}
+          disabled={renewing || disabled}
           className="mt-3 rounded-full bg-[var(--color-brand-orange)] px-5 py-2 text-sm font-semibold text-white shadow transition-colors hover:bg-[var(--color-brand-orange-dark)] disabled:cursor-not-allowed disabled:bg-gray-300"
         >
           Запази отново

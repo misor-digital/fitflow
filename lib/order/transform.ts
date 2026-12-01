@@ -232,8 +232,8 @@ export function transformOrderToApiRequest(input: OrderUserInput): OrderApiReque
     request.comment = input.editionComment;
   }
 
-  // Admin: on-behalf ordering
-  if (input.onBehalfOfUserId) {
+  // Admin: on-behalf ordering (never for a special box: it is always the customer's own order)
+  if (input.onBehalfOfUserId && !isImmediate) {
     request.onBehalfOfUserId = input.onBehalfOfUserId;
   }
 
@@ -389,6 +389,8 @@ export const INITIAL_ORDER_INPUT: OrderUserInput = {
   editionTier: null,
   editionItems: [],
   editionComment: '',
+  editionSizeUpper: '',
+  editionSizeLower: '',
   editionDeliveryWorkingDays: null,
   reservationId: null,
   reservationExpiresAt: null,

@@ -103,6 +103,9 @@ export interface OrderUserInput {
   editionTier: 'standard' | 'premium' | null;
   editionItems: EditionItemInput[];
   editionComment: string;
+  /** Sizes chosen in the wizard; they become sizeUpper/sizeLower only when a reservation is accepted */
+  editionSizeUpper: string;
+  editionSizeLower: string;
   editionDeliveryWorkingDays: number | null;
   /** The reservation this order will be placed with, and when it runs out (ISO) */
   reservationId: string | null;

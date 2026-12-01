@@ -156,6 +156,8 @@ export default function ConversionFlow({
         editionTier: currentInput.editionTier,
         editionItems: currentInput.editionItems,
         editionComment: currentInput.editionComment,
+        editionSizeUpper: currentInput.editionSizeUpper,
+        editionSizeLower: currentInput.editionSizeLower,
         editionDeliveryWorkingDays: currentInput.editionDeliveryWorkingDays,
         reservationId: currentInput.reservationId,
         reservationExpiresAt: currentInput.reservationExpiresAt,

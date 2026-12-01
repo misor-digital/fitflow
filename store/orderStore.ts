@@ -15,6 +15,7 @@ import type { BoxTypeId, UserInput } from '@/lib/catalog';
 import type { OrderUserInput, OrderStep, AddressInput, DeliveryMethod, SpeedyOfficeSelection, EditionItemInput } from '@/lib/order';
 import { INITIAL_ORDER_INPUT } from '@/lib/order';
 import { TIER_BOX_TYPE } from '@/lib/editions/tiers';
+import { editionDraftKey } from '@/lib/editions/wizard';
 import type { EditionTier } from '@/lib/supabase/types';
 
 /**
@@ -74,16 +75,26 @@ interface OrderStore extends OrderUserInput {
     sizeUpper?: string;
     sizeLower?: string;
   }) => void;
-  setReservation: (reservationId: string | null, expiresAt: string | null) => void;
-  /** A reservation was made: from now on the store describes an immediate order */
-  applyEditionReservation: (reservation: {
-    reservationId: string;
-    expiresAt: string;
-    tier: EditionTier;
-    sizeUpper: string | null;
-    sizeLower: string | null;
-    items: EditionItemInput[];
-  }) => void;
+  /**
+   * Hold the same box again: applied only while the stored draft still has the given key
+   * (see editionDraftKey); returns whether it was applied.
+   */
+  renewReservation: (draftKey: string, reservationId: string, expiresAt: string) => boolean;
+  /**
+   * A reservation was made: from now on the store describes an immediate order, at the details
+   * step. Applied only while the stored draft still has the given key; returns whether it was applied.
+   */
+  applyEditionReservation: (
+    reservation: {
+      reservationId: string;
+      expiresAt: string;
+      tier: EditionTier;
+      sizeUpper: string | null;
+      sizeLower: string | null;
+      items: EditionItemInput[];
+    },
+    draftKey: string,
+  ) => boolean;
   clearEdition: () => void;
 
   // Navigation
@@ -178,25 +189,30 @@ export const useOrderStore = create<OrderStore>()(
 
       // Special box
       enterEdition: (edition) =>
-        set((state) => ({
-          editionSlug: edition.slug,
-          editionName: edition.name,
-          editionMode: 'self_pick' as const,
-          editionDeliveryWorkingDays: edition.deliveryWorkingDays,
-          // A conversion overrides the box and the price: it never mixes with a special box
-          conversionToken: null,
-          ...(state.editionSlug === edition.slug
-            ? {}
-            : {
-                editionTier: null,
-                editionItems: [],
-                editionComment: '',
-                reservationId: null,
-                reservationExpiresAt: null,
-                sizeUpper: '',
-                sizeLower: '',
-              }),
-        })),
+        set((state) => {
+          // A conversion or an order on behalf of a customer never mixes with a special box:
+          // it is always the visitor's own order, so that checkout state starts empty.
+          const delegated = !!(state.conversionToken || state.onBehalfOfUserId);
+          const keepDraft = !delegated && state.editionSlug === edition.slug;
+          return {
+            ...(delegated ? { ...INITIAL_ORDER_INPUT, currentStep: 1 as OrderStep } : {}),
+            editionSlug: edition.slug,
+            editionName: edition.name,
+            editionMode: 'self_pick' as const,
+            editionDeliveryWorkingDays: edition.deliveryWorkingDays,
+            ...(keepDraft
+              ? {}
+              : {
+                  editionTier: null,
+                  editionItems: [],
+                  editionComment: '',
+                  editionSizeUpper: '',
+                  editionSizeLower: '',
+                  reservationId: null,
+                  reservationExpiresAt: null,
+                }),
+          };
+        }),
       updateEditionDraft: (draft) =>
         set((state) => {
           const next: Partial<OrderStore> = {};
@@ -210,11 +226,11 @@ export const useOrderStore = create<OrderStore>()(
             changesContents = true;
           }
           if (draft.sizeUpper !== undefined) {
-            next.sizeUpper = draft.sizeUpper;
+            next.editionSizeUpper = draft.sizeUpper;
             changesContents = true;
           }
           if (draft.sizeLower !== undefined) {
-            next.sizeLower = draft.sizeLower;
+            next.editionSizeLower = draft.sizeLower;
             changesContents = true;
           }
           if (draft.comment !== undefined) next.editionComment = draft.comment;
@@ -224,23 +240,36 @@ export const useOrderStore = create<OrderStore>()(
           }
           return next;
         }),
-      setReservation: (reservationId, expiresAt) =>
-        set({ reservationId, reservationExpiresAt: expiresAt }),
-      applyEditionReservation: (reservation) =>
+      renewReservation: (draftKey, reservationId, expiresAt) => {
+        // Only for the box the renewal was asked for: the customer may have changed it since
+        if (editionDraftKey(get()) !== draftKey) return false;
+        set({ reservationId, reservationExpiresAt: expiresAt });
+        return true;
+      },
+      applyEditionReservation: (reservation, draftKey) => {
+        // Only for the draft the reservation was made for: the customer may have changed it since
+        if (editionDraftKey(get()) !== draftKey) return false;
         set({
           boxType: TIER_BOX_TYPE[reservation.tier] as BoxTypeId,
           orderType: 'immediate-self-pick',
           deliveryCycleId: null,
           conversionToken: null,
+          onBehalfOfUserId: null,
           wantsPersonalization: false,
           editionMode: 'self_pick',
           editionTier: reservation.tier,
+          editionSizeUpper: reservation.sizeUpper ?? '',
+          editionSizeLower: reservation.sizeLower ?? '',
           sizeUpper: reservation.sizeUpper ?? '',
           sizeLower: reservation.sizeLower ?? '',
           editionItems: reservation.items,
           reservationId: reservation.reservationId,
           reservationExpiresAt: reservation.expiresAt,
-        }),
+          // A new box always goes through the delivery details again
+          currentStep: 3 as OrderStep,
+        });
+        return true;
+      },
       clearEdition: () =>
         set({
           editionSlug: null,
@@ -249,6 +278,8 @@ export const useOrderStore = create<OrderStore>()(
           editionTier: null,
           editionItems: [],
           editionComment: '',
+          editionSizeUpper: '',
+          editionSizeLower: '',
           editionDeliveryWorkingDays: null,
           reservationId: null,
           reservationExpiresAt: null,
@@ -315,6 +346,8 @@ function mapStoreToInput(store: OrderStore): OrderUserInput {
     editionTier: store.editionTier,
     editionItems: store.editionItems,
     editionComment: store.editionComment,
+    editionSizeUpper: store.editionSizeUpper,
+    editionSizeLower: store.editionSizeLower,
     editionDeliveryWorkingDays: store.editionDeliveryWorkingDays,
     reservationId: store.reservationId,
     reservationExpiresAt: store.reservationExpiresAt,
