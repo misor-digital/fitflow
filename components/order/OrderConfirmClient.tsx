@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useOrderStore, getOrderInput } from '@/store/orderStore';
 import { computeOrderDerivedState } from '@/lib/order';
+import { isPremiumBox } from '@/lib/catalog';
 import type { CatalogData, PricesMap } from '@/lib/catalog';
 import OrderStepConfirm from './OrderStepConfirm';
 import { useOrderSubmit } from './useOrderSubmit';
@@ -21,7 +22,7 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
   const orderType = useOrderStore((s) => s.orderType);
   const [promoPrices, setPromoPrices] = useState<{ code: string; map: PricesMap } | null>(null);
   const [promoPriceErrorFor, setPromoPriceErrorFor] = useState<string | null>(null);
-  const { submit, isSubmitting, submitError } = useOrderSubmit();
+  const { submit, isSubmitting, submitError, clearSubmitError } = useOrderSubmit();
 
   const isRevealedBox = orderType === 'onetime-revealed';
   const activePromoPrices = promoPrices?.code === promoCode ? promoPrices.map : null;
@@ -45,8 +46,14 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
       router.replace('/order');
       return;
     }
-    const derived = computeOrderDerivedState(getOrderInput());
-    if (!derived.isStep3Valid) {
+    const input = getOrderInput();
+    const derived = computeOrderDerivedState(input);
+    const questionsValid = input.orderType === 'onetime-revealed' || (
+      input.dietary.length > 0 &&
+      (!input.dietary.includes('other') || !!input.dietaryOther.trim()) &&
+      (!isPremiumBox(input.boxType) || (!!input.sizeUpper && !!input.sizeLower))
+    );
+    if (!derived.isStep3Valid || !questionsValid) {
       router.replace('/order');
     }
   }, [hydrated, boxType, router]);
@@ -119,7 +126,17 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
       />
 
       {submitError && (
-        <div className="mt-4 p-4 bg-red-50 text-red-700 rounded-lg">{submitError}</div>
+        <div className="mt-4 p-4 bg-red-50 text-red-700 rounded-lg">
+          {submitError}
+          {promoCode && (
+            <button type="button" className="block mt-2 underline" onClick={() => {
+              useOrderStore.getState().setPromoCode(null);
+              clearSubmitError();
+            }}>
+              Премахни промо кода
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

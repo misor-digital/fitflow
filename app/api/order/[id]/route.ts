@@ -35,6 +35,12 @@ export async function PATCH(
         { status: 400 },
       );
     }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json(
+        { error: 'Невалиден формат на заявката.' },
+        { status: 400 },
+      );
+    }
 
     const action = body.action as string | undefined;
     if (action !== 'update_preferences') {
@@ -82,7 +88,7 @@ export async function PATCH(
     // Build + validate preferences (strict, same as subscriptions)
     // ------------------------------------------------------------------
     const prefs = body.preferences as Record<string, unknown> | undefined;
-    if (!prefs || typeof prefs !== 'object') {
+    if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) {
       return NextResponse.json(
         { error: 'Липсват данни за предпочитания.' },
         { status: 400 },

@@ -126,7 +126,9 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
   // Saved addresses (for authenticated users)
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(store.selectedAddressId);
-  const [showNewAddressForm, setShowNewAddressForm] = useState(false);
+  const [showNewAddressForm, setShowNewAddressForm] = useState(
+    !store.selectedAddressId && (!!store.address.city.trim() || !!store.speedyOffice),
+  );
   const [showAllAddresses, setShowAllAddresses] = useState(false);
   const [expandSingleAddress, setExpandSingleAddress] = useState(false);
   const [loadingAddresses, setLoadingAddresses] = useState(false);
@@ -339,13 +341,45 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
         const s = useOrderStore.getState();
         return [s.firstName, s.lastName, s.email, address.phone.trim()];
       }
-      return [firstName.trim(), lastName.trim(), email.trim(), phone.trim()];
+      const selectedPhone = savedAddresses.find((saved) => saved.id === selectedAddressId)?.phone;
+      return [firstName.trim(), lastName.trim(), email.trim(), phone.trim() || selectedPhone?.trim() || address.phone.trim()];
     };
 
     // Fire Lead event once when user completes Step 3 (mid-funnel intent signal)
     const advanceToNext = () => {
       onNext();
     };
+
+    if (isAuthenticated && !isAdminGuestConversion && !onBehalfOfUserId && selectedAddressId && !showNewAddressForm) {
+      const selectedAddr = savedAddresses.find((saved) => saved.id === selectedAddressId);
+      if (!selectedAddr) {
+        setAddressErrors({ address: 'Избраният адрес не е намерен.' });
+        return;
+      }
+      store.setGuestMode(false);
+      store.setContactInfo(...resolveContact());
+      store.setDeliveryMethod(selectedAddr.delivery_method);
+      store.setSelectedAddressId(selectedAddr.id);
+      store.setAddress({
+        firstName: selectedAddr.first_name,
+        lastName: selectedAddr.last_name,
+        phone: selectedAddr.phone ?? '',
+        city: selectedAddr.city ?? '',
+        postalCode: selectedAddr.postal_code ?? '',
+        streetAddress: selectedAddr.street_address ?? '',
+        buildingEntrance: selectedAddr.building_entrance ?? '',
+        floor: selectedAddr.floor ?? '',
+        apartment: selectedAddr.apartment ?? '',
+        deliveryNotes: selectedAddr.delivery_notes ?? '',
+      });
+      store.setSpeedyOffice(selectedAddr.delivery_method === 'address' ? null : {
+        id: selectedAddr.speedy_office_id ?? '',
+        name: selectedAddr.speedy_office_name ?? '',
+        address: selectedAddr.speedy_office_address ?? '',
+      });
+      advanceToNext();
+      return;
+    }
 
     // --- SPEEDY OFFICE / AUTOMAT DELIVERY ---
     if (deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') {
@@ -382,11 +416,7 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
       store.setDeliveryMethod(deliveryMethod);
       store.setSpeedyOffice(speedyOffice);
       store.setSelectedAddressId(null);
-      store.setAddress({
-        firstName: address.firstName,
-        lastName: address.lastName,
-        phone: address.phone,
-      });
+      store.setAddress(address);
       advanceToNext();
       return;
     }
@@ -419,36 +449,15 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
       advanceToNext();
     } else if (isAuthenticated) {
       // Branch C: Authenticated
-      if (selectedAddressId && !showNewAddressForm) {
-        // Saved address selected — read delivery method from the card
-        const selectedAddr = savedAddresses.find(a => a.id === selectedAddressId);
-        const savedMethod: DeliveryMethod = selectedAddr?.delivery_method ?? 'address';
-        store.setGuestMode(false);
-        store.setContactInfo(...resolveContact());
-        store.setSelectedAddressId(selectedAddressId);
-        store.setDeliveryMethod(savedMethod);
-        if (selectedAddr && (savedMethod === 'speedy_office' || savedMethod === 'speedy_automat')) {
-          store.setSpeedyOffice({
-            id: selectedAddr.speedy_office_id || '',
-            name: selectedAddr.speedy_office_name || '',
-            address: selectedAddr.speedy_office_address || '',
-          });
-        } else {
-          store.setSpeedyOffice(null);
-        }
-        advanceToNext();
-      } else {
-        // New address form — address delivery (speedy is handled above)
-        const addressValid = validateAddressForm();
-        if (!addressValid) return;
-        store.setGuestMode(false);
-        store.setContactInfo(...resolveContact());
-        store.setSelectedAddressId(null);
-        store.setDeliveryMethod('address');
-        store.setSpeedyOffice(null);
-        store.setAddress(address);
-        advanceToNext();
-      }
+      const addressValid = validateAddressForm();
+      if (!addressValid) return;
+      store.setGuestMode(false);
+      store.setContactInfo(...resolveContact());
+      store.setSelectedAddressId(null);
+      store.setDeliveryMethod('address');
+      store.setSpeedyOffice(null);
+      store.setAddress(address);
+      advanceToNext();
     }
   };
 
@@ -988,6 +997,7 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
       )}
 
       {/* Navigation */}
+      {addressErrors.address && <p role="alert" className="text-red-500 mt-4">{addressErrors.address}</p>}
       <div className="flex gap-2 sm:gap-4 justify-center mt-6 sm:mt-8">
         <button
           onClick={onBack}

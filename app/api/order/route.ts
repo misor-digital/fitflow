@@ -98,6 +98,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         { status: 400 },
       );
     }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return NextResponse.json({ error: 'Невалиден формат на заявката.' }, { status: 400 });
+    }
 
     const {
       firstName,
@@ -183,14 +186,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // Validate phone format (required). For Speedy office/automat delivery the
     // recipient phone is entered on the delivery form (address.phone) and the
     // top-level contact field can legitimately be empty, so fall back to it.
-    const isOfficeDelivery =
-      deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat';
     const contactPhone =
       typeof phone === 'string' && phone.trim()
         ? phone.trim()
-        : isOfficeDelivery
-          ? address?.phone?.trim() ?? ''
-          : '';
+        : address?.phone?.trim() ?? '';
     if (!contactPhone) {
       return NextResponse.json(
         { error: 'Телефонният номер е задължителен.' },
@@ -474,6 +473,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       additionalNotes: effectivePreferences?.additionalNotes ?? null,
     });
 
+    if (promoCode && !await validatePromoCode(promoCode, userId ?? undefined)) {
+      return NextResponse.json(
+        { error: 'Промо кодът вече не е валиден. Премахнете го и опитайте отново.' },
+        { status: 400 },
+      );
+    }
+
     // ------------------------------------------------------------------
     // Step 5: Resolve Address
     // ------------------------------------------------------------------
@@ -482,7 +488,39 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const effectiveDeliveryMethod: 'address' | 'speedy_office' | 'speedy_automat' =
       (deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') ? deliveryMethod : 'address';
 
-    if (effectiveDeliveryMethod === 'speedy_office' || effectiveDeliveryMethod === 'speedy_automat') {
+    if (userId && selectedAddressId) {
+      const savedAddress = await getAddressById(selectedAddressId, userId);
+      if (!savedAddress) {
+        return NextResponse.json(
+          { error: 'Избраният адрес не е намерен.' },
+          { status: 400 },
+        );
+      }
+      if (savedAddress.delivery_method !== effectiveDeliveryMethod) {
+        return NextResponse.json(
+          { error: 'Методът на доставка не съответства на избрания адрес.' },
+          { status: 400 },
+        );
+      }
+
+      addressSnapshot = {
+        first_name: savedAddress.first_name,
+        last_name: savedAddress.last_name,
+        phone: savedAddress.phone,
+        city: savedAddress.city ?? '',
+        postal_code: savedAddress.postal_code ?? '',
+        street_address: savedAddress.street_address ?? '',
+        building_entrance: savedAddress.building_entrance,
+        floor: savedAddress.floor,
+        apartment: savedAddress.apartment,
+        delivery_notes: savedAddress.delivery_notes,
+        delivery_method: savedAddress.delivery_method,
+        speedy_office_id: savedAddress.speedy_office_id ?? undefined,
+        speedy_office_name: savedAddress.speedy_office_name ?? undefined,
+        speedy_office_address: savedAddress.speedy_office_address ?? undefined,
+      };
+      addressId = selectedAddressId;
+    } else if (effectiveDeliveryMethod === 'speedy_office' || effectiveDeliveryMethod === 'speedy_automat') {
       // ── Office delivery ──────────────────────────────────────────
       if (!speedyOffice || !speedyOffice.id || !speedyOffice.name) {
         return NextResponse.json(
@@ -492,16 +530,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       }
 
       // Phone is required for Speedy office
-      const recipientPhone = phone?.trim() || address?.phone?.trim();
-      if (!recipientPhone) {
+      const recipientPhone = address?.phone?.trim() || phone?.trim();
+      if (!recipientPhone || !isValidPhone(recipientPhone)) {
         return NextResponse.json(
-          { error: 'Телефонът е задължителен за доставка до офис на Speedy.' },
+          { error: 'Въведете валиден телефон на получателя за доставка до офис на Speedy.' },
           { status: 400 },
         );
       }
 
-      const recipientFirstName = firstName?.trim() || address?.firstName?.trim();
-      const recipientLastName = lastName?.trim() || address?.lastName?.trim();
+      const recipientFirstName = address?.firstName?.trim() || firstName?.trim();
+      const recipientLastName = address?.lastName?.trim() || lastName?.trim();
       if (!recipientFirstName || !recipientLastName) {
         return NextResponse.json(
           { error: 'Името на получателя е задължително.' },
@@ -527,34 +565,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       };
       // No address to save for office delivery
       addressId = null;
-
-    } else if (userId && selectedAddressId) {
-      // ── Authenticated user with saved address ────────────────────
-      const savedAddress = await getAddressById(selectedAddressId, userId);
-      if (!savedAddress) {
-        return NextResponse.json(
-          { error: 'Избраният адрес не е намерен.' },
-          { status: 400 },
-        );
-      }
-
-      addressSnapshot = {
-        first_name: savedAddress.first_name,
-        last_name: savedAddress.last_name,
-        phone: savedAddress.phone,
-        city: savedAddress.city ?? '',
-        postal_code: savedAddress.postal_code ?? '',
-        street_address: savedAddress.street_address ?? '',
-        building_entrance: savedAddress.building_entrance,
-        floor: savedAddress.floor,
-        apartment: savedAddress.apartment,
-        delivery_notes: savedAddress.delivery_notes,
-        delivery_method: savedAddress.delivery_method,
-        speedy_office_id: savedAddress.speedy_office_id ?? undefined,
-        speedy_office_name: savedAddress.speedy_office_name ?? undefined,
-        speedy_office_address: savedAddress.speedy_office_address ?? undefined,
-      };
-      addressId = selectedAddressId;
 
     } else if (address) {
       // ── Inline address ───────────────────────────────────────────
@@ -605,15 +615,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // ------------------------------------------------------------------
     // Step 6: Server-Side Price Calculation (with per-user promo validation)
     // ------------------------------------------------------------------
-    let effectivePromoCode = promoCode ?? undefined;
-    if (effectivePromoCode && userId) {
-      const promoValid = await validatePromoCode(effectivePromoCode, userId);
-      if (!promoValid) {
-        effectivePromoCode = undefined;
-      }
-    }
-
-    const priceInfo = await calculatePrice(effectiveBoxType, effectivePromoCode);
+    const priceInfo = await calculatePrice(effectiveBoxType, promoCode ?? undefined);
 
     // ------------------------------------------------------------------
     // Step 6b: Server-Side Delivery Fee Lookup (never trust client)

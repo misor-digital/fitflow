@@ -167,7 +167,7 @@ export default function OrderPageFlow({
   // -------------------------------------------------------------------------
   const boxSelected = !!boxType;
   const sizeAnswered = !isPremium || (!!sizeUpper && !!sizeLower);
-  const dietaryAnswered = dietary.length > 0;
+  const dietaryAnswered = dietary.length > 0 && (!dietary.includes('other') || !!dietaryOther.trim());
   const showQuestions = boxSelected && !isRevealedBox;
   const showDelivery = isRevealedBox
     ? boxSelected

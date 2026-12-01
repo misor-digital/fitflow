@@ -240,6 +240,7 @@ export interface SubscriptionApiRequest {
   sizes?: { upper?: string; lower?: string };
   addressId: string;
   promoCode?: string | null;
+  onBehalfOfUserId?: string | null;
 }
 
 // ============================================================================
