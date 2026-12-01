@@ -660,7 +660,7 @@ test.describe('"Избери сам": special box', () => {
     await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeEnabled();
   });
 
-  test('a reservation answered after the customer left the wizard is not used and is given back', async ({ page }) => {
+  test('a reservation answered after the customer left the wizard is ignored', async ({ page }) => {
     const shop = await createShop();
 
     await openEdition(page, shop);
@@ -671,9 +671,12 @@ test.describe('"Избери сам": special box', () => {
       release = resolve;
     });
     await page.route('**/api/editions/*/reservation', async (route) => {
-      if (route.request().method() === 'POST') await gate;
+      await gate;
       await route.continue();
     });
+    const answered = page.waitForResponse(
+      (response) => response.url().includes('/reservation') && response.request().method() === 'POST',
+    );
     await page.getByRole('button', { name: CONTINUE }).click();
     await expect(page.getByRole('button', { name: 'Запазваме продуктите…' })).toBeVisible();
 
@@ -681,31 +684,56 @@ test.describe('"Избери сам": special box', () => {
     await page.getByRole('link', { name: 'Начало' }).first().click();
     await expect(page).toHaveURL(/\/$/);
     release();
+    await answered;
 
-    // The hold is given back, and nothing redirects the customer to the old checkout
-    await expect
-      .poll(async () => {
-        const { data } = await db
-          .from('inventory_reservations')
-          .select('status')
-          .eq('edition_id', (await db.from('editions').select('id').eq('slug', shop.slug).single()).data!.id);
-        return (data ?? []).map((r) => r.status);
-      })
-      .toEqual(['released']);
+    // Nothing is applied and nothing redirects the customer to the old checkout
+    await page.waitForTimeout(1000);
     await expect(page).toHaveURL(/\/$/);
     const state = await page.evaluate(() => JSON.parse(sessionStorage.getItem('fitflow-order-storage')!).state);
     expect(state).toMatchObject({ orderType: null, reservationId: null });
+
+    // The hold the answer made is not released from the page (the visitor's cookie may belong to a
+    // newer hold in another tab): it runs out by itself
+    const { data: edition } = await db.from('editions').select('id').eq('slug', shop.slug).single();
+    const { data: holds } = await db.from('inventory_reservations').select('status').eq('edition_id', edition!.id);
+    expect((holds ?? []).map((h) => h.status)).toEqual(['active']);
 
     // The normal order flow starts clean at its first step
     await page.goto('/order');
     await expect(page.getByRole('heading', { level: 3, name: 'Еднократна' })).toBeVisible();
   });
 
-  test('signing in from the details step returns to the same reservation', async ({ page }) => {
+  test('a failed renewal releases the order again', async ({ page }) => {
     const shop = await createShop();
 
     await openEdition(page, shop);
     await fillStandardBox(page, shop);
+    await fillDetailsStep(page, {
+      guestEmail: `neuspeh.${uniqueSuffix()}@fitflow.test`,
+      open: () => page.getByRole('button', { name: CONTINUE }).click(),
+    });
+    await page.evaluate(() => {
+      const raw = JSON.parse(sessionStorage.getItem('fitflow-order-storage')!);
+      raw.state.reservationExpiresAt = new Date(Date.now() - 1000).toISOString();
+      sessionStorage.setItem('fitflow-order-storage', JSON.stringify(raw));
+    });
+    await page.reload();
+
+    // The renewal cannot reach the server
+    await page.route('**/api/editions/*/reservation', (route) => route.abort());
+    await page.getByRole('button', { name: 'Запази отново' }).click();
+    await expect(page.getByText('Няма връзка със сървъра. Опитай отново.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Запази отново' })).toBeEnabled();
+  });
+
+  test('signing in from the details step returns to the same reservation', async ({ page }) => {
+    const shop = await createShop();
+    const comment = 'Подарък за майка ми, без цени в кутията.';
+
+    await openEdition(page, shop);
+    await fillStandardBox(page, shop);
+    await page.getByLabel('Коментар (по желание)').pressSequentially(comment, { delay: 15 });
     await page.getByRole('button', { name: CONTINUE }).click();
     await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
 
@@ -715,11 +743,13 @@ test.describe('"Избери сам": special box', () => {
         return {
           reservationId: state.reservationId as string,
           orderType: state.orderType as string,
+          editionComment: state.editionComment as string,
           items: (state.editionItems as Array<{ variantId: string; quantity: number }>).map((i) => `${i.variantId}:${i.quantity}`).sort(),
         };
       });
     const before = await stored();
     expect(before.reservationId).toBeTruthy();
+    expect(before.editionComment).toBe(comment);
 
     await page.getByRole('link', { name: 'Вход в акаунт' }).click();
     await expect(page).toHaveURL(/\/login\?next=/);
@@ -727,22 +757,37 @@ test.describe('"Избери сам": special box', () => {
     await page.locator('#password').fill(PASSWORD);
     await page.locator('button[type="submit"]').click();
 
-    // Back in the same checkout: the reservation and the selection are intact
+    // Back in the same checkout: the reservation, the selection and the comment are intact
     await expect(page).toHaveURL(new RegExp(`/order\\?edition=${shop.slug}$`));
     await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
     await expect(page.getByText(/Продуктите са запазени за теб още \d\d:\d\d\./)).toBeVisible();
     await expect(page.getByText(/Здравейте/)).toBeVisible();
     expect(await stored()).toEqual(before);
+
+    // The order goes through with the comment, straight from the details step reached after logging in
+    await fillDetailsStep(page, { open: async () => {}, addressesAlreadyLoaded: true });
+    await expect(page.locator('main')).toContainText(`Коментар: ${comment}`);
+    const orderNumber = await confirmOrder(page);
+    const { data: order } = await db
+      .from('orders')
+      .select('additional_notes, order_type')
+      .eq('order_number', orderNumber)
+      .single();
+    expect(order).toMatchObject({ order_type: 'immediate-self-pick', additional_notes: comment });
   });
 
-  test('the login page follows only a path on this site', async ({ page }) => {
-    await page.goto(`/login?next=${encodeURIComponent('//evil.example.com/x')}`);
-    await page.locator('#email').fill(customer.email);
-    await page.locator('#password').fill(PASSWORD);
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL((url) => url.pathname === '/');
-    expect(new URL(page.url()).hostname).not.toBe('evil.example.com');
-  });
+  // A destination that is not a plain path on this site is ignored. The second one
+  // looks like a path, but its dot segment turns it into "//evil.example.com/x".
+  for (const next of ['//evil.example.com/x', '/.//evil.example.com/x']) {
+    test(`the login page follows only a path on this site (${next})`, async ({ page }) => {
+      await page.goto(`/login?next=${encodeURIComponent(next)}`);
+      await page.locator('#email').fill(customer.email);
+      await page.locator('#password').fill(PASSWORD);
+      await page.locator('button[type="submit"]').click();
+      await page.waitForURL((url) => url.pathname === '/');
+      expect(new URL(page.url()).hostname).not.toBe('evil.example.com');
+    });
+  }
 
   test('the product dialog keeps the keyboard focus inside and gives it back when closed', async ({ page }) => {
     const shop = await createShop();

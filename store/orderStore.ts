@@ -99,16 +99,14 @@ interface OrderStore extends OrderUserInput {
 
   /**
    * A "Запази отново" request is in flight (null when none). Kept here, not in a component,
-   * so it survives leaving and returning to the checkout; never persisted, and ignored after
-   * RENEWAL_LOCK_MS so it can never stick.
+   * so it survives leaving and returning to the checkout. It is released only when the request
+   * has resolved (success or failure) and is never persisted, so a reload clears it.
    */
   reservationRenewing: { startedAt: number } | null;
   /** Take the renewal lock; returns its start time (the token to finish it with) */
   startRenewal: () => number;
   /** Release the lock taken at `startedAt` (a newer lock is left alone) */
   finishRenewal: (startedAt: number) => void;
-  /** Drop a lock older than RENEWAL_LOCK_MS */
-  clearStaleRenewal: () => void;
 
   // Navigation
   setStep: (step: OrderStep) => void;
@@ -118,9 +116,6 @@ interface OrderStore extends OrderUserInput {
   // Reset
   reset: () => void;
 }
-
-/** A renewal lock older than this is ignored (the request is assumed lost). */
-export const RENEWAL_LOCK_MS = 30_000;
 
 /**
  * Create the order store with persistence
@@ -312,12 +307,7 @@ export const useOrderStore = create<OrderStore>()(
         set((state) =>
           state.reservationRenewing?.startedAt === startedAt ? { reservationRenewing: null } : {},
         ),
-      clearStaleRenewal: () =>
-        set((state) =>
-          state.reservationRenewing && Date.now() - state.reservationRenewing.startedAt >= RENEWAL_LOCK_MS
-            ? { reservationRenewing: null }
-            : {},
-        ),
+
 
       // Navigation
       setStep: (step) => set({ currentStep: step }),

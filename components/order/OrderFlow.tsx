@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { useOrderStore, useOrderInput, getOrderInput, RENEWAL_LOCK_MS } from '@/store/orderStore';
+import { useOrderStore, useOrderInput, getOrderInput } from '@/store/orderStore';
 import { useAuthStore } from '@/store/authStore';
 import { computeOrderDerivedState, isImmediateOrderType, transformOrderToApiRequest, transformOrderToSubscriptionRequest } from '@/lib/order';
 import type { OrderStep, PricesMap } from '@/lib/order';
@@ -58,8 +58,7 @@ export default function OrderFlow({
     useOrderStore();
   // A "Запази отново" request is in flight (the lock is in the store, so it outlives this component):
   // the order must wait for its answer
-  const renewalStartedAt = useOrderStore((s) => s.reservationRenewing?.startedAt ?? null);
-  const renewing = renewalStartedAt !== null;
+  const renewing = useOrderStore((s) => s.reservationRenewing !== null);
   const input = useOrderInput();
   const user = useAuthStore((s) => s.user);
   const derived = computeOrderDerivedState(input);
@@ -123,14 +122,6 @@ export default function OrderFlow({
       });
     }
   }, [hydrated, edition, router]);
-
-  // A renewal lock never sticks: it is dropped once it is older than RENEWAL_LOCK_MS
-  useEffect(() => {
-    if (renewalStartedAt === null) return;
-    const wait = Math.max(0, renewalStartedAt + RENEWAL_LOCK_MS - Date.now()) + 50;
-    const timer = setTimeout(() => useOrderStore.getState().clearStaleRenewal(), wait);
-    return () => clearTimeout(timer);
-  }, [renewalStartedAt]);
 
   // ---------------------------------------------------------------------------
   // Pre-selection from URL params (mystery box flow)
@@ -276,8 +267,7 @@ export default function OrderFlow({
   const handleSubmit = useCallback(async () => {
     if (isSubmittingRef.current) return;
     // Do not send the order while a renewal may still replace the reservation it would use
-    const lock = useOrderStore.getState().reservationRenewing;
-    if (lock && Date.now() - lock.startedAt < RENEWAL_LOCK_MS) return;
+    if (useOrderStore.getState().reservationRenewing) return;
     setIsSubmitting(true);
     isSubmittingRef.current = true;
     setSubmitError(null);
