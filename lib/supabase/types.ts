@@ -393,7 +393,21 @@ export interface AddressUpdate {
 // ============================================================================
 
 // Order type discriminator
-export type OrderType = 'subscription' | 'onetime-mystery' | 'onetime-revealed' | 'direct';
+export type OrderType =
+  | 'subscription'
+  | 'onetime-mystery'
+  | 'onetime-revealed'
+  | 'direct'
+  | 'immediate-self-pick'
+  | 'immediate-staff-pick';
+
+/** One slot of a tier as stored on an immediate order (snapshot at order time) */
+export interface EditionSlotSnapshot {
+  category_id: string;
+  category_name: string;
+  quantity: number;
+  is_sized: boolean;
+}
 
 export interface OrderRow {
   id: string;
@@ -443,6 +457,16 @@ export interface OrderRow {
   speedy_sender_mode: SpeedySenderMode | null;
   speedy_pickup_request_id: string | null;
   speedy_pickup_requested_at: string | null;
+  /** Immediate orders: the special box (edition) the order was placed on */
+  edition_id: string | null;
+  /** Immediate orders: last working day to hand the parcel to the courier (YYYY-MM-DD) */
+  ship_by_date: string | null;
+  /** Immediate orders: the working day by which the parcel must arrive (YYYY-MM-DD) */
+  deliver_by_date: string | null;
+  /** Immediate orders: snapshot of the tier's slots at order time */
+  edition_slots: EditionSlotSnapshot[] | null;
+  /** Immediate orders: snapshot of the edition's product limit; null = no limit */
+  edition_product_ids: string[] | null;
   created_at: string;
   updated_at: string;
 }
@@ -491,6 +515,11 @@ export interface OrderInsert {
   speedy_sender_mode?: SpeedySenderMode | null;
   speedy_pickup_request_id?: string | null;
   speedy_pickup_requested_at?: string | null;
+  edition_id?: string | null;
+  ship_by_date?: string | null;
+  deliver_by_date?: string | null;
+  edition_slots?: EditionSlotSnapshot[] | null;
+  edition_product_ids?: string[] | null;
 }
 
 export interface OrderUpdate {
@@ -893,6 +922,32 @@ export interface InventoryVariantAvailabilityRow {
 export interface InventoryCategoryAvailabilityRow {
   category_id: string;
   available: number;
+}
+
+// ============================================================================
+// Order Items Table (item lines of immediate orders)
+// ============================================================================
+
+export type OrderItemSource = 'customer' | 'staff';
+
+/** One item line of an immediate order; names, label, size and colour are a snapshot at order time */
+export interface OrderItemRow {
+  id: string;
+  order_id: string;
+  variant_id: string | null;
+  product_id: string | null;
+  category_id: string | null;
+  category_name: string;
+  product_name: string;
+  variant_label: string;
+  size: string | null;
+  colour_hex: string | null;
+  quantity: number;
+  source: OrderItemSource;
+  added_by: string | null;
+  /** Set when the line's stock was returned on cancellation */
+  restocked_at: string | null;
+  created_at: string;
 }
 
 // ============================================================================
@@ -1815,6 +1870,23 @@ export interface Database {
           referencedColumns: ['id'];
         }];
       };
+      order_items: {
+        Row: ToRecord<OrderItemRow>;
+        // Rows are written only by create_immediate_order() (and later the assign function)
+        Insert: Record<string, never>;
+        Update: Record<string, never>;
+        Relationships: [{
+          foreignKeyName: 'order_items_order_id_fkey';
+          columns: ['order_id'];
+          referencedRelation: 'orders';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'order_items_variant_id_fkey';
+          columns: ['variant_id'];
+          referencedRelation: 'inventory_variants';
+          referencedColumns: ['id'];
+        }];
+      };
       delivery_cycles: {
         Row: ToRecord<DeliveryCycleRow>;
         Insert: ToRecord<DeliveryCycleInsert>;
@@ -2140,6 +2212,16 @@ export interface Database {
       release_inventory_reservation: {
         Args: { p_token: string };
         Returns: undefined;
+      };
+      create_immediate_order: {
+        Args: {
+          /** The order as the route built it, plus `tier`; see the function's comment */
+          p_order: Record<string, unknown>;
+          p_reservation_token: string;
+          p_reservation_id: string;
+        };
+        /** Raises RESERVATION_NOT_FOUND or SOLD_OUT:<variant ids, comma separated> */
+        Returns: OrderRow;
       };
       save_edition: {
         Args: {

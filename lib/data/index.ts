@@ -66,6 +66,14 @@ export {
 // Order data
 export {
   createOrder,
+  createImmediateSelfPickOrder,
+  getOrderItems,
+  describeVariants,
+  ImmediateOrderError,
+  OrderCancelledError,
+  ORDER_CANCELLED_MESSAGE,
+  type VariantDescription,
+  type ImmediateOrderErrorCode,
   getOrderById,
   getOrderByNumber,
   getOrderByNumberAndEmail,

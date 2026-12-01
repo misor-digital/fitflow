@@ -237,6 +237,8 @@ export const ORDER_TYPE_LABELS: Record<string, string> = {
   'onetime-mystery': 'Мистери',
   'onetime-revealed': 'Разкрита',
   direct: 'Директна',
+  'immediate-self-pick': 'Специална – по избор',
+  'immediate-staff-pick': 'Специална – от нас',
 };
 
 /** Tailwind badge classes for each order type */
@@ -245,6 +247,8 @@ export const ORDER_TYPE_COLORS: Record<string, string> = {
   'onetime-mystery': 'bg-purple-100 text-purple-700',
   'onetime-revealed': 'bg-pink-100 text-pink-700',
   direct: 'bg-orange-100 text-orange-700',
+  'immediate-self-pick': 'bg-emerald-100 text-emerald-700',
+  'immediate-staff-pick': 'bg-teal-100 text-teal-700',
 };
 
 // ============================================================================
