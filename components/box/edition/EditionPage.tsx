@@ -7,7 +7,7 @@ import type { EditionItemInput } from '@/lib/order/types';
 import type { PricesMap } from '@/lib/catalog';
 import type { EditionTier } from '@/lib/supabase/types';
 import { useOrderStore, useOrderStoreHydrated } from '@/store/orderStore';
-import { reserveBox, soldOutNames } from '@/lib/editions/reservation-client';
+import { releaseIfLatest, reserveBox, soldOutNames } from '@/lib/editions/reservation-client';
 import {
   SOLD_OUT_NOTICE_KEY,
   editionDraftKey,
@@ -26,6 +26,13 @@ interface EditionPageProps {
 }
 
 const COMMENT_MAX_LENGTH = 2000;
+
+/**
+ * The page visit that is currently open (null when the edition page is not shown). A
+ * reservation answer is used only by the visit that asked for it, so an answer arriving
+ * after the customer left, or came back, can never switch the checkout to a stale box.
+ */
+let activeWizardVisit: string | null = null;
 const LIMIT_MESSAGE_MS = 4000;
 
 /** Same variants with the same quantities (names are ignored). */
@@ -62,6 +69,18 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   const [limitCategory, setLimitCategory] = useState<string | null>(null);
   const [promoPrices, setPromoPrices] = useState<PricesMap>(prices);
   const noticeRead = useRef(false);
+  const visitRef = useRef<string | null>(null);
+
+  // A new visit id each time the page is shown
+  useEffect(() => {
+    const visit = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    visitRef.current = visit;
+    activeWizardVisit = visit;
+    return () => {
+      if (activeWizardVisit === visit) activeWizardVisit = null;
+      visitRef.current = null;
+    };
+  }, []);
 
   // The prices with the customer's promo code, like the order flow shows them
   useEffect(() => {
@@ -241,9 +260,17 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     setError(null);
     setNotice(null);
 
-    // The box this request is for: if the customer changes it while we wait, the answer is not applied
+    // The box and the page visit this request is for: if the customer changes the box, or
+    // leaves the page, while we wait, the answer is not applied
     const draftKey = editionDraftKey(useOrderStore.getState());
+    const visit = visitRef.current;
     const result = await reserveBox(edition.slug, { tier: tierData.tier, sizeUpper, sizeLower, items });
+
+    if (visit === null || activeWizardVisit !== visit) {
+      // Nobody is waiting for this answer any more: no redirect, and the hold is given back
+      if (result.ok) releaseIfLatest(edition.slug, result.requestId);
+      return;
+    }
     const unchanged = editionDraftKey(useOrderStore.getState()) === draftKey;
 
     if (result.ok) {
