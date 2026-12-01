@@ -16,6 +16,7 @@ import {
   createOrder,
   getDeliveryCycleById,
 } from '@/lib/data';
+import { getDeliveryFee } from '@/lib/delivery/pricing';
 /** Extended result that allows null cycleId/cycleDate when no eligible cycle found */
 export interface GenerationResult {
   cycleId: string | null;
@@ -135,6 +136,7 @@ export async function generateSingleOrderForSubscription(
 
   // 5. Calculate price
   const pricing = await calculatePrice(sub.box_type, effectivePromoCode);
+  const deliveryFee = await getDeliveryFee(address.delivery_method ?? 'address');
 
   // 6. Load user info
   const { data: profile } = await supabaseAdmin
@@ -187,6 +189,7 @@ export async function generateSingleOrderForSubscription(
     discount_percent: effectiveDiscountPercent,
     original_price_eur: pricing.originalPriceEur,
     final_price_eur: pricing.finalPriceEur,
+    delivery_fee_eur: deliveryFee,
     subscription_id: sub.id,
     delivery_cycle_id: cycleId,
     order_type: 'subscription',

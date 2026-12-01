@@ -115,6 +115,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         { status: 400 },
       );
     }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return NextResponse.json({ error: 'Невалиден формат на заявката.' }, { status: 400 });
+    }
 
     const {
       boxType,
@@ -166,6 +169,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       lastName?: string;
       phone?: string;
     };
+
+    if (preferences?.additionalNotes !== undefined && typeof preferences.additionalNotes !== 'string') {
+      return NextResponse.json({ error: 'Невалиден формат на бележките.' }, { status: 400 });
+    }
 
     // Validate phone (required)
     const bodyPhone = (data as Record<string, unknown>).phone as string | undefined;
@@ -320,6 +327,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
+    const effectivePromoInput = promoCode || campaignPromoCode || null;
+    let validatedPromoCode: string | undefined;
+    let validatedPromoRow: Awaited<ReturnType<typeof validatePromoCode>> = null;
+    if (effectivePromoInput) {
+      validatedPromoRow = await validatePromoCode(effectivePromoInput, userId);
+      if (!validatedPromoRow) {
+        return NextResponse.json(
+          { error: 'Промо кодът вече не е валиден. Премахнете го и опитайте отново.' },
+          { status: 400 },
+        );
+      }
+      validatedPromoCode = effectivePromoInput;
+    }
+
     // Validate addressId - must be provided and owned by resolved user
     // For conversion flow, create address from inline data if no addressId
     let resolvedAddressId = addressId;
@@ -412,7 +433,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       effectiveSportOther = preferences?.sportOther ?? sourceOrder.sport_other;
       effectiveFlavorOther = preferences?.flavorOther ?? sourceOrder.flavor_other;
       effectiveDietaryOther = preferences?.dietaryOther ?? sourceOrder.dietary_other;
-      effectiveAdditionalNotes = preferences?.additionalNotes ?? sourceOrder.additional_notes;
+      effectiveAdditionalNotes = preferences?.additionalNotes === undefined
+        ? sourceOrder.additional_notes
+        : preferences.additionalNotes.trim() || null;
     }
 
     // Personalization is derived from the optional fields, never a client flag.
@@ -455,16 +478,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // ------------------------------------------------------------------
     // Step 7: Server-side price calculation (with per-user promo validation)
     // ------------------------------------------------------------------
-    const effectivePromoInput = promoCode || campaignPromoCode || null;
-    let validatedPromoCode: string | undefined;
-    let validatedPromoRow: Awaited<ReturnType<typeof validatePromoCode>> = null;
-    if (effectivePromoInput) {
-      validatedPromoRow = await validatePromoCode(effectivePromoInput, userId);
-      if (validatedPromoRow) {
-        validatedPromoCode = effectivePromoInput;
-      }
-    }
-
     const priceInfo = await calculatePrice(effectiveBoxType, validatedPromoCode);
 
     // ------------------------------------------------------------------

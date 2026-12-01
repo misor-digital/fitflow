@@ -301,6 +301,10 @@ export function transformOrderToSubscriptionRequest(
     request.promoCode = input.promoCode;
   }
 
+  if (input.onBehalfOfUserId) {
+    request.onBehalfOfUserId = input.onBehalfOfUserId;
+  }
+
   return request;
 }
 

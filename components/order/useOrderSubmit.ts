@@ -45,6 +45,9 @@ export function useOrderSubmit() {
             ...currentInput.address,
             deliveryMethod: currentInput.deliveryMethod,
           };
+          if (currentInput.onBehalfOfUserId) {
+            addressPayload.userId = currentInput.onBehalfOfUserId;
+          }
           if (
             (currentInput.deliveryMethod === 'speedy_office' ||
               currentInput.deliveryMethod === 'speedy_automat') &&
@@ -54,7 +57,7 @@ export function useOrderSubmit() {
             addressPayload.speedyOfficeName = currentInput.speedyOffice.name;
             addressPayload.speedyOfficeAddress = currentInput.speedyOffice.address;
           }
-          const addrRes = await fetch('/api/address', {
+          const addrRes = await fetch(currentInput.onBehalfOfUserId ? '/api/admin/address' : '/api/address', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(addressPayload),
@@ -141,5 +144,5 @@ export function useOrderSubmit() {
     }
   }, [router, user?.email]);
 
-  return { submit, isSubmitting, submitError };
+  return { submit, isSubmitting, submitError, clearSubmitError: () => setSubmitError(null) };
 }

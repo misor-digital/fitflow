@@ -75,7 +75,7 @@ const EMPTY_ADDRESS: AddressInput = {
 
 export default function SubscriptionConversionFlow({
   source,
-  priceInfo,
+  priceInfo: initialPriceInfo,
   catalogData,
   boxTypeNames,
 }: SubscriptionConversionFlowProps) {
@@ -160,9 +160,14 @@ export default function SubscriptionConversionFlow({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const [promoRemoved, setPromoRemoved] = useState(false);
 
   // ── Derived ─────────────────────────────────────────────────────────────
   const boxLabel = boxTypeNames[source.boxType] ?? source.boxType;
+  const appliedPromoCode = promoRemoved ? null : source.campaignPromoCode ?? initialPriceInfo.promoCode;
+  const priceInfo = promoRemoved
+    ? { ...initialPriceInfo, finalPriceEur: initialPriceInfo.originalPriceEur, discountPercent: 0, discountAmountEur: 0, promoCode: null }
+    : initialPriceInfo;
 
   // Scroll to top on step change
   useEffect(() => {
@@ -332,11 +337,11 @@ export default function SubscriptionConversionFlow({
           flavorOther: flavorOther.trim() || undefined,
           dietary,
           dietaryOther: dietaryOther.trim() || undefined,
-          additionalNotes: additionalNotes.trim() || undefined,
+          additionalNotes: additionalNotes.trim(),
         },
         sizes: { upper: sizeUpper, lower: sizeLower },
         conversionToken: source.conversionToken,
-        campaignPromoCode: source.campaignPromoCode,
+        promoCode: appliedPromoCode,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         email: source.customerEmail,
@@ -430,6 +435,7 @@ export default function SubscriptionConversionFlow({
     address,
     router,
     additionalNotes,
+    appliedPromoCode,
     dietaryOther,
     flavorOther,
     priceInfo.finalPriceEur,
@@ -939,12 +945,12 @@ export default function SubscriptionConversionFlow({
             </div>
 
             {/* Campaign promo badge */}
-            {source.campaignPromoCode && priceInfo.discountPercent > 0 && (
+            {appliedPromoCode && priceInfo.discountPercent > 0 && (
               <div className="inline-flex items-center gap-1.5 bg-green-50 border border-green-200 text-green-700 px-3 py-1.5 rounded-full text-sm font-medium">
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
                 </svg>
-                Код {source.campaignPromoCode} приложен - {priceInfo.discountPercent}% отстъпка
+                Код {appliedPromoCode} приложен - {priceInfo.discountPercent}% отстъпка
               </div>
             )}
 
@@ -1193,9 +1199,9 @@ export default function SubscriptionConversionFlow({
               )}
             </div>
           </div>
-          {source.campaignPromoCode && priceInfo.discountPercent > 0 && (
+          {appliedPromoCode && priceInfo.discountPercent > 0 && (
             <div className="inline-flex items-center gap-1.5 bg-green-50 border border-green-200 text-green-700 px-3 py-1.5 rounded-full text-xs font-medium mt-3">
-              Код {source.campaignPromoCode} - {priceInfo.discountPercent}% отстъпка
+              Код {appliedPromoCode} - {priceInfo.discountPercent}% отстъпка
             </div>
           )}
 
@@ -1290,7 +1296,17 @@ export default function SubscriptionConversionFlow({
 
       {/* Submit error */}
       {submitError && (
-        <div className="mb-4 p-4 bg-red-50 text-red-700 rounded-lg text-sm">{submitError}</div>
+        <div className="mb-4 p-4 bg-red-50 text-red-700 rounded-lg text-sm">
+          {submitError}
+          {appliedPromoCode && (
+            <button type="button" className="block mt-2 underline" onClick={() => {
+              setPromoRemoved(true);
+              setSubmitError(null);
+            }}>
+              Премахни промо кода
+            </button>
+          )}
+        </div>
       )}
 
       {/* Navigation */}

@@ -235,7 +235,7 @@ export default function OrderStepConfirm({
           <div className="space-y-2 sm:space-y-3">
             <div className="text-sm sm:text-base">
               <span className="font-semibold text-[var(--color-brand-navy)]">Име:</span>
-              <span className="ml-1.5 sm:ml-2 text-gray-600">{`${store.firstName} ${store.lastName}`.trim() || `${store.address.firstName} ${store.address.lastName}`.trim()}</span>
+              <span className="ml-1.5 sm:ml-2 text-gray-600">{`${store.address.firstName} ${store.address.lastName}`.trim() || `${store.firstName} ${store.lastName}`.trim()}</span>
             </div>
             <div className="text-sm sm:text-base">
               <span className="font-semibold text-[var(--color-brand-navy)]">Имейл:</span>
@@ -244,7 +244,7 @@ export default function OrderStepConfirm({
             {(store.phone || store.address.phone) && (
               <div className="text-sm sm:text-base">
                 <span className="font-semibold text-[var(--color-brand-navy)]">Телефон:</span>
-                <span className="ml-1.5 sm:ml-2 text-gray-600">{store.phone || store.address.phone}</span>
+                <span className="ml-1.5 sm:ml-2 text-gray-600">{store.address.phone || store.phone}</span>
               </div>
             )}
 
@@ -268,11 +268,6 @@ export default function OrderStepConfirm({
                     <div className="text-sm text-gray-500 mt-0.5">{store.speedyOffice.address}</div>
                   )}
                 </div>
-              </div>
-            ) : store.selectedAddressId ? (
-              <div className="text-sm sm:text-base">
-                <span className="font-semibold text-[var(--color-brand-navy)]">Адрес:</span>
-                <span className="ml-1.5 sm:ml-2 text-gray-600">Запазен адрес</span>
               </div>
             ) : (
               <div className="mt-2 pt-2 border-t border-gray-100">
