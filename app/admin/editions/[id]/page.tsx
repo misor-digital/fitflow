@@ -38,11 +38,10 @@ export default async function EditEditionPage({ params }: EditEditionPageProps) 
       </div>
 
       <div className="bg-white rounded-xl shadow-sm p-6">
-        {/* key: a fresh form (and fresh slot rows) whenever the saved edition changes */}
         <EditionForm
-          key={edition.updated_at}
           edition={{
             id: edition.id,
+            updated_at: edition.updated_at,
             slug: edition.slug,
             name: edition.name,
             intro: edition.intro,

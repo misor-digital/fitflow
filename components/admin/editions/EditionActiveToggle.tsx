@@ -8,20 +8,29 @@ interface EditionActiveToggleProps {
   editionId: string;
   editionName: string;
   isActive: boolean;
+  /** The edition's `updated_at` as loaded; the switch is refused if it changed since */
+  updatedAt: string;
 }
 
 /** On/off switch of an edition in the list, with the current state written next to it. */
-export default function EditionActiveToggle({ editionId, editionName, isActive }: EditionActiveToggleProps) {
+export default function EditionActiveToggle({
+  editionId,
+  editionName,
+  isActive,
+  updatedAt,
+}: EditionActiveToggleProps) {
   const router = useRouter();
   const [active, setActive] = useState(isActive);
+  const [revision, setRevision] = useState(updatedAt);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Follow the server value after a refresh (for example when another tab changed it)
-  const [seenProp, setSeenProp] = useState(isActive);
-  if (seenProp !== isActive) {
-    setSeenProp(isActive);
+  // Follow the server values after a refresh (for example when another tab changed them)
+  const [seen, setSeen] = useState({ isActive, updatedAt });
+  if (seen.isActive !== isActive || seen.updatedAt !== updatedAt) {
+    setSeen({ isActive, updatedAt });
     setActive(isActive);
+    setRevision(updatedAt);
   }
 
   async function handleToggle() {
@@ -29,15 +38,22 @@ export default function EditionActiveToggle({ editionId, editionName, isActive }
     setBusy(true);
     setError(null);
 
-    const result = await sendJson(`/api/admin/editions/${editionId}/active`, 'PATCH', { active: next });
+    const result = await sendJson<{ edition: { updated_at: string } }>(
+      `/api/admin/editions/${editionId}/active`,
+      'PATCH',
+      { active: next, expectedUpdatedAt: revision },
+    );
     setBusy(false);
 
     if (!result.ok) {
       setError(result.error);
+      // Show what is really saved (the edition may have been changed elsewhere)
+      router.refresh();
       return;
     }
 
     setActive(next);
+    setRevision(result.data.edition.updated_at);
     router.refresh();
   }
 

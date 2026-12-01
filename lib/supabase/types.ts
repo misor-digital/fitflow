@@ -2010,11 +2010,29 @@ export interface Database {
       save_edition: {
         Args: {
           p_id: string | null;
+          /** Create: every field. Update: only the fields to change. */
           p_fields: Record<string, unknown>;
-          p_slots: Record<string, unknown>[];
-          p_product_ids: string[];
+          /** null keeps the stored slots on update */
+          p_slots: Record<string, unknown>[] | null;
+          /** null keeps the stored limit list on update */
+          p_product_ids: string[] | null;
+          /** Raises STALE_EDITION when it differs from the edition's updated_at */
+          p_expected_updated_at?: string | null;
         };
         Returns: string;
+      };
+      set_edition_active: {
+        Args: {
+          p_id: string;
+          p_active: boolean;
+          p_expected_updated_at?: string | null;
+        };
+        Returns: undefined;
+      };
+      get_editions_full: {
+        Args: { p_id?: string | null; p_slug?: string | null };
+        /** JSON array of editions with `slots` and `product_ids`; see lib/data/editions.ts */
+        Returns: unknown;
       };
       get_orders_needing_delivery_action: {
         Args: { delay_days: number };

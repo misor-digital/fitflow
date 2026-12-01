@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { getEditionById, updateEdition } from '@/lib/data/editions';
 import { badRequest, invalidBody, invalidId, isUuid, readJsonObject } from '../../inventory/_shared';
-import { authorizeEditions, editionErrorResponse, parseEditionBody } from '../_shared';
+import { authorizeEditions, editionErrorResponse, parseEditionBody, readExpectedUpdatedAt } from '../_shared';
 
 // GET /api/admin/editions/:id - one edition with its slots (manage roles)
 export async function GET(
@@ -40,8 +40,10 @@ export async function PATCH(
 
     const parsed = parseEditionBody(body);
     if (parsed.error !== null) return badRequest(parsed.error);
+    const expected = readExpectedUpdatedAt(body);
+    if (expected.error !== null) return badRequest(expected.error);
 
-    const edition = await updateEdition(id, parsed.input);
+    const edition = await updateEdition(id, parsed.input, { expectedUpdatedAt: expected.value });
     return NextResponse.json({ success: true, edition });
   } catch (err) {
     return editionErrorResponse(err, 'PATCH /api/admin/editions/[id]');

@@ -28,7 +28,7 @@ import {
 // Errors
 // ============================================================================
 
-export type EditionErrorCode = 'VALIDATION' | 'NOT_FOUND' | 'DB_ERROR';
+export type EditionErrorCode = 'VALIDATION' | 'NOT_FOUND' | 'CONFLICT' | 'DB_ERROR';
 
 /** Error with a machine-readable code and a Bulgarian, user-facing message. */
 export class EditionError extends Error {
@@ -45,6 +45,7 @@ const DB_ERROR_MESSAGE = 'Грешка при работа със специал
 const SLUG_FORMAT_MESSAGE = 'Адресът може да съдържа само малки латински букви, цифри и тирета.';
 const SLUG_TAKEN_MESSAGE = 'Вече има специална кутия с този адрес.';
 const SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const STALE_MESSAGE = 'Специалната кутия е променена от друг служител. Презаредете страницата.';
 
 export const MAX_EDITION_SLUG_LENGTH = 100;
 export const MAX_EDITION_NAME_LENGTH = 200;
@@ -72,6 +73,13 @@ function dbError(context: string, error: unknown): EditionError {
   if (message.includes('EDITION_NOT_FOUND')) {
     return new EditionError('NOT_FOUND', 'Специалната кутия не е намерена.');
   }
+  if (message.includes('STALE_EDITION')) {
+    return new EditionError('CONFLICT', STALE_MESSAGE);
+  }
+  const noSlots = /TIER_WITHOUT_SLOTS:(standard|premium)/.exec(message);
+  if (noSlots) {
+    return validation(`Добавете поне една категория за „${EDITION_TIER_LABELS[noSlots[1] as EditionTier]}“.`);
+  }
   if (message.includes('PRODUCT_NOT_IN_SLOT_CATEGORIES')) {
     return validation('Продуктите за ограничение трябва да са от категориите на кутията.');
   }
@@ -87,10 +95,16 @@ function dbError(context: string, error: unknown): EditionError {
 // Types
 // ============================================================================
 
-/** A slot with the name and sized flag of its category. */
+/** A slot with the name, sized flag and active flag of its category. */
 export type EditionSlot = EditionSlotRow & {
   category_name: string;
   is_sized: boolean;
+  /**
+   * Whether the category is active right now. Not enforced when an edition is
+   * saved (a category can be switched off at any time): a tier with an inactive
+   * slot category is unavailable to customers.
+   */
+  category_is_active: boolean;
 };
 
 export type Edition = EditionRow & {
@@ -134,49 +148,6 @@ function chunk<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
-async function fetchSlots(editionIds: string[]): Promise<EditionSlotRow[]> {
-  const rows: EditionSlotRow[] = [];
-  for (const ids of chunk(editionIds, ID_BATCH_SIZE)) {
-    for (let from = 0; ; from += PAGE_SIZE) {
-      const { data, error } = await supabaseAdmin
-        .from('edition_slots')
-        .select('*')
-        .in('edition_id', ids)
-        .order('id', { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-      if (error) throw dbError('loading slots', error);
-      const page = data ?? [];
-      rows.push(...page);
-      if (page.length < PAGE_SIZE) break;
-    }
-  }
-  return rows;
-}
-
-async function fetchEditionProducts(editionIds: string[]): Promise<Map<string, string[]>> {
-  const byEdition = new Map<string, string[]>();
-  for (const ids of chunk(editionIds, ID_BATCH_SIZE)) {
-    for (let from = 0; ; from += PAGE_SIZE) {
-      const { data, error } = await supabaseAdmin
-        .from('edition_products')
-        .select('edition_id, product_id')
-        .in('edition_id', ids)
-        .order('edition_id', { ascending: true })
-        .order('product_id', { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-      if (error) throw dbError('loading product limit list', error);
-      const page = data ?? [];
-      for (const row of page) {
-        const list = byEdition.get(row.edition_id) ?? [];
-        list.push(row.product_id);
-        byEdition.set(row.edition_id, list);
-      }
-      if (page.length < PAGE_SIZE) break;
-    }
-  }
-  return byEdition;
-}
-
 async function fetchCategories(categoryIds: string[]): Promise<Map<string, InventoryCategoryRow>> {
   const byId = new Map<string, InventoryCategoryRow>();
   for (const ids of chunk(categoryIds, ID_BATCH_SIZE)) {
@@ -187,65 +158,32 @@ async function fetchCategories(categoryIds: string[]): Promise<Map<string, Inven
   return byId;
 }
 
-const TIER_ORDER: Record<string, number> = { standard: 0, premium: 1 };
-
-async function withContent(rows: EditionRow[]): Promise<Edition[]> {
-  if (rows.length === 0) return [];
-
-  const editionIds = rows.map((r) => r.id);
-  const [slotRows, productIds] = await Promise.all([fetchSlots(editionIds), fetchEditionProducts(editionIds)]);
-  const categories = await fetchCategories([...new Set(slotRows.map((s) => s.category_id))]);
-
-  const slotsByEdition = new Map<string, EditionSlot[]>();
-  for (const slot of slotRows) {
-    const category = categories.get(slot.category_id);
-    const list = slotsByEdition.get(slot.edition_id) ?? [];
-    list.push({
-      ...slot,
-      category_name: category?.name ?? '',
-      is_sized: category?.is_sized ?? false,
-    });
-    slotsByEdition.set(slot.edition_id, list);
-  }
-
-  return rows.map((row) => ({
-    ...row,
-    slots: (slotsByEdition.get(row.id) ?? []).sort(
-      (a, b) =>
-        (TIER_ORDER[a.tier] ?? 9) - (TIER_ORDER[b.tier] ?? 9) ||
-        a.sort_order - b.sort_order ||
-        a.id.localeCompare(b.id),
-    ),
-    product_ids: productIds.get(row.id) ?? [],
-  }));
+/**
+ * Editions are read with one database function (one statement, one snapshot),
+ * so slots and the product limit list always belong to the same save.
+ */
+async function readEditions(filter: { id?: string; slug?: string }): Promise<Edition[]> {
+  const { data, error } = await supabaseAdmin.rpc('get_editions_full', {
+    p_id: filter.id ?? null,
+    p_slug: filter.slug ?? null,
+  });
+  if (error) throw dbError('loading editions', error);
+  return (Array.isArray(data) ? data : []) as Edition[];
 }
 
 /** All editions (active or not), by display order then name. */
 export async function listEditions(): Promise<Edition[]> {
-  const { data, error } = await supabaseAdmin
-    .from('editions')
-    .select('*')
-    .order('sort_order', { ascending: true })
-    .order('name', { ascending: true })
-    .order('id', { ascending: true });
-  if (error) throw dbError('listing editions', error);
-  return withContent(data ?? []);
+  return readEditions({});
 }
 
 export async function getEditionById(id: string): Promise<Edition | null> {
-  const { data, error } = await supabaseAdmin.from('editions').select('*').eq('id', id).maybeSingle();
-  if (error) throw dbError('loading edition', error);
-  if (!data) return null;
-  const [edition] = await withContent([data]);
-  return edition;
+  const [edition] = await readEditions({ id });
+  return edition ?? null;
 }
 
 export async function getEditionBySlug(slug: string): Promise<Edition | null> {
-  const { data, error } = await supabaseAdmin.from('editions').select('*').eq('slug', slug).maybeSingle();
-  if (error) throw dbError('loading edition', error);
-  if (!data) return null;
-  const [edition] = await withContent([data]);
-  return edition;
+  const [edition] = await readEditions({ slug });
+  return edition ?? null;
 }
 
 // ============================================================================
@@ -386,36 +324,22 @@ async function validateEdition(
 // Writing
 // ============================================================================
 
-async function save(id: string | null, input: EditionInput): Promise<Edition> {
-  const { slots, productIds } = await validateEdition(input, id);
+type FieldPatch = Partial<Omit<EditionInput, 'slots' | 'product_ids'>>;
 
-  const { data, error } = await supabaseAdmin.rpc('save_edition', {
-    p_id: id,
-    p_fields: {
-      slug: input.slug,
-      name: input.name,
-      intro: input.intro,
-      is_active: input.is_active,
-      // Stored in a fixed order, whatever order they were ticked in
-      modes: EDITION_MODES.filter((m) => input.modes.includes(m)),
-      tiers: EDITION_TIERS.filter((t) => input.tiers.includes(t)),
-      delivery_working_days: input.delivery_working_days,
-      preset: input.preset,
-      sort_order: input.sort_order,
-    },
-    p_slots: slots.map((slot, index) => ({
-      tier: slot.tier,
-      category_id: slot.category_id,
-      quantity: slot.quantity,
-      sort_order: index,
-    })),
-    p_product_ids: productIds,
-  });
-  if (error) throw dbError(id ? 'updating edition' : 'creating edition', error);
-
-  const edition = await getEditionById(data as string);
-  if (!edition) throw new EditionError('DB_ERROR', DB_ERROR_MESSAGE);
-  return edition;
+/** The fields to send to the database: only those that are set, cleaned and in a fixed order. */
+function buildFields(patch: FieldPatch): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  if (patch.slug !== undefined) fields.slug = patch.slug.trim();
+  if (patch.name !== undefined) fields.name = patch.name.trim();
+  if (patch.intro !== undefined) fields.intro = cleanText(patch.intro);
+  if (patch.is_active !== undefined) fields.is_active = patch.is_active;
+  // Stored in a fixed order, whatever order they were ticked in
+  if (patch.modes !== undefined) fields.modes = EDITION_MODES.filter((m) => patch.modes!.includes(m));
+  if (patch.tiers !== undefined) fields.tiers = EDITION_TIERS.filter((t) => patch.tiers!.includes(t));
+  if (patch.delivery_working_days !== undefined) fields.delivery_working_days = patch.delivery_working_days;
+  if (patch.preset !== undefined) fields.preset = patch.preset;
+  if (patch.sort_order !== undefined) fields.sort_order = patch.sort_order;
+  return fields;
 }
 
 function cleanText(value: string | null | undefined): string | null {
@@ -424,11 +348,60 @@ function cleanText(value: string | null | undefined): string | null {
   return trimmed === '' ? null : trimmed;
 }
 
+/**
+ * Friendly early check that the copy the caller saw is still the current one.
+ * The database repeats it under the edition row lock, which is the real guarantee.
+ */
+function assertFresh(existing: Edition, expectedUpdatedAt: string | null | undefined): void {
+  if (!expectedUpdatedAt) return;
+  const current = Date.parse(existing.updated_at);
+  const expected = Date.parse(expectedUpdatedAt);
+  if (!Number.isNaN(current) && !Number.isNaN(expected) && Math.trunc(current) !== Math.trunc(expected)) {
+    throw new EditionError('CONFLICT', STALE_MESSAGE);
+  }
+}
+
+/**
+ * `merged` is the complete edition as it will be saved (for the friendly checks);
+ * `patch` is what the caller actually set. On update only `patch` is sent, and the
+ * database merges it into the row it has locked, so a field the caller did not
+ * send can never be overwritten with an old value.
+ */
+async function save(
+  id: string | null,
+  merged: EditionInput,
+  patch: Partial<EditionInput>,
+  expectedUpdatedAt: string | null,
+): Promise<Edition> {
+  const { slots, productIds } = await validateEdition(merged, id);
+
+  const { data, error } = await supabaseAdmin.rpc('save_edition', {
+    p_id: id,
+    p_fields: buildFields(id === null ? merged : patch),
+    p_slots:
+      id === null || patch.slots !== undefined
+        ? slots.map((slot, index) => ({
+            tier: slot.tier,
+            category_id: slot.category_id,
+            quantity: slot.quantity,
+            sort_order: index,
+          }))
+        : null,
+    p_product_ids: id === null || patch.product_ids !== undefined ? productIds : null,
+    p_expected_updated_at: expectedUpdatedAt,
+  });
+  if (error) throw dbError(id ? 'updating edition' : 'creating edition', error);
+
+  const edition = await getEditionById(data as string);
+  if (!edition) throw new EditionError('DB_ERROR', DB_ERROR_MESSAGE);
+  return edition;
+}
+
 /** Create an edition together with its slots and product limit list. */
 export async function createEdition(
   input: Partial<EditionInput> & Pick<EditionInput, 'slug' | 'name'>,
 ): Promise<Edition> {
-  return save(null, {
+  const merged: EditionInput = {
     slug: input.slug.trim(),
     name: input.name.trim(),
     intro: cleanText(input.intro),
@@ -440,18 +413,26 @@ export async function createEdition(
     sort_order: input.sort_order ?? 0,
     slots: input.slots ?? [],
     product_ids: input.product_ids ?? [],
-  });
+  };
+  return save(null, merged, merged, null);
 }
 
 /**
  * Update an edition. Fields that are not given keep their value; when `slots`
  * or `product_ids` are given they replace the stored ones, all in one call.
+ * With `expectedUpdatedAt` the save is refused (CONFLICT) when the edition was
+ * changed since the caller read it.
  */
-export async function updateEdition(id: string, input: Partial<EditionInput>): Promise<Edition> {
+export async function updateEdition(
+  id: string,
+  input: Partial<EditionInput>,
+  options: { expectedUpdatedAt?: string | null } = {},
+): Promise<Edition> {
   const existing = await getEditionById(id);
   if (!existing) throw new EditionError('NOT_FOUND', 'Специалната кутия не е намерена.');
+  assertFresh(existing, options.expectedUpdatedAt);
 
-  return save(id, {
+  const merged: EditionInput = {
     slug: input.slug !== undefined ? input.slug.trim() : existing.slug,
     name: input.name !== undefined ? input.name.trim() : existing.name,
     intro: input.intro !== undefined ? cleanText(input.intro) : existing.intro,
@@ -465,13 +446,23 @@ export async function updateEdition(id: string, input: Partial<EditionInput>): P
       input.slots ??
       existing.slots.map((s) => ({ tier: s.tier, category_id: s.category_id, quantity: s.quantity })),
     product_ids: input.product_ids ?? existing.product_ids,
-  });
+  };
+  return save(id, merged, input, options.expectedUpdatedAt ?? null);
 }
 
-/** Switch an edition on or off. Switching on needs the edition to pass every check. */
-export async function setEditionActive(id: string, active: boolean): Promise<Edition> {
+/**
+ * Switch an edition on or off. Switching on needs the edition to pass every
+ * check. With `expectedUpdatedAt` the change is refused (CONFLICT) when the
+ * edition was changed since the caller read it.
+ */
+export async function setEditionActive(
+  id: string,
+  active: boolean,
+  options: { expectedUpdatedAt?: string | null } = {},
+): Promise<Edition> {
   const existing = await getEditionById(id);
   if (!existing) throw new EditionError('NOT_FOUND', 'Специалната кутия не е намерена.');
+  assertFresh(existing, options.expectedUpdatedAt);
   if (existing.is_active === active) return existing;
 
   if (active) {
@@ -484,7 +475,11 @@ export async function setEditionActive(id: string, active: boolean): Promise<Edi
     );
   }
 
-  const { error } = await supabaseAdmin.from('editions').update({ is_active: active }).eq('id', id);
+  const { error } = await supabaseAdmin.rpc('set_edition_active', {
+    p_id: id,
+    p_active: active,
+    p_expected_updated_at: options.expectedUpdatedAt ?? null,
+  });
   if (error) throw dbError('switching edition', error);
 
   const updated = await getEditionById(id);
