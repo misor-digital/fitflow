@@ -8,7 +8,9 @@ const ALLOWED_TYPES: Record<string, string> = {
   'image/webp': 'webp',
 };
 
-const MAX_SIZE = 5 * 1024 * 1024; // 5 MB
+// Vercel rejects request bodies over 4.5 MB before the route runs, so the
+// limit is below that. The admin form downscales photos before uploading.
+const MAX_SIZE = 4 * 1024 * 1024; // 4 MB
 
 function startsWith(bytes: Uint8Array, signature: number[], offset = 0): boolean {
   return signature.every((byte, i) => bytes[offset + i] === byte);
@@ -54,7 +56,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
     if (file.size > MAX_SIZE) {
-      return NextResponse.json({ error: 'Файлът е прекалено голям (макс. 5 MB).' }, { status: 400 });
+      return NextResponse.json({ error: 'Файлът е прекалено голям (макс. 4 MB).' }, { status: 400 });
     }
 
     const filePath = `products/${crypto.randomUUID()}.${ext}`;

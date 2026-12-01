@@ -1,6 +1,7 @@
 'use client';
 
 import { useId, useState } from 'react';
+import { ImageProcessingError, prepareImageForUpload } from './downscale';
 import { INPUT_CLASS, LABEL_CLASS } from './shared';
 
 interface ImageUploadProps {
@@ -11,27 +12,39 @@ interface ImageUploadProps {
    * message, for example when the change is saved straight away and fails.
    */
   onChange: (url: string | null) => void | string | null | Promise<void | string | null>;
+  /** Called with true while a photo is being processed, uploaded or saved, so the form can hold its own Save. */
+  onBusyChange?: (busy: boolean) => void;
+  /** Disable the picker, for example while the form itself is saving. */
+  disabled?: boolean;
   removeLabel?: string;
 }
 
-/** Photo picker: uploads to the inventory image bucket and previews the result. */
+/** Photo picker: scales the photo down, uploads it to the inventory image bucket and previews the result. */
 export default function ImageUpload({
   label,
   value,
   onChange,
+  onBusyChange,
+  disabled = false,
   removeLabel = 'Премахни снимката',
 }: ImageUploadProps) {
   const inputId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  function setWorking(working: boolean) {
+    setBusy(working);
+    onBusyChange?.(working);
+  }
+
   async function handleFile(file: File | undefined) {
     if (!file) return;
     setError(null);
-    setBusy(true);
+    setWorking(true);
     try {
+      const prepared = await prepareImageForUpload(file);
       const formData = new FormData();
-      formData.append('file', file);
+      formData.append('file', prepared);
       const res = await fetch('/api/admin/inventory/upload', { method: 'POST', body: formData });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || typeof data.url !== 'string') {
@@ -40,21 +53,21 @@ export default function ImageUpload({
       }
       const problem = await onChange(data.url);
       if (problem) setError(problem);
-    } catch {
-      setError('Грешка при качване на файла.');
+    } catch (err) {
+      setError(err instanceof ImageProcessingError ? err.message : 'Грешка при качване на файла.');
     } finally {
-      setBusy(false);
+      setWorking(false);
     }
   }
 
   async function handleRemove() {
     setError(null);
-    setBusy(true);
+    setWorking(true);
     try {
       const problem = await onChange(null);
       if (problem) setError(problem);
     } finally {
-      setBusy(false);
+      setWorking(false);
     }
   }
 
@@ -70,7 +83,7 @@ export default function ImageUpload({
           <button
             type="button"
             onClick={handleRemove}
-            disabled={busy}
+            disabled={busy || disabled}
             className="text-sm text-red-500 hover:text-red-700 disabled:opacity-50"
           >
             {removeLabel}
@@ -81,7 +94,7 @@ export default function ImageUpload({
         id={inputId}
         type="file"
         accept="image/jpeg,image/png,image/webp"
-        disabled={busy}
+        disabled={busy || disabled}
         onChange={(e) => {
           const input = e.currentTarget;
           void handleFile(input.files?.[0]).finally(() => {

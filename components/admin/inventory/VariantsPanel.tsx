@@ -375,6 +375,7 @@ function VariantForm({
   const [isActive, setIsActive] = useState(variant?.is_active ?? true);
   const [sortOrder, setSortOrder] = useState(String(variant?.sort_order ?? 0));
   const [busy, setBusy] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   /** Photo changes on an existing variant are saved straight away. */
@@ -410,7 +411,7 @@ function VariantForm({
       label,
       colour_hex: noColour ? null : colour,
       ...(isSized ? { size: size === '' ? null : size } : {}),
-      image_url: imageUrl,
+      ...(variant ? {} : { image_url: imageUrl }),
       properties,
       is_active: isActive,
       sort_order: order,
@@ -483,7 +484,13 @@ function VariantForm({
         </div>
       )}
 
-      <ImageUpload label="Снимка на варианта" value={imageUrl} onChange={handleImageChange} />
+      <ImageUpload
+        label="Снимка на варианта"
+        value={imageUrl}
+        onChange={handleImageChange}
+        onBusyChange={setPhotoBusy}
+        disabled={busy}
+      />
 
       {propertyDefinitions.map((definition) => (
         <div key={definition.id}>
@@ -527,7 +534,7 @@ function VariantForm({
       )}
 
       <div className="flex items-center gap-3">
-        <button type="submit" disabled={busy} className={PRIMARY_BUTTON_CLASS}>
+        <button type="submit" disabled={busy || photoBusy} className={PRIMARY_BUTTON_CLASS}>
           {variant ? 'Запази варианта' : 'Добави вариант'}
         </button>
         <button type="button" onClick={onCancel} className="text-sm text-gray-500 hover:text-gray-700 underline">

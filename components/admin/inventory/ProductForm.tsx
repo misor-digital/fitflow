@@ -29,6 +29,7 @@ export default function ProductForm({ category, propertyDefinitions, product }: 
   const [isActive, setIsActive] = useState(product?.is_active ?? true);
   const [sortOrder, setSortOrder] = useState(String(product?.sort_order ?? 0));
   const [busy, setBusy] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
 
@@ -68,7 +69,8 @@ export default function ProductForm({ category, propertyDefinitions, product }: 
     const payload = {
       name,
       description,
-      image_url: imageUrl,
+      // On an existing product the photo is saved only by the photo control itself.
+      ...(product ? {} : { image_url: imageUrl }),
       is_vegan: isVegan,
       ...(category.is_sized ? { garment_part: garmentPart === '' ? null : garmentPart } : {}),
       properties,
@@ -160,7 +162,13 @@ export default function ProductForm({ category, propertyDefinitions, product }: 
         </div>
       )}
 
-      <ImageUpload label="Снимка" value={imageUrl} onChange={handleImageChange} />
+      <ImageUpload
+        label="Снимка"
+        value={imageUrl}
+        onChange={handleImageChange}
+        onBusyChange={setPhotoBusy}
+        disabled={busy}
+      />
       {isEdit && <p className="-mt-2 text-xs text-gray-400">Снимката се запазва веднага след качване.</p>}
 
       {propertyDefinitions.map((definition) => (
@@ -206,7 +214,7 @@ export default function ProductForm({ category, propertyDefinitions, product }: 
       {saved && <p className="text-sm text-green-600">{saved}</p>}
 
       <div className="flex items-center gap-3">
-        <button type="submit" disabled={busy} className={PRIMARY_BUTTON_CLASS}>
+        <button type="submit" disabled={busy || photoBusy} className={PRIMARY_BUTTON_CLASS}>
           Запази
         </button>
         {!isEdit && (
