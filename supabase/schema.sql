@@ -1820,8 +1820,10 @@ ALTER TABLE order_items ENABLE ROW LEVEL SECURITY;
 CREATE POLICY order_items_service ON order_items
   FOR ALL USING (auth.role() = 'service_role');
 
-REVOKE ALL ON order_items FROM PUBLIC, anon, authenticated;
-GRANT ALL ON order_items TO service_role;
+-- Read-only for the service role (migration 20261201151000_immediate_orders_guards):
+-- lines are written by the SECURITY DEFINER functions and the restock trigger.
+REVOKE ALL ON order_items FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON order_items TO service_role;
 
 
 -- ============================================================================
@@ -2960,19 +2962,30 @@ CREATE TRIGGER trigger_orders_restock_on_cancel
   )
   EXECUTE FUNCTION restock_cancelled_immediate_order();
 
--- A cancelled immediate order never changes status again (its stock was already
--- returned); a stale concurrent update must not reopen it.
+-- Status guard on immediate orders (migration 20261201151000_immediate_orders_guards):
+-- a cancelled order never changes status again (its stock was already returned), and
+-- an order can be cancelled only from pending, confirmed or processing: cancelling
+-- returns the stock, so a stale cancellation after the order shipped must not do that.
+-- OLD is the real row under the row lock, so this holds for every writer.
 CREATE OR REPLACE FUNCTION guard_cancelled_immediate_order_status()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 BEGIN
-  RAISE EXCEPTION 'ORDER_CANCELLED';
+  IF OLD.status = 'cancelled' THEN
+    RAISE EXCEPTION 'ORDER_CANCELLED';
+  END IF;
+
+  IF NEW.status = 'cancelled' AND OLD.status NOT IN ('pending', 'confirmed', 'processing') THEN
+    RAISE EXCEPTION 'ORDER_NOT_CANCELLABLE';
+  END IF;
+
+  RETURN NEW;
 END;
 $$;
 
-COMMENT ON FUNCTION guard_cancelled_immediate_order_status IS 'Trigger: refuses any status change of a cancelled immediate order (ORDER_CANCELLED)';
+COMMENT ON FUNCTION guard_cancelled_immediate_order_status IS 'Trigger on immediate orders: a cancelled order never changes status (ORDER_CANCELLED); an order can be cancelled only from pending, confirmed or processing (ORDER_NOT_CANCELLABLE)';
 
 REVOKE ALL ON FUNCTION guard_cancelled_immediate_order_status() FROM PUBLIC, anon, authenticated;
 
@@ -2980,8 +2993,7 @@ CREATE TRIGGER trigger_orders_cancelled_immediate_guard
   BEFORE UPDATE OF status ON orders
   FOR EACH ROW
   WHEN (
-    OLD.status = 'cancelled'
-    AND NEW.status IS DISTINCT FROM OLD.status
+    NEW.status IS DISTINCT FROM OLD.status
     AND OLD.order_type IN ('immediate-self-pick', 'immediate-staff-pick')
   )
   EXECUTE FUNCTION guard_cancelled_immediate_order_status();

@@ -1,7 +1,7 @@
 import type { APIRequestContext, APIResponse } from '@playwright/test';
 import { test as base, expect } from './fixtures';
 import { login, testDb } from './helpers';
-import { promo, staff } from './test-data';
+import { promo, staff, PASSWORD } from './test-data';
 import { computeImmediateDeliveryDates } from '../../lib/utils/working-days';
 import { todaySofia } from '../../lib/utils/sofia-time';
 import { generateConfirmationEmail } from '../../lib/email/templates';
@@ -527,6 +527,7 @@ test.describe('immediate orders', () => {
       expect((await bulk.json()).results[0]).toMatchObject({
         success: false,
         error: 'Отказана поръчка не може да бъде променяна.',
+        status: 409,
       });
 
       // The database refuses it too, for a stale update that skipped the check above
@@ -560,6 +561,144 @@ test.describe('immediate orders', () => {
       expect(await stockOf(variantIds(box))).toEqual({ [box.a1]: 1, [box.a2]: 4, [box.b1]: 4 });
     } finally {
       await cleanUp(box);
+    }
+  });
+
+  test('an order that already shipped cannot be cancelled, so shipped items never return to stock', async ({ visitor }) => {
+    const box = await createBox();
+    try {
+      const guest = await visitor();
+      const placed = await placeOrder(guest, box, await reserve(guest, box, [box.a2, box.b1]));
+      expect(placed.status(), await placed.text()).toBe(201);
+      const { orderId } = await placed.json();
+      const afterOrder = { [box.a1]: 1, [box.a2]: 4, [box.b1]: 4 };
+
+      const setStatus = (status: string) => db.from('orders').update({ status }).eq('id', orderId);
+      expect((await setStatus('confirmed')).error).toBeNull();
+      expect((await setStatus('processing')).error).toBeNull();
+      expect((await setStatus('shipped')).error).toBeNull();
+
+      // A stale cancellation that lands after the order shipped is refused by the database
+      for (const state of ['shipped', 'delivered', 'refunded']) {
+        if (state !== 'shipped') expect((await setStatus(state)).error).toBeNull();
+        const late = await setStatus('cancelled');
+        expect(late.error?.message, state).toContain('ORDER_NOT_CANCELLABLE');
+        const { data: row } = await db.from('orders').select('status').eq('id', orderId).single();
+        expect(row!.status).toBe(state);
+      }
+
+      expect(await movementsOf(variantIds(box), 'cancellation')).toHaveLength(0);
+      expect(await stockOf(variantIds(box))).toEqual(afterOrder);
+    } finally {
+      await cleanUp(box);
+    }
+  });
+
+  test('an order can be cancelled from confirmed or processing and then restocks once', async ({ visitor }) => {
+    const box = await createBox();
+    try {
+      const guest = await visitor();
+      const placed = await placeOrder(guest, box, await reserve(guest, box, [box.a2, box.b1]));
+      expect(placed.status(), await placed.text()).toBe(201);
+      const { orderId } = await placed.json();
+
+      expect((await db.from('orders').update({ status: 'confirmed' }).eq('id', orderId)).error).toBeNull();
+      expect((await db.from('orders').update({ status: 'processing' }).eq('id', orderId)).error).toBeNull();
+      expect((await db.from('orders').update({ status: 'cancelled' }).eq('id', orderId)).error).toBeNull();
+
+      expect(await movementsOf(variantIds(box), 'cancellation')).toHaveLength(2);
+      expect(await stockOf(variantIds(box))).toEqual({ [box.a1]: 1, [box.a2]: 5, [box.b1]: 5 });
+    } finally {
+      await cleanUp(box);
+    }
+  });
+
+  test('item lines are read-only for the backend; the database functions still write them', async ({ visitor }) => {
+    const box = await createBox();
+    try {
+      const guest = await visitor();
+      const placed = await placeOrder(guest, box, await reserve(guest, box, [box.a2, box.b1]));
+      expect(placed.status(), await placed.text()).toBe(201);
+      const { orderId } = await placed.json();
+
+      const read = await db.from('order_items').select('id').eq('order_id', orderId);
+      expect(read.error).toBeNull();
+      expect(read.data).toHaveLength(2);
+
+      const update = await db.from('order_items').update({ restocked_at: new Date().toISOString() }).eq('order_id', orderId);
+      expect(update.error).not.toBeNull();
+      const insert = await db.from('order_items').insert({
+        order_id: orderId, category_name: 'x', product_name: 'y', quantity: 1, source: 'staff',
+      } as never);
+      expect(insert.error).not.toBeNull();
+      const remove = await db.from('order_items').delete().eq('order_id', orderId);
+      expect(remove.error).not.toBeNull();
+      const { data: untouched } = await db.from('order_items').select('restocked_at').eq('order_id', orderId);
+      expect(untouched).toHaveLength(2);
+      expect(untouched!.every((i) => i.restocked_at === null)).toBe(true);
+
+      // The restock trigger runs as the function owner, so cancelling still marks the lines
+      expect((await db.from('orders').update({ status: 'cancelled' }).eq('id', orderId)).error).toBeNull();
+      const { data: restocked } = await db.from('order_items').select('restocked_at').eq('order_id', orderId);
+      expect(restocked!.every((i) => i.restocked_at !== null)).toBe(true);
+    } finally {
+      await cleanUp(box);
+    }
+  });
+
+  test('a refused checkout does not touch the address book; a placed one saves and links the address', async ({ page, playwright, baseURL }) => {
+    const box = await createBox();
+    const email = `adres.${uniqueSuffix()}@fitflow.test`;
+    const { data: created, error: createError } = await db.auth.admin.createUser({
+      email,
+      password: PASSWORD,
+      email_confirm: true,
+    });
+    expect(createError).toBeNull();
+    const userId = created.user!.id;
+    const street = `ул. Адресна ${uniqueSuffix()}`;
+    let customerSession: APIRequestContext | undefined;
+    try {
+      await login(page, email);
+      customerSession = await playwright.request.newContext({
+        baseURL,
+        storageState: await page.context().storageState(),
+        extraHTTPHeaders: { 'x-forwarded-for': '10.77.8.9', origin: new URL(baseURL!).origin },
+      });
+      const asCustomer = {
+        isGuest: false,
+        email,
+        address: {
+          label: '', firstName: 'Гергана', lastName: 'Гостева', phone: '0888123456', city: 'София',
+          postalCode: '1000', streetAddress: street, buildingEntrance: '', floor: '', apartment: '',
+          deliveryNotes: '', isDefault: true,
+        },
+      };
+      const addressesOf = async () => {
+        const { data, error } = await db.from('addresses').select('id, street_address').eq('user_id', userId);
+        expect(error).toBeNull();
+        return data!;
+      };
+
+      const first = await reserve(customerSession, box, [box.a2, box.b1]);
+      const second = await reserve(customerSession, box, [box.a1, box.b1]);
+
+      // The first reservation was replaced: the order is refused, and no address is saved
+      const stale = await placeOrder(customerSession, box, first, asCustomer);
+      expect(stale.status()).toBe(409);
+      expect(await addressesOf()).toHaveLength(0);
+
+      const placed = await placeOrder(customerSession, box, second, asCustomer);
+      expect(placed.status(), await placed.text()).toBe(201);
+      const [saved] = await addressesOf();
+      expect(saved.street_address).toBe(street);
+      const [order] = await ordersOf(box);
+      expect(order).toMatchObject({ user_id: userId, address_id: saved.id });
+      expect(order.shipping_address.street_address).toBe(street);
+    } finally {
+      await customerSession?.dispose();
+      await cleanUp(box);
+      await db.auth.admin.deleteUser(userId);
     }
   });
 

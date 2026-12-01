@@ -550,6 +550,12 @@ export interface OrderUpdate {
   speedy_sender_mode?: SpeedySenderMode | null;
   speedy_pickup_request_id?: string | null;
   speedy_pickup_requested_at?: string | null;
+  // Immediate orders (special boxes)
+  edition_id?: string | null;
+  ship_by_date?: string | null;
+  deliver_by_date?: string | null;
+  edition_slots?: EditionSlotSnapshot[] | null;
+  edition_product_ids?: string[] | null;
 }
 
 // ============================================================================

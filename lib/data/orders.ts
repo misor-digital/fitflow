@@ -17,7 +17,7 @@ import type {
   OrderItemRow,
   EditionTier,
 } from '@/lib/supabase/types';
-import { IMMEDIATE_ORDER_TYPES } from '@/lib/order/immediate';
+import { IMMEDIATE_ORDER_TYPES, isImmediateOrderType } from '@/lib/order/immediate';
 import {
   validatePromoCode,
   incrementPromoCodeUsage,
@@ -25,17 +25,21 @@ import {
 } from './promo';
 import { calculatePrice } from './catalog';
 
-/** Message shown when someone tries to change a cancelled immediate order. */
+/** Messages for a refused status change of an immediate order (shown to staff, status 409). */
 export const ORDER_CANCELLED_MESSAGE = 'Отказана поръчка не може да бъде променяна.';
+export const ORDER_NOT_CANCELLABLE_MESSAGE = 'Поръчката вече е изпратена и не може да бъде отказана.';
+export const ORDER_STATUS_CHANGED_MESSAGE = 'Статусът на поръчката току-що беше променен. Презаредете страницата.';
 
 /**
- * The database refused a status change because the order is a cancelled
- * immediate order (its stock was already returned; it must never reopen).
+ * A status change of an immediate order was refused because of the order's
+ * current state: it is cancelled (its stock was already returned, it never
+ * reopens), it already shipped (cancelling would return shipped items to stock),
+ * or its status changed after it was read. The message is meant for staff.
  */
-export class OrderCancelledError extends Error {
-  constructor() {
-    super(ORDER_CANCELLED_MESSAGE);
-    this.name = 'OrderCancelledError';
+export class OrderStatusConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OrderStatusConflictError';
   }
 }
 
@@ -213,8 +217,11 @@ export async function describeVariants(variantIds: string[]): Promise<VariantDes
  * The DB auto-trigger has been removed so history entries are managed exclusively
  * here, giving full control over `changed_by` and `notes`.
  *
- * Throws OrderCancelledError when the order is a cancelled immediate order: its
- * stock was already returned and the database refuses to reopen it.
+ * Throws OrderStatusConflictError for an immediate order when the change is
+ * refused because of the order's state: it is cancelled (its stock was already
+ * returned), it already shipped and so cannot be cancelled, or its status
+ * changed after it was read here (the update is conditional on the status read).
+ * Other order types behave as before.
  */
 export async function updateOrderStatus(
   orderId: string,
@@ -225,7 +232,7 @@ export async function updateOrderStatus(
   // 1. Fetch current order to get current status
   const { data: current, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('status')
+    .select('status, order_type')
     .eq('id', orderId)
     .single();
 
@@ -235,6 +242,7 @@ export async function updateOrderStatus(
   }
 
   const fromStatus = current.status as OrderStatus;
+  const isImmediate = isImmediateOrderType(current.order_type);
 
   // 2. Build update payload
   const updatePayload: OrderUpdate = { status: newStatus };
@@ -244,19 +252,33 @@ export async function updateOrderStatus(
     updatePayload.shipped_at = new Date().toISOString();
   }
 
-  // 3. Update the order status
-  const { data: updated, error: updateError } = await supabaseAdmin
+  // 3. Update the order status. An immediate order is updated only if it still has
+  // the status read above: cancelling and restocking must not act on a stale read.
+  let updateQuery = supabaseAdmin
     .from('orders')
     .update(updatePayload)
-    .eq('id', orderId)
-    .select()
-    .single();
+    .eq('id', orderId);
+  if (isImmediate) updateQuery = updateQuery.eq('status', fromStatus);
 
-  if (updateError || !updated) {
-    if (updateError?.message?.includes('ORDER_CANCELLED')) {
-      throw new OrderCancelledError();
+  const { data: updated, error: updateError } = isImmediate
+    ? await updateQuery.select().maybeSingle()
+    : await updateQuery.select().single();
+
+  if (updateError) {
+    const message = updateError.message ?? '';
+    if (message.includes('ORDER_CANCELLED')) {
+      throw new OrderStatusConflictError(ORDER_CANCELLED_MESSAGE);
+    }
+    if (message.includes('ORDER_NOT_CANCELLABLE')) {
+      throw new OrderStatusConflictError(ORDER_NOT_CANCELLABLE_MESSAGE);
     }
     console.error('Error updating order status:', updateError);
+    throw new Error('Failed to update order status.');
+  }
+  if (!updated) {
+    // Conditional update matched no row: the status changed since it was read
+    if (isImmediate) throw new OrderStatusConflictError(ORDER_STATUS_CHANGED_MESSAGE);
+    console.error('Error updating order status: no row updated');
     throw new Error('Failed to update order status.');
   }
 
