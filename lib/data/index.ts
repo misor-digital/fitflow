@@ -233,6 +233,24 @@ export {
   type StaffInventoryMovementReason,
 } from './inventory';
 
+// Editions (special boxes "Специални кутии")
+export {
+  EditionError,
+  listEditions,
+  getEditionById,
+  getEditionBySlug,
+  createEdition,
+  updateEdition,
+  setEditionActive,
+  listProductChoices,
+  type EditionErrorCode,
+  type EditionProductChoice,
+  type Edition,
+  type EditionSlot,
+  type EditionSlotInput,
+  type EditionInput,
+} from './editions';
+
 // Feedback forms
 export {
   validateFormSchema,

@@ -742,6 +742,88 @@ export interface InventoryMovementRow {
 }
 
 // ============================================================================
+// Edition Tables (special boxes "Специални кутии")
+// ============================================================================
+
+/** Ways to order an edition: choose items yourself, or leave the choice to staff */
+export type EditionMode = 'self_pick' | 'staff_pick';
+
+/** Box tier; maps to the onetime-standard / onetime-premium box type */
+export type EditionTier = 'standard' | 'premium';
+
+export interface EditionRow {
+  id: string;
+  slug: string;
+  name: string;
+  intro: string | null;
+  is_active: boolean;
+  modes: EditionMode[];
+  tiers: EditionTier[];
+  /** Arrival deadline in Bulgarian working days */
+  delivery_working_days: number;
+  /** Style preset id; validated in code against the registry in lib/editions/presets.ts */
+  preset: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EditionInsert {
+  id?: string;
+  slug: string;
+  name: string;
+  intro?: string | null;
+  is_active?: boolean;
+  modes: EditionMode[];
+  tiers: EditionTier[];
+  delivery_working_days?: number;
+  preset?: string;
+  sort_order?: number;
+}
+
+export interface EditionUpdate {
+  slug?: string;
+  name?: string;
+  intro?: string | null;
+  is_active?: boolean;
+  modes?: EditionMode[];
+  tiers?: EditionTier[];
+  delivery_working_days?: number;
+  preset?: string;
+  sort_order?: number;
+}
+
+export interface EditionSlotRow {
+  id: string;
+  edition_id: string;
+  tier: EditionTier;
+  category_id: string;
+  quantity: number;
+  sort_order: number;
+}
+
+export interface EditionSlotInsert {
+  id?: string;
+  edition_id: string;
+  tier: EditionTier;
+  category_id: string;
+  quantity: number;
+  sort_order?: number;
+}
+
+export interface EditionSlotUpdate {
+  tier?: EditionTier;
+  category_id?: string;
+  quantity?: number;
+  sort_order?: number;
+}
+
+export interface EditionProductRow {
+  edition_id: string;
+  product_id: string;
+}
+
+// ============================================================================
 // Order Price History Table (audit trail for admin promo/pricing changes)
 // ============================================================================
 
@@ -1591,6 +1673,44 @@ export interface Database {
           referencedColumns: ['id'];
         }];
       };
+      editions: {
+        Row: ToRecord<EditionRow>;
+        Insert: ToRecord<EditionInsert>;
+        Update: ToRecord<EditionUpdate>;
+        Relationships: [];
+      };
+      edition_slots: {
+        Row: ToRecord<EditionSlotRow>;
+        Insert: ToRecord<EditionSlotInsert>;
+        Update: ToRecord<EditionSlotUpdate>;
+        Relationships: [{
+          foreignKeyName: 'edition_slots_edition_id_fkey';
+          columns: ['edition_id'];
+          referencedRelation: 'editions';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'edition_slots_category_id_fkey';
+          columns: ['category_id'];
+          referencedRelation: 'inventory_categories';
+          referencedColumns: ['id'];
+        }];
+      };
+      edition_products: {
+        Row: ToRecord<EditionProductRow>;
+        Insert: ToRecord<EditionProductRow>;
+        Update: Partial<ToRecord<EditionProductRow>>;
+        Relationships: [{
+          foreignKeyName: 'edition_products_edition_id_fkey';
+          columns: ['edition_id'];
+          referencedRelation: 'editions';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'edition_products_product_id_fkey';
+          columns: ['product_id'];
+          referencedRelation: 'inventory_products';
+          referencedColumns: ['id'];
+        }];
+      };
       delivery_cycles: {
         Row: ToRecord<DeliveryCycleRow>;
         Insert: ToRecord<DeliveryCycleInsert>;
@@ -1886,6 +2006,15 @@ export interface Database {
           p_actor: string | null;
         };
         Returns: InventoryMovementRow;
+      };
+      save_edition: {
+        Args: {
+          p_id: string | null;
+          p_fields: Record<string, unknown>;
+          p_slots: Record<string, unknown>[];
+          p_product_ids: string[];
+        };
+        Returns: string;
       };
       get_orders_needing_delivery_action: {
         Args: { delay_days: number };
