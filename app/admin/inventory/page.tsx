@@ -71,22 +71,22 @@ export default async function InventoryPage({ searchParams }: InventoryPageProps
                 <span className="ml-2 text-xs font-medium text-gray-500">(с размери)</span>
               )}
             </h2>
-            {canManage && (
-              <div className="flex items-center gap-3">
-                <Link
-                  href={`/admin/inventory/categories/${selected.id}`}
-                  className="text-sm text-[var(--color-brand-orange)] hover:underline"
-                >
-                  Редактирай категорията
-                </Link>
+            <div className="flex items-center gap-3">
+              <Link
+                href={`/admin/inventory/categories/${selected.id}`}
+                className="text-sm text-[var(--color-brand-orange)] hover:underline"
+              >
+                {canManage ? 'Редактирай категорията' : 'Преглед на категорията'}
+              </Link>
+              {canManage && (
                 <Link
                   href={`/admin/inventory/products/new?categoryId=${selected.id}`}
                   className={PRIMARY_BUTTON_CLASS}
                 >
                   + Нов продукт
                 </Link>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           {products.length === 0 ? (

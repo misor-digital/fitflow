@@ -5,7 +5,6 @@ import {
   authorizeInventory,
   badRequest,
   checkBoolean,
-  checkImageUrl,
   checkProperties,
   checkSortOrder,
   checkText,
@@ -16,6 +15,7 @@ import {
   isUuid,
   MAX_DESCRIPTION_LENGTH,
   MAX_NAME_LENGTH,
+  readImageUrl,
   readJsonObject,
 } from '../_shared';
 
@@ -57,10 +57,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return badRequest('Изберете дали продуктът е горна или долна част.');
     }
 
+    const image = readImageUrl(body);
     const error = firstError(
       checkText(body, 'name', MAX_NAME_LENGTH, `Името може да е до ${MAX_NAME_LENGTH} знака.`),
       checkText(body, 'description', MAX_DESCRIPTION_LENGTH, `Описанието може да е до ${MAX_DESCRIPTION_LENGTH} знака.`, { nullable: true }),
-      checkImageUrl(body),
+      image.error,
       checkBoolean(body, 'is_vegan', 'Невалидна стойност за веган.'),
       checkBoolean(body, 'is_active', 'Невалидна стойност за активност.'),
       checkProperties(body),
@@ -72,7 +73,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       category_id: body.category_id,
       name: body.name,
       description: body.description as string | null | undefined,
-      image_url: body.image_url as string | null | undefined,
+      image_url: image.url,
       is_vegan: body.is_vegan as boolean | undefined,
       garment_part: body.garment_part as GarmentPart | null | undefined,
       properties: body.properties as Record<string, string> | undefined,

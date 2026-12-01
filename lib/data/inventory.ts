@@ -391,18 +391,27 @@ export async function deleteCategoryProperty(id: string): Promise<void> {
 // Products
 // ============================================================================
 
-async function attachVariants(
-  products: InventoryProductRow[],
-  includeInactive: boolean,
-): Promise<InventoryProductWithVariants[]> {
-  if (products.length === 0) return [];
+/**
+ * PostgREST caps one response (1,000 rows in this project), and a long `in (...)`
+ * list makes the URL too long. Variants are therefore read in batches of
+ * products, and each batch page by page, so no variant is silently left out.
+ */
+const PAGE_SIZE = 500;
+const PRODUCT_BATCH_SIZE = 50;
 
+async function fetchVariantsPage(
+  productIds: string[],
+  includeInactive: boolean,
+  from: number,
+): Promise<InventoryVariantRow[]> {
   let query = supabaseAdmin
     .from('inventory_variants')
     .select('*')
-    .in('product_id', products.map((p) => p.id))
+    .in('product_id', productIds)
     .order('sort_order', { ascending: true })
-    .order('created_at', { ascending: true });
+    .order('created_at', { ascending: true })
+    .order('id', { ascending: true })
+    .range(from, from + PAGE_SIZE - 1);
 
   if (!includeInactive) {
     query = query.eq('is_active', true);
@@ -410,12 +419,28 @@ async function attachVariants(
 
   const { data, error } = await query;
   if (error) throw dbError('loading variants', error);
+  return data ?? [];
+}
+
+async function attachVariants(
+  products: InventoryProductRow[],
+  includeInactive: boolean,
+): Promise<InventoryProductWithVariants[]> {
+  if (products.length === 0) return [];
 
   const byProduct = new Map<string, InventoryVariantRow[]>();
-  for (const variant of data ?? []) {
-    const list = byProduct.get(variant.product_id) ?? [];
-    list.push(variant);
-    byProduct.set(variant.product_id, list);
+  for (let i = 0; i < products.length; i += PRODUCT_BATCH_SIZE) {
+    const productIds = products.slice(i, i + PRODUCT_BATCH_SIZE).map((p) => p.id);
+
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const page = await fetchVariantsPage(productIds, includeInactive, from);
+      for (const variant of page) {
+        const list = byProduct.get(variant.product_id) ?? [];
+        list.push(variant);
+        byProduct.set(variant.product_id, list);
+      }
+      if (page.length < PAGE_SIZE) break;
+    }
   }
 
   return products.map((p) => ({ ...p, variants: byProduct.get(p.id) ?? [] }));
@@ -428,23 +453,33 @@ async function attachVariants(
 export async function listInventoryProducts(
   options: { categoryId?: string; includeInactive?: boolean } = {},
 ): Promise<InventoryProductWithVariants[]> {
-  let query = supabaseAdmin
-    .from('inventory_products')
-    .select('*')
-    .order('sort_order', { ascending: true })
-    .order('name', { ascending: true });
+  const products: InventoryProductRow[] = [];
 
-  if (options.categoryId) {
-    query = query.eq('category_id', options.categoryId);
+  for (let from = 0; ; from += PAGE_SIZE) {
+    let query = supabaseAdmin
+      .from('inventory_products')
+      .select('*')
+      .order('sort_order', { ascending: true })
+      .order('name', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+
+    if (options.categoryId) {
+      query = query.eq('category_id', options.categoryId);
+    }
+    if (!options.includeInactive) {
+      query = query.eq('is_active', true);
+    }
+
+    const { data, error } = await query;
+    if (error) throw dbError('listing products', error);
+
+    const page = data ?? [];
+    products.push(...page);
+    if (page.length < PAGE_SIZE) break;
   }
-  if (!options.includeInactive) {
-    query = query.eq('is_active', true);
-  }
 
-  const { data, error } = await query;
-  if (error) throw dbError('listing products', error);
-
-  return attachVariants(data ?? [], options.includeInactive ?? false);
+  return attachVariants(products, options.includeInactive ?? false);
 }
 
 /** One product with all its variants (active or not), or null. */

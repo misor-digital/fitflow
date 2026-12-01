@@ -113,15 +113,55 @@ export function checkProperties(body: Record<string, unknown>): string | null {
   return null;
 }
 
-/** Image URLs must point into the inventory image bucket (what the upload route returns). */
-export function checkImageUrl(body: Record<string, unknown>): string | null {
+const IMAGE_FILE_PATTERN = /^products\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(jpg|png|webp)$/;
+
+/**
+ * Image URLs must be exactly what the upload route returns: the public URL of
+ * `products/<uuid>.<jpg|png|webp>` in the inventory image bucket. The URL is
+ * parsed (no string-prefix check, so `..` segments, encoded slashes, queries,
+ * fragments or credentials cannot pass) and rebuilt from the file path.
+ *
+ * Returns the canonical URL to store (null clears the image; undefined means
+ * the field was not sent) or an error message.
+ */
+export function readImageUrl(
+  body: Record<string, unknown>,
+): { error: string; url?: never } | { error: null; url: string | null | undefined } {
   const value = body.image_url;
-  if (value === undefined || value === null || value === '') return null;
-  if (typeof value !== 'string' || value.length > MAX_URL_LENGTH) return 'Невалидна снимка.';
-  const prefix = supabaseAdmin.storage.from(INVENTORY_BUCKET).getPublicUrl('products/').data.publicUrl;
-  if (!value.startsWith(prefix)) return 'Невалидна снимка.';
-  return null;
+  if (value === undefined) return { error: null, url: undefined };
+  if (value === null || value === '') return { error: null, url: null };
+
+  const invalid = { error: 'Невалидна снимка.' } as const;
+  if (typeof value !== 'string' || value.length > MAX_URL_LENGTH) return invalid;
+
+  let given: URL;
+  let base: URL;
+  try {
+    given = new URL(value);
+    base = new URL(supabaseAdmin.storage.from(INVENTORY_BUCKET).getPublicUrl('x').data.publicUrl);
+  } catch {
+    return invalid;
+  }
+
+  // `base` ends in ".../inventory-images/x"; the directory is everything before the file name.
+  const directory = base.pathname.slice(0, base.pathname.length - 1);
+  if (
+    given.origin !== base.origin ||
+    given.username !== '' ||
+    given.password !== '' ||
+    given.search !== '' ||
+    given.hash !== '' ||
+    !given.pathname.startsWith(directory)
+  ) {
+    return invalid;
+  }
+
+  const filePath = given.pathname.slice(directory.length);
+  if (!IMAGE_FILE_PATTERN.test(filePath)) return invalid;
+
+  return { error: null, url: supabaseAdmin.storage.from(INVENTORY_BUCKET).getPublicUrl(filePath).data.publicUrl };
 }
+
 
 /** Return the first error message, or null. */
 export function firstError(...errors: Array<string | null>): string | null {

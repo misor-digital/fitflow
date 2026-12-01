@@ -4,7 +4,6 @@ import {
   authorizeInventory,
   badRequest,
   checkBoolean,
-  checkImageUrl,
   checkProperties,
   checkSortOrder,
   checkText,
@@ -14,6 +13,7 @@ import {
   inventoryErrorResponse,
   isUuid,
   MAX_NAME_LENGTH,
+  readImageUrl,
   readJsonObject,
 } from '../../_shared';
 
@@ -40,12 +40,13 @@ export async function PATCH(
       return badRequest('Продуктът на варианта не може да бъде променян.');
     }
 
+    const image = readImageUrl(body);
     const error = firstError(
       checkText(body, 'label', MAX_NAME_LENGTH, `Името на варианта може да е до ${MAX_NAME_LENGTH} знака.`),
       body.label === null ? 'Невалидно име на вариант.' : null,
       checkText(body, 'colour_hex', 20, 'Невалиден цвят.', { nullable: true }),
       checkText(body, 'size', 20, 'Изберете размер.', { nullable: true }),
-      checkImageUrl(body),
+      image.error,
       checkBoolean(body, 'is_active', 'Невалидна стойност за активност.'),
       checkProperties(body),
       checkSortOrder(body),
@@ -56,7 +57,7 @@ export async function PATCH(
       label: body.label as string | undefined,
       colour_hex: body.colour_hex as string | null | undefined,
       size: body.size as string | null | undefined,
-      image_url: body.image_url as string | null | undefined,
+      image_url: image.url,
       properties: body.properties as Record<string, string> | undefined,
       is_active: body.is_active as boolean | undefined,
       sort_order: body.sort_order as number | undefined,
