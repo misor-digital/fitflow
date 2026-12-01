@@ -171,6 +171,18 @@ test.describe('editions admin', () => {
     await page.getByRole('button', { name: 'Запази' }).click();
     await expect(page.locator('form').getByRole('alert')).toHaveText('Вече има специална кутия с този адрес.');
 
+    // Slugs kept for other pages and for the public edition API
+    for (const reserved of ['active', 'special', 'current']) {
+      await page.getByLabel('Адрес (slug)').fill(reserved);
+      const response = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === '/api/admin/editions' && r.request().method() === 'POST',
+      );
+      await page.getByRole('button', { name: 'Запази' }).click();
+      const result = await response;
+      expect(result.status(), reserved).toBe(400);
+      expect((await result.json()).error, reserved).toBe('Вече има специална кутия с този адрес.');
+    }
+
     await page.getByLabel('Адрес (slug)').fill(`test-${unique}`);
     await page.getByLabel('Премиум', { exact: true }).check();
     await page.getByRole('button', { name: 'Запази' }).click();
@@ -218,8 +230,11 @@ test.describe('editions admin', () => {
       await editBlock.getByRole('button', { name: '+ Добави категория' }).click();
       await editBlock.getByLabel('Категория').selectOption({ label: secondName });
       await editBlock.getByLabel('Брой').fill('3');
+      const saveResponse = page.waitForResponse(
+        (r) => r.url().endsWith(`/api/admin/editions/${editionId}`) && r.request().method() === 'PATCH',
+      );
       await page.getByRole('button', { name: 'Запази' }).click();
-      await expect(page.getByText('Запазено.')).toBeVisible();
+      expect((await saveResponse).status()).toBe(200);
 
       const { data: after } = await db
         .from('edition_slots')
@@ -243,6 +258,182 @@ test.describe('editions admin', () => {
       expect(limited).toHaveLength(0);
     } finally {
       await cleanUp([slug], [firstId, secondId, otherId]);
+    }
+  });
+
+  test('a save or a switch based on an outdated copy is refused, and the database keeps the structure rules', async ({
+    page,
+  }) => {
+    const unique = uniqueSuffix();
+    const slug = `test-${unique}`;
+    const bareSlug = `test-bare-${unique}`;
+    const name = `Тест кутия ${unique}`;
+    const categoryId = await createCategory(`Тест категория ${unique}`);
+
+    try {
+      await login(page, staff.email);
+      const created = await page.request.post('/api/admin/editions', {
+        data: {
+          slug,
+          name,
+          modes: ['self_pick'],
+          tiers: ['standard'],
+          slots: [{ tier: 'standard', category_id: categoryId, quantity: 1 }],
+        },
+      });
+      expect(created.status()).toBe(201);
+      const edition = (await created.json()).edition;
+      const editionId: string = edition.id;
+      const firstVersion: string = edition.updated_at;
+
+      // The form is open on the first version ...
+      await page.goto(`/admin/editions/${editionId}`);
+      await expect(page.getByLabel('Име', { exact: true })).toHaveValue(name);
+
+      // ... and someone else switches the edition on
+      const switchedOn = await page.request.patch(`/api/admin/editions/${editionId}/active`, {
+        data: { active: true },
+      });
+      expect(switchedOn.status()).toBe(200);
+      const secondVersion: string = (await switchedOn.json()).edition.updated_at;
+      expect(secondVersion).not.toBe(firstVersion);
+
+      // Saving an unrelated change from the old form is refused and does not switch it off again
+      await page.getByLabel('Име', { exact: true }).fill(`${name} нова`);
+      const saveResponse = page.waitForResponse(
+        (r) => r.url().endsWith(`/api/admin/editions/${editionId}`) && r.request().method() === 'PATCH',
+      );
+      await page.getByRole('button', { name: 'Запази' }).click();
+      expect((await saveResponse).status()).toBe(409);
+      await expect(page.locator('form').getByRole('alert')).toHaveText(
+        'Специалната кутия е променена от друг служител. Презаредете страницата.',
+      );
+      const { data: afterForm } = await db.from('editions').select('name, is_active').eq('slug', slug).single();
+      expect(afterForm).toEqual({ name, is_active: true });
+
+      // The same through the API: an outdated version is refused for edits and for the switch
+      const staleEdit = await page.request.patch(`/api/admin/editions/${editionId}`, {
+        data: { name: 'Друго име', expectedUpdatedAt: firstVersion },
+      });
+      expect(staleEdit.status()).toBe(409);
+      const staleSwitch = await page.request.patch(`/api/admin/editions/${editionId}/active`, {
+        data: { active: false, expectedUpdatedAt: firstVersion },
+      });
+      expect(staleSwitch.status()).toBe(409);
+      const badVersion = await page.request.patch(`/api/admin/editions/${editionId}`, {
+        data: { name: 'Друго име', expectedUpdatedAt: 'вчера' },
+      });
+      expect(badVersion.status()).toBe(400);
+      const { data: untouched } = await db.from('editions').select('name, is_active').eq('slug', slug).single();
+      expect(untouched).toEqual({ name, is_active: true });
+
+      // The current version is accepted, and a field that was not sent keeps its value
+      const accepted = await page.request.patch(`/api/admin/editions/${editionId}`, {
+        data: { sort_order: 5, expectedUpdatedAt: secondVersion },
+      });
+      expect(accepted.status()).toBe(200);
+      const { data: merged } = await db
+        .from('editions')
+        .select('name, is_active, sort_order')
+        .eq('slug', slug)
+        .single();
+      expect(merged).toEqual({ name, is_active: true, sort_order: 5 });
+      const { data: slots } = await db.from('edition_slots').select('id').eq('edition_id', editionId);
+      expect(slots).toHaveLength(1);
+
+      // The version has moved on, so the same request cannot be repeated
+      const repeated = await page.request.patch(`/api/admin/editions/${editionId}`, {
+        data: { sort_order: 6, expectedUpdatedAt: secondVersion },
+      });
+      expect(repeated.status()).toBe(409);
+
+      // The database refuses a tier without slots and slots of a tier that is not offered
+      const noSlots = await db.rpc('save_edition', {
+        p_id: editionId,
+        p_fields: { tiers: ['standard', 'premium'] },
+        p_slots: null,
+        p_product_ids: null,
+        p_expected_updated_at: null,
+      });
+      expect(noSlots.error?.message).toContain('TIER_WITHOUT_SLOTS:premium');
+      const wrongTier = await db.rpc('save_edition', {
+        p_id: editionId,
+        p_fields: {},
+        p_slots: [{ tier: 'premium', category_id: categoryId, quantity: 1 }],
+        p_product_ids: null,
+        p_expected_updated_at: null,
+      });
+      expect(wrongTier.error?.message).toContain('SLOT_TIER_NOT_ENABLED');
+      const { data: stillSame } = await db.from('editions').select('tiers').eq('slug', slug).single();
+      expect(stillSame!.tiers).toEqual(['standard']);
+
+      // ... and it will not switch on an edition whose tier has no slots
+      const { data: bare } = await db
+        .from('editions')
+        .insert({ slug: bareSlug, name: `${name} без съдържание`, modes: ['self_pick'], tiers: ['standard'] })
+        .select('id')
+        .single();
+      const bareSwitch = await db.rpc('set_edition_active', {
+        p_id: bare!.id,
+        p_active: true,
+        p_expected_updated_at: null,
+      });
+      expect(bareSwitch.error?.message).toContain('TIER_WITHOUT_SLOTS:standard');
+      const bareViaApi = await page.request.patch(`/api/admin/editions/${bare!.id}/active`, {
+        data: { active: true },
+      });
+      expect(bareViaApi.status()).toBe(400);
+      expect((await bareViaApi.json()).error).toBe('Добавете поне една категория за „Стандартна“.');
+    } finally {
+      await cleanUp([slug, bareSlug], [categoryId]);
+    }
+  });
+
+  test('an edition is read with its slots, category flags and product limit as one saved state', async ({ page }) => {
+    const unique = uniqueSuffix();
+    const slug = `test-${unique}`;
+    const categoryName = `Тест категория ${unique}`;
+    const categoryId = await createCategory(categoryName);
+    const { data: product } = await db
+      .from('inventory_products')
+      .insert({ category_id: categoryId, name: `Тест продукт ${unique}` })
+      .select('id')
+      .single();
+
+    try {
+      await login(page, staff.email);
+      const created = await page.request.post('/api/admin/editions', {
+        data: {
+          slug,
+          name: `Тест кутия ${unique}`,
+          modes: ['self_pick', 'staff_pick'],
+          tiers: ['standard'],
+          slots: [{ tier: 'standard', category_id: categoryId, quantity: 2 }],
+          product_ids: [product!.id],
+        },
+      });
+      expect(created.status()).toBe(201);
+
+      const { data, error } = await db.rpc('get_editions_full', { p_slug: slug });
+      expect(error).toBeNull();
+      expect(data).toHaveLength(1);
+      expect(data[0].product_ids).toEqual([product!.id]);
+      expect(data[0].slots).toHaveLength(1);
+      expect(data[0].slots[0]).toMatchObject({
+        tier: 'standard',
+        category_id: categoryId,
+        quantity: 2,
+        category_name: categoryName,
+        is_sized: false,
+        category_is_active: true,
+      });
+
+      // A category switched off later shows in the read; it does not change the edition
+      await db.from('inventory_categories').update({ is_active: false }).eq('id', categoryId);
+      const { data: afterOff } = await db.rpc('get_editions_full', { p_slug: slug });
+      expect(afterOff[0].slots[0].category_is_active).toBe(false);
+    } finally {
+      await cleanUp([slug], [categoryId]);
     }
   });
 });

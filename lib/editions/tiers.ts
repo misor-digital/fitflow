@@ -28,4 +28,4 @@ export const EDITION_TIER_LABELS: Record<EditionTier, string> = {
 export const EDITION_PAGE_PATH = '/box/special';
 
 /** Slugs that cannot be used: they would clash with other box pages. */
-export const RESERVED_EDITION_SLUGS: readonly string[] = ['mystery', 'current'];
+export const RESERVED_EDITION_SLUGS: readonly string[] = ['mystery', 'current', 'active', 'special'];

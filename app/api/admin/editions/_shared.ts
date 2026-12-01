@@ -41,6 +41,23 @@ export async function authorizeEditions(): Promise<Authorization> {
 
 type Parsed = { error: string; input?: never } | { error: null; input: Partial<EditionInput> };
 
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * The `updated_at` of the edition as the caller last read it. Optional: when
+ * sent, the save is refused (409) if the edition has been changed since.
+ */
+export function readExpectedUpdatedAt(
+  body: Record<string, unknown>,
+): { error: string; value?: never } | { error: null; value: string | null } {
+  const value = body.expectedUpdatedAt;
+  if (value === undefined || value === null) return { error: null, value: null };
+  if (typeof value !== 'string' || !ISO_TIMESTAMP.test(value)) {
+    return { error: 'Невалидна версия на специалната кутия. Презаредете страницата.' };
+  }
+  return { error: null, value };
+}
+
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((v) => typeof v === 'string');
 }
@@ -136,6 +153,8 @@ export function editionErrorResponse(err: unknown, context: string): NextRespons
         return NextResponse.json({ error: err.message }, { status: 400 });
       case 'NOT_FOUND':
         return NextResponse.json({ error: err.message }, { status: 404 });
+      case 'CONFLICT':
+        return NextResponse.json({ error: err.message }, { status: 409 });
       default:
         return NextResponse.json({ error: err.message }, { status: 500 });
     }

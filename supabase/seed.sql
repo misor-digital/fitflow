@@ -63,17 +63,23 @@ BEGIN
 END;
 $$;
 
-INSERT INTO inventory_categories (name, sort_order, is_sized)
-VALUES
-  ('Облекло', 1, true),
-  ('Добавки', 2, false),
-  ('Спортен аксесоар', 3, false),
-  ('Протеин и здравословни снакове', 4, false);
-
+-- Everything below runs in ONE statement (a single transaction) that takes the
+-- global inventory lock first, before any row is inserted: this is the lock order
+-- every stock-changing operation follows (advisory lock, then row locks).
 DO $$
 DECLARE
   v_product UUID;
+  v_edition UUID;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
+
+  INSERT INTO inventory_categories (name, sort_order, is_sized)
+  VALUES
+    ('Облекло', 1, true),
+    ('Добавки', 2, false),
+    ('Спортен аксесоар', 3, false),
+    ('Протеин и здравословни снакове', 4, false);
+
   -- Облекло: 2 tops, 1 bottom, sizes S/M/L, several at quantity 1
   v_product := pg_temp.seed_product('Облекло', 'Суитшърт Север', 'Топъл суитшърт за зимните тренировки.', false, 'top');
   PERFORM pg_temp.seed_variant(v_product, 'тъмносин', '#1F2A44', 'S', 1);
@@ -120,12 +126,9 @@ BEGIN
 
   v_product := pg_temp.seed_product('Протеин и здравословни снакове', 'Сушени плодове Лято', 'Сушени плодове без захар.', false, NULL);
   PERFORM pg_temp.seed_variant(v_product, '', NULL, NULL, 9);
-END;
-$$;
 
--- The Christmas edition: standard = 1 supplement + 1 accessory + 4 snacks;
--- premium = the same + 1 garment. Delivery within 3 working days.
-WITH edition AS (
+  -- The Christmas edition: standard = 1 supplement + 1 accessory + 4 snacks;
+  -- premium = the same + 1 garment. Delivery within 3 working days.
   INSERT INTO editions (slug, name, intro, is_active, modes, tiers, delivery_working_days, preset, sort_order)
   VALUES (
     'koleda',
@@ -138,19 +141,20 @@ WITH edition AS (
     'christmas',
     0
   )
-  RETURNING id
-)
-INSERT INTO edition_slots (edition_id, tier, category_id, quantity, sort_order)
-SELECT edition.id, slot.tier, category.id, slot.quantity, slot.sort_order
-FROM edition
-CROSS JOIN (
-  VALUES
-    ('standard', 'Добавки', 1, 0),
-    ('standard', 'Спортен аксесоар', 1, 1),
-    ('standard', 'Протеин и здравословни снакове', 4, 2),
-    ('premium', 'Добавки', 1, 3),
-    ('premium', 'Спортен аксесоар', 1, 4),
-    ('premium', 'Протеин и здравословни снакове', 4, 5),
-    ('premium', 'Облекло', 1, 6)
-) AS slot(tier, category_name, quantity, sort_order)
-JOIN inventory_categories category ON category.name = slot.category_name;
+  RETURNING id INTO v_edition;
+
+  INSERT INTO edition_slots (edition_id, tier, category_id, quantity, sort_order)
+  SELECT v_edition, slot.tier, category.id, slot.quantity, slot.sort_order
+  FROM (
+    VALUES
+      ('standard', 'Добавки', 1, 0),
+      ('standard', 'Спортен аксесоар', 1, 1),
+      ('standard', 'Протеин и здравословни снакове', 4, 2),
+      ('premium', 'Добавки', 1, 3),
+      ('premium', 'Спортен аксесоар', 1, 4),
+      ('premium', 'Протеин и здравословни снакове', 4, 5),
+      ('premium', 'Облекло', 1, 6)
+  ) AS slot(tier, category_name, quantity, sort_order)
+  JOIN inventory_categories category ON category.name = slot.category_name;
+END;
+$$;

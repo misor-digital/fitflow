@@ -35,6 +35,8 @@ export interface EditionFormProduct {
 
 export interface EditionFormEdition {
   id: string;
+  /** `updated_at` as loaded; a save is refused (409) if the edition changed since */
+  updated_at: string;
   slug: string;
   name: string;
   intro: string | null;
@@ -99,6 +101,8 @@ export default function EditionForm({ edition, categories, products, prices }: E
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // The version of the edition this form is based on; moves forward only with our own saves
+  const [revision, setRevision] = useState(edition?.updated_at ?? null);
 
   // Categories in the slots of the enabled tiers: only their products can go in the limit list.
   const slotCategoryIds = new Set<string>();
@@ -194,7 +198,10 @@ export default function EditionForm({ edition, categories, products, prices }: E
 
     setBusy(true);
     const result = edition
-      ? await sendJson(`/api/admin/editions/${edition.id}`, 'PATCH', payload)
+      ? await sendJson<{ edition: { updated_at: string } }>(`/api/admin/editions/${edition.id}`, 'PATCH', {
+          ...payload,
+          expectedUpdatedAt: revision,
+        })
       : await sendJson('/api/admin/editions', 'POST', payload);
     setBusy(false);
 
@@ -205,6 +212,7 @@ export default function EditionForm({ edition, categories, products, prices }: E
 
     if (edition) {
       setSaved(true);
+      setRevision((result.data as { edition: { updated_at: string } }).edition.updated_at);
       router.refresh();
     } else {
       router.push('/admin/editions');

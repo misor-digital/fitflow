@@ -77,6 +77,7 @@ export default async function EditionsPage() {
                         editionId={edition.id}
                         editionName={edition.name}
                         isActive={edition.is_active}
+                        updatedAt={edition.updated_at}
                       />
                     </td>
                   </tr>
