@@ -1,6 +1,7 @@
 import type { APIRequestContext, APIResponse } from '@playwright/test';
 import { test as base, expect } from './fixtures';
-import { testDb } from './helpers';
+import { login, testDb } from './helpers';
+import { staff } from './test-data';
 
 /**
  * Reservations and the public edition data API.
@@ -20,7 +21,8 @@ const test = base.extend<{ visitor: () => Promise<APIRequestContext> }>({
       const ip = `10.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
       const context = await playwright.request.newContext({
         baseURL,
-        extraHTTPHeaders: { 'x-forwarded-for': ip },
+        // A browser sends its own site as Origin on POST and DELETE; the API refuses anything else
+        extraHTTPHeaders: { 'x-forwarded-for': ip, origin: new URL(baseURL!).origin },
       });
       contexts.push(context);
       return context;
@@ -195,6 +197,48 @@ function reserve(
       sizeLower: body.sizeLower,
       items: body.items.map(([variantId, quantity]) => ({ variantId, quantity })),
     },
+  });
+}
+
+async function editionUpdatedAt(box: Box): Promise<string> {
+  const { data, error } = await db.from('editions').select('updated_at').eq('id', box.editionId).single();
+  expect(error).toBeNull();
+  return data!.updated_at as string;
+}
+
+/**
+ * Calls the reservation function directly, as the route does: the standard tier's
+ * slot snapshot by default (the premium tier's when `premium` is set).
+ */
+async function reserveRpc(
+  box: Box,
+  token: string,
+  items: Array<[string, number]>,
+  options: {
+    updatedAt?: string;
+    premium?: boolean;
+    sizeUpper?: string | null;
+    sizeLower?: string | null;
+    productIds?: string[] | null;
+  } = {},
+) {
+  const slots = [
+    { category_id: box.snacksCategoryId, category_name: 'снаксове', quantity: 2, is_sized: false },
+    ...(options.premium
+      ? [{ category_id: box.clothesCategoryId, category_name: 'облекло', quantity: 1, is_sized: true }]
+      : []),
+  ];
+  return db.rpc('reserve_inventory', {
+    p_token: token,
+    p_edition_id: box.editionId,
+    p_tier: options.premium ? 'premium' : 'standard',
+    p_size_upper: options.sizeUpper ?? null,
+    p_size_lower: options.sizeLower ?? null,
+    p_edition_slots: slots,
+    p_edition_product_ids: options.productIds ?? null,
+    p_items: items.map(([variantId, quantity]) => ({ variant_id: variantId, quantity })),
+    p_expected_edition_updated_at: options.updatedAt ?? (await editionUpdatedAt(box)),
+    p_ttl_minutes: 15,
   });
 }
 
@@ -537,17 +581,7 @@ test.describe('reservations', () => {
       expect((await response.json()).error).toBe('Тази кутия в момента не е достъпна.');
 
       // The database function refuses too, whatever the caller checked
-      const { error } = await db.rpc('reserve_inventory', {
-        p_token: 'x'.repeat(64),
-        p_edition_id: box.editionId,
-        p_tier: 'standard',
-        p_size_upper: null,
-        p_size_lower: null,
-        p_edition_slots: [],
-        p_edition_product_ids: null,
-        p_items: [{ variant_id: box.a2, quantity: 2 }],
-        p_ttl_minutes: 15,
-      });
+      const { error } = await reserveRpc(box, 'x'.repeat(64), [[box.a2, 2]]);
       expect(error?.message).toContain('EDITION_INACTIVE');
       expect(await reservationsOf(box)).toHaveLength(0);
     } finally {
@@ -597,19 +631,10 @@ test.describe('reservations', () => {
   test('simultaneous reservations of the last unit give it to exactly one', async () => {
     const box = await createBox();
     try {
+      const updatedAt = await editionUpdatedAt(box);
       const attempts = await Promise.all(
         Array.from({ length: 6 }, (_, index) =>
-          db.rpc('reserve_inventory', {
-            p_token: `race-${index}-${uniqueSuffix()}`,
-            p_edition_id: box.editionId,
-            p_tier: 'standard',
-            p_size_upper: null,
-            p_size_lower: null,
-            p_edition_slots: [],
-            p_edition_product_ids: null,
-            p_items: [{ variant_id: box.a1, quantity: 1 }, { variant_id: box.b1, quantity: 1 }],
-            p_ttl_minutes: 15,
-          }),
+          reserveRpc(box, `race-${index}-${uniqueSuffix()}`, [[box.a1, 1], [box.b1, 1]], { updatedAt }),
         ),
       );
 
@@ -642,6 +667,186 @@ test.describe('reservations', () => {
       const limitedReserve = await reserve(guest, box, { tier: 'standard', items: [[box.a2, 2]] });
       expect(limitedReserve.status()).toBe(429);
     } finally {
+      await cleanUp(box);
+    }
+  });
+});
+
+test.describe('reservation safety', () => {
+  test('a request from another site, or not declared as JSON, is refused before any work', async ({ visitor, baseURL }) => {
+    const box = await createBox();
+    const guest = await visitor();
+    const url = `/api/editions/${box.slug}/reservation`;
+    const data = { tier: 'standard', items: [{ variantId: box.a2, quantity: 2 }] };
+    const origin = new URL(baseURL!).origin;
+    try {
+      for (const headers of [
+        { origin: 'https://evil.example' },
+        { origin: '' }, // no Origin and no Referer
+        { origin: '', referer: 'https://evil.example/page' },
+        { origin: 'null' },
+      ] as Array<Record<string, string>>) {
+        const response = await guest.post(url, { data, headers });
+        expect(response.status(), JSON.stringify(headers)).toBe(403);
+        expect((await response.json()).error).toBe('Невалидна заявка.');
+      }
+
+      const notJson = await guest.post(url, {
+        data: JSON.stringify(data),
+        headers: { 'content-type': 'text/plain' },
+      });
+      expect(notJson.status()).toBe(403);
+
+      expect(await reservationsOf(box)).toHaveLength(0);
+      expect((await guest.storageState()).cookies.find((c) => c.name === 'ff_box_reservation')).toBeUndefined();
+
+      // The Referer's origin counts when there is no Origin header
+      const viaReferer = await guest.post(url, { data, headers: { origin: '', referer: `${origin}/box/special/x` } });
+      expect(viaReferer.status()).toBe(201);
+
+      // A foreign DELETE cannot release the visitor's hold
+      const foreignDelete = await guest.delete(url, { headers: { origin: 'https://evil.example' } });
+      expect(foreignDelete.status()).toBe(403);
+      expect((await reservationsOf(box))[0].status).toBe('active');
+
+      expect((await guest.delete(url)).status()).toBe(204);
+      expect((await reservationsOf(box))[0].status).toBe('released');
+    } finally {
+      await cleanUp(box);
+    }
+  });
+
+  test('the database refuses a reservation when the edition changed or an item is no longer eligible', async () => {
+    const box = await createBox();
+    const token = () => `safety-${uniqueSuffix()}`;
+    const ok: Array<[string, number]> = [[box.a2, 1], [box.b1, 1]];
+    const productOf = async (variantId: string) => {
+      const { data } = await db.from('inventory_variants').select('product_id').eq('id', variantId).single();
+      return data!.product_id as string;
+    };
+    try {
+      // The edition was saved after it was validated
+      const stale = await editionUpdatedAt(box);
+      await db.from('editions').update({ intro: 'нов текст' }).eq('id', box.editionId);
+      const changed = await reserveRpc(box, token(), ok, { updatedAt: stale });
+      expect(changed.error?.message).toContain('EDITION_CHANGED');
+      expect((await reserveRpc(box, token(), ok)).error).toBeNull();
+
+      // A product, a variant or a category was switched off
+      const productA = await productOf(box.a2);
+      await db.from('inventory_products').update({ is_active: false }).eq('id', productA);
+      expect((await reserveRpc(box, token(), ok)).error?.message).toBe(`SOLD_OUT:${box.a2}`);
+      await db.from('inventory_products').update({ is_active: true }).eq('id', productA);
+
+      await db.from('inventory_variants').update({ is_active: false }).eq('id', box.b1);
+      expect((await reserveRpc(box, token(), ok)).error?.message).toBe(`SOLD_OUT:${box.b1}`);
+      await db.from('inventory_variants').update({ is_active: true }).eq('id', box.b1);
+
+      await db.from('inventory_categories').update({ is_active: false }).eq('id', box.snacksCategoryId);
+      expect((await reserveRpc(box, token(), ok)).error?.message).toBe(
+        `SOLD_OUT:${[box.a2, box.b1].sort().join(',')}`,
+      );
+      await db.from('inventory_categories').update({ is_active: true }).eq('id', box.snacksCategoryId);
+
+      // Outside the product limit that was validated against
+      const limited = await reserveRpc(box, token(), ok, { productIds: [await productOf(box.b1)] });
+      expect(limited.error?.message).toBe(`SOLD_OUT:${box.a2}`);
+
+      // Outside the slot categories (a garment in the standard tier)
+      const outside = await reserveRpc(box, token(), [[box.a2, 2], [box.topS, 1]]);
+      expect(outside.error?.message).toBe(`SOLD_OUT:${box.topS}`);
+
+      // A garment must be in the size of its part
+      const premium = [[box.a2, 2], [box.topS, 1]] as Array<[string, number]>;
+      const wrong = await reserveRpc(box, token(), premium, { premium: true, sizeUpper: 'M', sizeLower: 'M' });
+      expect(wrong.error?.message).toBe(`SOLD_OUT:${box.topS}`);
+      const swapped = await reserveRpc(box, token(), premium, { premium: true, sizeUpper: 'M', sizeLower: 'S' });
+      expect(swapped.error?.message).toBe(`SOLD_OUT:${box.topS}`);
+      const right = await reserveRpc(box, token(), premium, { premium: true, sizeUpper: 'S', sizeLower: 'M' });
+      expect(right.error).toBeNull();
+
+      // Only the two good reservations were written
+      expect(await reservationsOf(box)).toHaveLength(2);
+    } finally {
+      await cleanUp(box);
+    }
+  });
+
+  test('the service role cannot write or wipe reservations directly', async ({ visitor }) => {
+    const box = await createBox();
+    const guest = await visitor();
+    try {
+      expect((await reserve(guest, box, { tier: 'standard', items: [[box.a1, 1], [box.b1, 1]] })).status()).toBe(201);
+      const [row] = await reservationsOf(box);
+
+      const insert = await db.from('inventory_reservations').insert({
+        token: 'forged',
+        edition_id: box.editionId,
+        tier: 'standard',
+        edition_slots: [],
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+      expect(insert.error?.code).toBe('42501');
+
+      expect((await db.from('inventory_reservations').delete().eq('id', row.id)).error?.code).toBe('42501');
+      expect((await db.from('inventory_reservations').update({ token: 'stolen' }).eq('id', row.id)).error?.code).toBe('42501');
+      expect(
+        (await db.from('inventory_reservation_items').insert({ reservation_id: row.id, variant_id: box.a2, quantity: 1 })).error?.code,
+      ).toBe('42501');
+      expect((await db.from('inventory_reservation_items').delete().eq('reservation_id', row.id)).error?.code).toBe('42501');
+
+      // Still there, and still holding the unit
+      const { data: items } = await db.from('inventory_reservation_items').select('variant_id').eq('reservation_id', row.id);
+      expect(items).toHaveLength(2);
+      expect((await reservationsOf(box))[0].token).toBe(row.token);
+    } finally {
+      await cleanUp(box);
+    }
+  });
+
+  test('a self-pick box of more than 30 items cannot be saved', async ({ page }) => {
+    const box = await createBox();
+    const slugs: string[] = [];
+    const create = async (modes: string[], quantities: [number, number]) => {
+      const slug = `test-big-${uniqueSuffix()}`;
+      slugs.push(slug);
+      return page.request.post('/api/admin/editions', {
+        data: {
+          slug,
+          name: `Голяма ${slug}`,
+          modes,
+          tiers: ['standard'],
+          slots: [
+            { tier: 'standard', category_id: box.snacksCategoryId, quantity: quantities[0] },
+            { tier: 'standard', category_id: box.clothesCategoryId, quantity: quantities[1] },
+          ],
+        },
+      });
+    };
+    try {
+      await login(page, staff.email);
+
+      const tooBig = await create(['self_pick', 'staff_pick'], [20, 11]);
+      expect(tooBig.status()).toBe(400);
+      expect((await tooBig.json()).error).toBe('Кутията може да съдържа най-много 30 продукта.');
+
+      expect((await create(['self_pick'], [20, 10])).status()).toBe(201);
+      // Only staff-pick boxes are not limited by a reservation
+      expect((await create(['staff_pick'], [20, 11])).status()).toBe(201);
+
+      // The database says the same, whatever the caller checked
+      const { error } = await db.rpc('save_edition', {
+        p_id: null,
+        p_fields: { slug: `test-big-${uniqueSuffix()}`, name: 'Голяма', modes: ['self_pick'], tiers: ['standard'] },
+        p_slots: [
+          { tier: 'standard', category_id: box.snacksCategoryId, quantity: 20, sort_order: 0 },
+          { tier: 'standard', category_id: box.clothesCategoryId, quantity: 11, sort_order: 1 },
+        ],
+        p_product_ids: null,
+      });
+      expect(error?.message).toContain('SELF_PICK_BOX_TOO_LARGE');
+    } finally {
+      for (const slug of slugs) await db.from('editions').delete().eq('slug', slug);
       await cleanUp(box);
     }
   });

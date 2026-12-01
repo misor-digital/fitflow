@@ -21,6 +21,7 @@ import {
   EDITION_MODES,
   EDITION_TIERS,
   EDITION_TIER_LABELS,
+  MAX_SELF_PICK_BOX_ITEMS,
   RESERVED_EDITION_SLUGS,
 } from '@/lib/editions/tiers';
 
@@ -46,6 +47,7 @@ const SLUG_FORMAT_MESSAGE = 'Адресът може да съдържа сам�
 const SLUG_TAKEN_MESSAGE = 'Вече има специална кутия с този адрес.';
 const SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const STALE_MESSAGE = 'Специалната кутия е променена от друг служител. Презаредете страницата.';
+const TOO_LARGE_MESSAGE = `Кутията може да съдържа най-много ${MAX_SELF_PICK_BOX_ITEMS} продукта.`;
 
 export const MAX_EDITION_SLUG_LENGTH = 100;
 export const MAX_EDITION_NAME_LENGTH = 200;
@@ -89,6 +91,9 @@ function dbError(context: string, error: unknown): EditionError {
   }
   if (message.includes('SLOT_TIER_NOT_ENABLED')) {
     return validation('Съдържанието трябва да е само за избраните видове кутии.');
+  }
+  if (message.includes('SELF_PICK_BOX_TOO_LARGE')) {
+    return validation(TOO_LARGE_MESSAGE);
   }
 
   console.error(`Editions: ${context}:`, error);
@@ -274,6 +279,14 @@ async function validateEdition(
   for (const slot of slots) {
     if (!Number.isInteger(slot.quantity) || slot.quantity < 1 || slot.quantity > 20) {
       throw validation('Броят трябва да е цяло число от 1 до 20.');
+    }
+  }
+
+  // A reservation holds at most MAX_SELF_PICK_BOX_ITEMS items (the database repeats this check)
+  if (input.modes.includes('self_pick')) {
+    for (const tier of input.tiers) {
+      const total = slots.filter((s) => s.tier === tier).reduce((sum, s) => sum + s.quantity, 0);
+      if (total > MAX_SELF_PICK_BOX_ITEMS) throw validation(TOO_LARGE_MESSAGE);
     }
   }
 
