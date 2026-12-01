@@ -1607,9 +1607,9 @@ BEGIN
   IF TG_OP = 'UPDATE'
      AND (NEW.order_id IS NULL OR NEW.order_id IS NOT DISTINCT FROM OLD.order_id)
      AND (NEW.created_by IS NULL OR NEW.created_by IS NOT DISTINCT FROM OLD.created_by)
-     AND (NEW.id, NEW.variant_id, NEW.delta, NEW.quantity_after, NEW.reason, NEW.note, NEW.created_at)
+     AND (NEW.id, NEW.seq, NEW.variant_id, NEW.delta, NEW.quantity_after, NEW.reason, NEW.note, NEW.created_at)
          IS NOT DISTINCT FROM
-         (OLD.id, OLD.variant_id, OLD.delta, OLD.quantity_after, OLD.reason, OLD.note, OLD.created_at)
+         (OLD.id, OLD.seq, OLD.variant_id, OLD.delta, OLD.quantity_after, OLD.reason, OLD.note, OLD.created_at)
   THEN
     RETURN NEW;
   END IF;
@@ -1981,20 +1981,28 @@ COMMENT ON FUNCTION record_inventory_movement IS 'Only way to change inventory_v
 REVOKE ALL ON FUNCTION record_inventory_movement(UUID, INTEGER, TEXT, TEXT, UUID, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION record_inventory_movement(UUID, INTEGER, TEXT, TEXT, UUID, UUID) TO service_role;
 
--- Inventory write protection (migration 20261201120500_harden_inventory):
--- API roles cannot write the ledger, write variant quantity or TRUNCATE.
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON
+-- Inventory privileges (migrations 20261201120500_harden_inventory and
+-- 20261201121000_inventory_privileges): application roles get only what the app
+-- uses; no TRIGGER / REFERENCES / TRUNCATE, no access to the movements sequence.
+REVOKE ALL ON
   inventory_categories, inventory_category_properties, inventory_products,
   inventory_variants, inventory_movements
-FROM anon, authenticated;
-REVOKE TRUNCATE ON inventory_categories, inventory_category_properties, inventory_products FROM service_role;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON inventory_movements FROM service_role;
-REVOKE INSERT, UPDATE, TRUNCATE ON inventory_variants FROM service_role;
+FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON
+  inventory_categories, inventory_category_properties, inventory_products,
+  inventory_variants, inventory_movements
+TO service_role;
+GRANT INSERT, UPDATE, DELETE ON
+  inventory_categories, inventory_category_properties, inventory_products
+TO service_role;
+-- Variants: every column except quantity; movements: read only
 GRANT INSERT (id, product_id, label, colour_hex, size, image_url, properties, is_active, sort_order, created_at, updated_at),
       UPDATE (id, product_id, label, colour_hex, size, image_url, properties, is_active, sort_order, created_at, updated_at)
 ON inventory_variants TO service_role;
+REVOKE ALL ON SEQUENCE inventory_movements_seq_seq FROM PUBLIC, anon, authenticated, service_role;
 
--- Sized / non-sized rules, enforced under the category row lock so they cannot race
+-- Sized / non-sized rules, enforced under the category row lock so they cannot race.
+-- A product's category and a variant's product are immutable.
 CREATE OR REPLACE FUNCTION check_inventory_product_category()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -2004,6 +2012,10 @@ AS $$
 DECLARE
   v_sized BOOLEAN;
 BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.category_id IS DISTINCT FROM OLD.category_id THEN
+    RAISE EXCEPTION 'PRODUCT_CATEGORY_IMMUTABLE';
+  END IF;
+
   SELECT is_sized INTO v_sized
   FROM inventory_categories
   WHERE id = NEW.category_id
@@ -2011,12 +2023,6 @@ BEGIN
 
   IF NOT FOUND THEN
     RETURN NEW; -- the foreign key reports the missing category
-  END IF;
-
-  IF TG_OP = 'UPDATE'
-     AND NEW.category_id IS DISTINCT FROM OLD.category_id
-     AND EXISTS (SELECT 1 FROM inventory_variants WHERE product_id = NEW.id) THEN
-    RAISE EXCEPTION 'PRODUCT_HAS_VARIANTS';
   END IF;
 
   IF v_sized AND NEW.garment_part IS NULL THEN
@@ -2043,7 +2049,12 @@ AS $$
 DECLARE
   v_sized BOOLEAN;
 BEGIN
-  -- Lock the product too: its category cannot change while a variant is written
+  IF TG_OP = 'UPDATE' AND NEW.product_id IS DISTINCT FROM OLD.product_id THEN
+    RAISE EXCEPTION 'VARIANT_PRODUCT_IMMUTABLE';
+  END IF;
+
+  -- The product's category cannot change, so this join is stable; the share
+  -- locks keep the category's is_sized from changing while the variant is written.
   SELECT c.is_sized INTO v_sized
   FROM inventory_products p
   JOIN inventory_categories c ON c.id = p.category_id
@@ -2088,6 +2099,13 @@ $$;
 CREATE TRIGGER trigger_inventory_categories_sized_check
   BEFORE UPDATE OF is_sized ON inventory_categories FOR EACH ROW
   EXECUTE FUNCTION check_inventory_category_sized_change();
+
+-- Trigger functions are not callable by application roles
+REVOKE ALL ON FUNCTION guard_inventory_variant_quantity() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION prevent_inventory_movement_changes() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION check_inventory_product_category() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION check_inventory_variant_size() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION check_inventory_category_sized_change() FROM PUBLIC, anon, authenticated, service_role;
 
 
 -- ============================================================================

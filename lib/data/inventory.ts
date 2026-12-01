@@ -80,8 +80,11 @@ function dbError(context: string, error: unknown): InventoryError {
   if (message.startsWith('CATEGORY_HAS_PRODUCTS')) {
     return validation('Не можеш да променяш дали категорията е с размери, след като има продукти в нея.');
   }
-  if (message.startsWith('PRODUCT_HAS_VARIANTS')) {
-    return validation('Не можеш да местиш продукт с варианти в друга категория.');
+  if (message.startsWith('PRODUCT_CATEGORY_IMMUTABLE')) {
+    return validation('Категорията на продукта не може да бъде променяна.');
+  }
+  if (message.startsWith('VARIANT_PRODUCT_IMMUTABLE')) {
+    return validation('Продуктът на варианта не може да бъде променян.');
   }
 
   console.error(`Inventory: ${context}:`, error);
