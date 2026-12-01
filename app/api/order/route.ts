@@ -166,6 +166,25 @@ async function immediateOrderRefusal(error: ImmediateOrderError): Promise<NextRe
   return NextResponse.json({ error: RESERVATION_NOT_FOUND_MESSAGE }, { status: 409 });
 }
 
+/** Save an address typed in the order form to the customer's address book. */
+function saveInlineAddress(userId: string, address: AddressInput) {
+  return createAddress({
+    user_id: userId,
+    label: address.label || null,
+    first_name: address.firstName.trim(),
+    last_name: address.lastName.trim(),
+    phone: address.phone.trim() || null,
+    city: address.city.trim(),
+    postal_code: address.postalCode.trim(),
+    street_address: address.streetAddress.trim(),
+    building_entrance: address.buildingEntrance.trim() || null,
+    floor: address.floor.trim() || null,
+    apartment: address.apartment.trim() || null,
+    delivery_notes: address.deliveryNotes.trim() || null,
+    is_default: address.isDefault ?? false,
+  });
+}
+
 // ============================================================================
 // POST /api/order
 // ============================================================================
@@ -610,6 +629,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // ------------------------------------------------------------------
     let addressSnapshot: ShippingAddressSnapshot;
     let addressId: string | null = null;
+    // Immediate orders: the inline address of a signed-in customer, saved once the order exists
+    let addressToSaveAfterOrder: AddressInput | null = null;
     const effectiveDeliveryMethod: 'address' | 'speedy_office' | 'speedy_automat' =
       (deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') ? deliveryMethod : 'address';
 
@@ -702,24 +723,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
       addressSnapshot = addressInputToSnapshot(address);
 
-      // Auto-save address for authenticated users
-      if (userId) {
+      // Auto-save address for authenticated users. For an immediate order this waits
+      // until the order exists: a refused checkout (sold out, reservation replaced or
+      // used) must not change the customer's address book.
+      if (userId && immediate) {
+        addressToSaveAfterOrder = address;
+      } else if (userId) {
         try {
-          const newAddress = await createAddress({
-            user_id: userId,
-            label: address.label || null,
-            first_name: address.firstName.trim(),
-            last_name: address.lastName.trim(),
-            phone: address.phone.trim() || null,
-            city: address.city.trim(),
-            postal_code: address.postalCode.trim(),
-            street_address: address.streetAddress.trim(),
-            building_entrance: address.buildingEntrance.trim() || null,
-            floor: address.floor.trim() || null,
-            apartment: address.apartment.trim() || null,
-            delivery_notes: address.deliveryNotes.trim() || null,
-            is_default: address.isDefault ?? false,
-          });
+          const newAddress = await saveInlineAddress(userId, address);
           addressId = newAddress.id;
         } catch (addressError) {
           console.error('Failed to save address for authenticated user:', addressError);
@@ -827,6 +838,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // ------------------------------------------------------------------
     // Step 8: Post-Creation Tasks
     // ------------------------------------------------------------------
+
+    // 8-pre. Immediate orders: now that the order exists, save the typed address and
+    // link it (the order keeps its own snapshot either way). Non-fatal, like for other orders.
+    if (addressToSaveAfterOrder && userId) {
+      try {
+        const newAddress = await saveInlineAddress(userId, addressToSaveAfterOrder);
+        const { error: linkError } = await supabaseAdmin
+          .from('orders')
+          .update({ address_id: newAddress.id })
+          .eq('id', order.id);
+        if (linkError) console.error('Failed to link saved address to order:', linkError);
+      } catch (addressError) {
+        console.error('Failed to save address for authenticated user:', addressError);
+      }
+    }
 
     // 8a. Mark preorder as converted
     let conversionCompleted = false;

@@ -5,7 +5,7 @@ import {
   updateOrderStatus,
   getOrderById,
   getOrderStatusHistory,
-  OrderCancelledError,
+  OrderStatusConflictError,
   ORDER_CANCELLED_MESSAGE,
 } from '@/lib/data';
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
@@ -70,9 +70,9 @@ export async function PATCH(
     try {
       updated = await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
     } catch (err) {
-      // Another request cancelled the order between the read above and the update
-      if (err instanceof OrderCancelledError) {
-        return NextResponse.json({ error: ORDER_CANCELLED_MESSAGE }, { status: 409 });
+      // The order's state refuses the change (cancelled, already shipped, or changed since it was read)
+      if (err instanceof OrderStatusConflictError) {
+        return NextResponse.json({ error: err.message }, { status: 409 });
       }
       throw err;
     }

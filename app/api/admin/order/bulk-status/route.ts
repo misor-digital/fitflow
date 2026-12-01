@@ -4,7 +4,7 @@ import { ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
 import {
   getOrderById,
   updateOrderStatus,
-  OrderCancelledError,
+  OrderStatusConflictError,
   ORDER_CANCELLED_MESSAGE,
 } from '@/lib/data';
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
@@ -44,7 +44,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     }
 
     // 4. Process each order, collecting results
-    const results: { id: string; success: boolean; error?: string }[] = [];
+    const results: { id: string; success: boolean; error?: string; status?: number }[] = [];
 
     for (const orderId of orderIds) {
       try {
@@ -55,7 +55,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
         }
 
         if (order.status === 'cancelled' && isImmediateOrderType(order.order_type)) {
-          results.push({ id: orderId, success: false, error: ORDER_CANCELLED_MESSAGE });
+          results.push({ id: orderId, success: false, error: ORDER_CANCELLED_MESSAGE, status: 409 });
           continue;
         }
 
@@ -71,11 +71,12 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
         await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
         results.push({ id: orderId, success: true });
       } catch (err) {
-        results.push({
-          id: orderId,
-          success: false,
-          error: err instanceof OrderCancelledError ? ORDER_CANCELLED_MESSAGE : 'Грешка при обновяване.',
-        });
+        // The order's state refuses the change: report it per order, with status 409
+        if (err instanceof OrderStatusConflictError) {
+          results.push({ id: orderId, success: false, error: err.message, status: 409 });
+        } else {
+          results.push({ id: orderId, success: false, error: 'Грешка при обновяване.' });
+        }
       }
     }
 
