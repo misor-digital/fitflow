@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyConfirmToken } from '@/lib/order/confirm-token';
-import { getOrderById, updateOrderStatus } from '@/lib/data';
+import { getOrderById, updateOrderStatus, readOrderStatus, OrderStatusConflictError } from '@/lib/data';
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
@@ -33,13 +33,22 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       return redirectWithStatus('invalid-status');
     }
 
-    // 5. Confirm delivery
-    await updateOrderStatus(
-      orderId,
-      'delivered',
-      null, // No user ID - token-based confirmation
-      'Потвърдено от клиента чрез имейл линк',
-    );
+    // 5. Confirm delivery. An immediate order that another request already
+    // delivered is the idempotent "already" result, not an error.
+    try {
+      await updateOrderStatus(
+        orderId,
+        'delivered',
+        null, // No user ID - token-based confirmation
+        'Потвърдено от клиента чрез имейл линк',
+        'shipped',
+      );
+    } catch (err) {
+      if (err instanceof OrderStatusConflictError) {
+        return redirectWithStatus((await readOrderStatus(orderId)) === 'delivered' ? 'already' : 'invalid-status');
+      }
+      throw err;
+    }
 
     return redirectWithStatus('success');
   } catch (err) {

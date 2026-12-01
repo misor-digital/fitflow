@@ -2962,17 +2962,23 @@ CREATE TRIGGER trigger_orders_restock_on_cancel
   )
   EXECUTE FUNCTION restock_cancelled_immediate_order();
 
--- Status guard on immediate orders (migration 20261201151000_immediate_orders_guards):
--- a cancelled order never changes status again (its stock was already returned), and
--- an order can be cancelled only from pending, confirmed or processing: cancelling
--- returns the stock, so a stale cancellation after the order shipped must not do that.
--- OLD is the real row under the row lock, so this holds for every writer.
+-- Status guard on immediate orders (migrations 20261201151000_immediate_orders_guards
+-- and 20261201152000_immediate_order_transitions): only the forward transitions of
+-- lib/order/transitions.ts are allowed (INVALID_TRANSITION), a cancelled order never
+-- changes status again (ORDER_CANCELLED), and cancelling from shipped or later is
+-- refused (ORDER_NOT_CANCELLABLE): cancelling returns the stock, so a stale
+-- cancellation after the order shipped must not do that. OLD is the real row under
+-- the row lock, so this holds for every writer and whatever it read.
 CREATE OR REPLACE FUNCTION guard_cancelled_immediate_order_status()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 BEGIN
+  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
+    RETURN NEW;
+  END IF;
+
   IF OLD.status = 'cancelled' THEN
     RAISE EXCEPTION 'ORDER_CANCELLED';
   END IF;
@@ -2981,11 +2987,24 @@ BEGIN
     RAISE EXCEPTION 'ORDER_NOT_CANCELLABLE';
   END IF;
 
+  IF NOT (
+    CASE OLD.status
+      WHEN 'pending' THEN NEW.status IN ('confirmed', 'cancelled')
+      WHEN 'confirmed' THEN NEW.status IN ('processing', 'cancelled')
+      WHEN 'processing' THEN NEW.status IN ('shipped', 'cancelled')
+      WHEN 'shipped' THEN NEW.status = 'delivered'
+      WHEN 'delivered' THEN NEW.status = 'refunded'
+      ELSE false
+    END
+  ) THEN
+    RAISE EXCEPTION 'INVALID_TRANSITION';
+  END IF;
+
   RETURN NEW;
 END;
 $$;
 
-COMMENT ON FUNCTION guard_cancelled_immediate_order_status IS 'Trigger on immediate orders: a cancelled order never changes status (ORDER_CANCELLED); an order can be cancelled only from pending, confirmed or processing (ORDER_NOT_CANCELLABLE)';
+COMMENT ON FUNCTION guard_cancelled_immediate_order_status IS 'Trigger on immediate orders: only the forward transitions of lib/order/transitions.ts are allowed (INVALID_TRANSITION); a cancelled order never changes status (ORDER_CANCELLED); cancelling from shipped or later is refused (ORDER_NOT_CANCELLABLE)';
 
 REVOKE ALL ON FUNCTION guard_cancelled_immediate_order_status() FROM PUBLIC, anon, authenticated;
 

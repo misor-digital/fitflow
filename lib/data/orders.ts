@@ -212,6 +212,25 @@ export async function describeVariants(variantIds: string[]): Promise<VariantDes
 }
 
 /**
+ * The order's current status, read straight from the database every time (not
+ * memoized like getOrderById), for re-checking after a refused status change.
+ */
+export async function readOrderStatus(orderId: string): Promise<OrderStatus | null> {
+  const { data, error } = await supabaseAdmin
+    .from('orders')
+    .select('status')
+    .eq('id', orderId)
+    .maybeSingle();
+
+  if (error) {
+    console.error('Error reading order status:', error);
+    return null;
+  }
+
+  return (data?.status as OrderStatus | undefined) ?? null;
+}
+
+/**
  * Update an order's status and record the transition in status history.
  *
  * The DB auto-trigger has been removed so history entries are managed exclusively
@@ -219,15 +238,18 @@ export async function describeVariants(variantIds: string[]): Promise<VariantDes
  *
  * Throws OrderStatusConflictError for an immediate order when the change is
  * refused because of the order's state: it is cancelled (its stock was already
- * returned), it already shipped and so cannot be cancelled, or its status
- * changed after it was read here (the update is conditional on the status read).
- * Other order types behave as before.
+ * returned), it already shipped and so cannot be cancelled, or it is no longer in
+ * the status the caller saw (the update is conditional on `expectedFromStatus`, the
+ * status the caller validated the change against, else on the status read here;
+ * the database also refuses every move that is not a forward step, whatever the
+ * caller read). Other order types behave as before, `expectedFromStatus` is ignored.
  */
 export async function updateOrderStatus(
   orderId: string,
   newStatus: OrderStatus,
   changedBy: string | null = null,
   notes: string | null = null,
+  expectedFromStatus: OrderStatus | null = null,
 ): Promise<OrderRow> {
   // 1. Fetch current order to get current status
   const { data: current, error: fetchError } = await supabaseAdmin
@@ -241,8 +263,9 @@ export async function updateOrderStatus(
     throw new Error('Order not found.');
   }
 
-  const fromStatus = current.status as OrderStatus;
   const isImmediate = isImmediateOrderType(current.order_type);
+  // Immediate orders: the status the change was validated against
+  const fromStatus = (isImmediate && expectedFromStatus ? expectedFromStatus : current.status) as OrderStatus;
 
   // 2. Build update payload
   const updatePayload: OrderUpdate = { status: newStatus };
@@ -253,7 +276,8 @@ export async function updateOrderStatus(
   }
 
   // 3. Update the order status. An immediate order is updated only if it still has
-  // the status read above: cancelling and restocking must not act on a stale read.
+  // the status the change was validated against: cancelling and restocking must not
+  // act on a stale read.
   let updateQuery = supabaseAdmin
     .from('orders')
     .update(updatePayload)
@@ -271,6 +295,9 @@ export async function updateOrderStatus(
     }
     if (message.includes('ORDER_NOT_CANCELLABLE')) {
       throw new OrderStatusConflictError(ORDER_NOT_CANCELLABLE_MESSAGE);
+    }
+    if (message.includes('INVALID_TRANSITION')) {
+      throw new OrderStatusConflictError(ORDER_STATUS_CHANGED_MESSAGE);
     }
     console.error('Error updating order status:', updateError);
     throw new Error('Failed to update order status.');

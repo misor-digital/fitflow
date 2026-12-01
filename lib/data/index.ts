@@ -81,6 +81,7 @@ export {
   getOrderByNumberAndEmail,
   getOrdersByUser,
   updateOrderStatus,
+  readOrderStatus,
   applyPromoToOrder,
   getOrderStatusHistory,
   getOrderStatusHistoryBatch,
