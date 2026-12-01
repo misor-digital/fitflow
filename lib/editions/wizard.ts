@@ -133,6 +133,25 @@ export function formatItemLine(item: {
   return item.quantity > 1 ? `${name} ×${item.quantity}` : name;
 }
 
+/**
+ * Identifies the box a reservation request was made for: slug, tier, sizes and the chosen
+ * variants with quantities (in any order). A response is applied only if the stored draft
+ * still has the same key, so a late answer can never attach to a changed box.
+ */
+export function editionDraftKey(draft: {
+  editionSlug: string | null;
+  editionTier: string | null;
+  editionSizeUpper: string;
+  editionSizeLower: string;
+  editionItems: Array<{ variantId: string; quantity: number }>;
+}): string {
+  const items = draft.editionItems
+    .map((i) => `${i.variantId}:${i.quantity}`)
+    .sort()
+    .join(',');
+  return [draft.editionSlug ?? '', draft.editionTier ?? '', draft.editionSizeUpper, draft.editionSizeLower, items].join('|');
+}
+
 /** sessionStorage key: names of sold-out items to tell the customer about on the edition page. */
 export const SOLD_OUT_NOTICE_KEY = 'fitflow-edition-sold-out';
 

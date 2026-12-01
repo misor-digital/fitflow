@@ -49,6 +49,8 @@ export default function ProductCard({
   const imageUrl = current.imageUrl ?? product.imageUrl;
   const showChips = variants.length > 1 || variants.some((v) => v.colourHex || v.label);
   const properties = [...product.properties, ...current.properties];
+  // A sold-out card is faded; the dialog stays outside the faded parts
+  const fade = disabled ? 'opacity-60' : '';
 
   return (
     <div
@@ -56,21 +58,21 @@ export default function ProductCard({
       aria-label={product.name}
       className={`flex flex-col overflow-hidden rounded-xl border-2 bg-[var(--edition-surface)] shadow-md ${
         quantity > 0 ? 'border-[var(--edition-accent)]' : 'border-transparent'
-      } ${disabled ? 'opacity-60' : ''}`}
+      }`}
     >
       {imageUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={imageUrl} alt={product.name} className="aspect-square w-full bg-gray-50 object-cover" />
+        <img src={imageUrl} alt={product.name} className={`aspect-square w-full bg-gray-50 object-cover ${fade}`} />
       ) : (
         <div
           aria-hidden="true"
-          className="flex aspect-square w-full items-center justify-center bg-gradient-to-br from-gray-50 to-gray-100 text-5xl font-bold text-gray-300"
+          className={`flex aspect-square w-full items-center justify-center bg-gradient-to-br from-gray-50 to-gray-100 text-5xl font-bold text-gray-300 ${fade}`}
         >
           {product.name.charAt(0).toUpperCase()}
         </div>
       )}
 
-      <div className="flex flex-1 flex-col gap-2 p-3 sm:p-4">
+      <div className={`flex flex-1 flex-col gap-2 p-3 sm:p-4 ${fade}`}>
         <div className="flex items-start justify-between gap-2">
           <h4 className="text-sm font-bold leading-tight text-[var(--edition-ink)] sm:text-base">{product.name}</h4>
           {product.isVegan && (

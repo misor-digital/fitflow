@@ -118,6 +118,10 @@ export default function OrderThankYou() {
     );
   }
 
+  // The long date already ends with „г.“: do not add a second full stop
+  const deliverByLong = orderInfo.deliverByDate ? formatDateLong(orderInfo.deliverByDate) : '';
+  const deliverByText = deliverByLong.endsWith('.') ? deliverByLong : `${deliverByLong}.`;
+
   return (
     <div className="min-h-screen bg-gradient-to-b from-[#f0f9ff] to-white flex items-center justify-center p-3 sm:p-5">
       <div className="max-w-lg w-full">
@@ -163,7 +167,7 @@ export default function OrderThankYou() {
               </p>
               {orderInfo.deliverByDate && (
                 <p className="text-sm sm:text-base text-[#023047] font-semibold mt-3">
-                  Ще получиш кутията до {formatDateLong(orderInfo.deliverByDate)}.
+                  Ще получиш кутията до {deliverByText}
                 </p>
               )}
             </div>

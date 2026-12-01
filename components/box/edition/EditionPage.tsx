@@ -10,6 +10,7 @@ import { useOrderStore, useOrderStoreHydrated } from '@/store/orderStore';
 import { reserveBox, soldOutNames } from '@/lib/editions/reservation-client';
 import {
   SOLD_OUT_NOTICE_KEY,
+  editionDraftKey,
   indexVariants,
   pruneItems,
   soldOutMessage,
@@ -50,8 +51,8 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   const storeSlug = useOrderStore((s) => s.editionSlug);
   const storeTier = useOrderStore((s) => s.editionTier);
   const storeItems = useOrderStore((s) => s.editionItems);
-  const storeSizeUpper = useOrderStore((s) => s.sizeUpper);
-  const storeSizeLower = useOrderStore((s) => s.sizeLower);
+  const storeSizeUpper = useOrderStore((s) => s.editionSizeUpper);
+  const storeSizeLower = useOrderStore((s) => s.editionSizeLower);
   const comment = useOrderStore((s) => s.editionComment);
   const promoCode = useOrderStore((s) => s.promoCode);
 
@@ -240,14 +241,23 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     setError(null);
     setNotice(null);
 
+    // The box this request is for: if the customer changes it while we wait, the answer is not applied
+    const draftKey = editionDraftKey(useOrderStore.getState());
     const result = await reserveBox(edition.slug, { tier: tierData.tier, sizeUpper, sizeLower, items });
+    const unchanged = editionDraftKey(useOrderStore.getState()) === draftKey;
+
     if (result.ok) {
-      useOrderStore.getState().applyEditionReservation(result.reservation);
-      router.push(`/order?edition=${encodeURIComponent(edition.slug)}`);
+      if (unchanged && useOrderStore.getState().applyEditionReservation(result.reservation, draftKey)) {
+        router.push(`/order?edition=${encodeURIComponent(edition.slug)}`);
+        return;
+      }
+      // The box changed meanwhile: the held items are not the ones now shown; reserve again from the page
+      setReserving(false);
       return;
     }
 
     setReserving(false);
+    if (!unchanged) return;
     if (result.soldOut.length > 0) {
       const gone = new Set(result.soldOut.map((s) => s.variantId));
       commitItems(items.filter((i) => !gone.has(i.variantId)));

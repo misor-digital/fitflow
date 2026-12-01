@@ -49,6 +49,8 @@ export default function OrderFlow({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<ImmediateRefusal | null>(null);
+  // A "Запази отново" request is in flight: the order must wait for its answer
+  const [renewing, setRenewing] = useState(false);
   const lastPromoRef = useRef<string | null>(null);
   const isSubmittingRef = useRef(false);
   // Set once the order is placed or the customer leaves for the edition page: no redirect may follow
@@ -95,12 +97,18 @@ export default function OrderFlow({
         router.replace(`/box/special/${encodeURIComponent(edition.slug)}`);
         return;
       }
-      store.enterEdition(edition);
+      // The same checkout resumes (keeping its step); only the edition's current name and promise are refreshed
+      useOrderStore.setState({
+        editionName: edition.name,
+        editionDeliveryWorkingDays: edition.deliveryWorkingDays,
+      });
       if (store.currentStep !== 3 && store.currentStep !== 4) store.setStep(3);
       return;
     }
 
-    if (store.editionSlug || isImmediateOrderType(store.orderType)) {
+    // The normal flow never sends a special box: an immediate order left in the store is dropped.
+    // Anything else (a normal draft, an edition draft without a reservation) is left as it is.
+    if (isImmediateOrderType(store.orderType)) {
       store.clearEdition();
       useOrderStore.setState({
         orderType: null,
@@ -256,6 +264,7 @@ export default function OrderFlow({
   }, []);
 
   const handleSubmit = useCallback(async () => {
+    if (renewing || isSubmittingRef.current) return;
     setIsSubmitting(true);
     isSubmittingRef.current = true;
     setSubmitError(null);
@@ -383,7 +392,7 @@ export default function OrderFlow({
       setIsSubmitting(false);
       isSubmittingRef.current = false;
     }
-  }, [router, user?.email, showImmediateRefusal]);
+  }, [router, user?.email, showImmediateRefusal, renewing]);
 
   // ---------------------------------------------------------------------------
   // Special box: back to the edition page
@@ -440,7 +449,11 @@ export default function OrderFlow({
       />
 
       {edition && (visibleStep === 3 || visibleStep === 4) && (
-        <ReservationCountdown onSoldOut={showImmediateRefusal} />
+        <ReservationCountdown
+          onSoldOut={showImmediateRefusal}
+          onRenewingChange={setRenewing}
+          disabled={isSubmitting}
+        />
       )}
 
       {visibleStep === 1 && (
@@ -473,6 +486,7 @@ export default function OrderFlow({
           onBack={goToPreviousActiveStep}
           onSubmit={handleSubmit}
           isSubmitting={isSubmitting}
+          submitDisabled={renewing}
           isRevealedBox={isRevealedBox}
         />
       )}

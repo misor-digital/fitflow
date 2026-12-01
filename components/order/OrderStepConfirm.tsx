@@ -22,6 +22,8 @@ interface OrderStepConfirmProps {
   onSubmit: () => Promise<void>;
   isSubmitting: boolean;
   isRevealedBox?: boolean;
+  /** Holds the confirm button back without showing the "sending" state */
+  submitDisabled?: boolean;
 }
 
 export default function OrderStepConfirm({
@@ -31,6 +33,7 @@ export default function OrderStepConfirm({
   onSubmit,
   isSubmitting,
   isRevealedBox = false,
+  submitDisabled = false,
 }: OrderStepConfirmProps) {
   const store = useOrderStore();
   const { upcomingDelivery, fetchUpcomingDelivery } = useDeliveryStore();
@@ -465,7 +468,7 @@ export default function OrderStepConfirm({
         </button>
         <button
           onClick={onSubmit}
-          disabled={isSubmitting}
+          disabled={isSubmitting || submitDisabled}
           className="bg-[var(--color-brand-orange)] text-white px-4 sm:px-6 md:px-12 py-3 sm:py-4 rounded-full text-xs sm:text-sm md:text-lg font-semibold uppercase tracking-wide shadow-lg hover:bg-[#e67100] transition-all hover:-translate-y-0.5 hover:shadow-xl disabled:bg-gray-300 disabled:cursor-not-allowed disabled:hover:translate-y-0"
         >
           {isSubmitting ? (
