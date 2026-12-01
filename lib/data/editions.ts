@@ -76,6 +76,10 @@ function dbError(context: string, error: unknown): EditionError {
   if (message.includes('STALE_EDITION')) {
     return new EditionError('CONFLICT', STALE_MESSAGE);
   }
+  // A version timestamp the database cannot read (the API checks it first; this is the fallback)
+  if (code === '22007' || code === '22008') {
+    return validation('Невалидна версия на специалната кутия. Презаредете страницата.');
+  }
   const noSlots = /TIER_WITHOUT_SLOTS:(standard|premium)/.exec(message);
   if (noSlots) {
     return validation(`Добавете поне една категория за „${EDITION_TIER_LABELS[noSlots[1] as EditionTier]}“.`);
@@ -392,9 +396,16 @@ async function save(
   });
   if (error) throw dbError(id ? 'updating edition' : 'creating edition', error);
 
-  const edition = await getEditionById(data as string);
-  if (!edition) throw new EditionError('DB_ERROR', DB_ERROR_MESSAGE);
-  return edition;
+  // The edition as the database committed it, read under the row lock (not a later re-read)
+  return committedEdition(data);
+}
+
+/** The edition JSON returned by save_edition / set_edition_active. */
+function committedEdition(data: unknown): Edition {
+  if (typeof data !== 'object' || data === null || Array.isArray(data) || !('id' in data)) {
+    throw new EditionError('DB_ERROR', DB_ERROR_MESSAGE);
+  }
+  return data as Edition;
 }
 
 /** Create an edition together with its slots and product limit list. */
@@ -475,14 +486,12 @@ export async function setEditionActive(
     );
   }
 
-  const { error } = await supabaseAdmin.rpc('set_edition_active', {
+  const { data, error } = await supabaseAdmin.rpc('set_edition_active', {
     p_id: id,
     p_active: active,
     p_expected_updated_at: options.expectedUpdatedAt ?? null,
   });
   if (error) throw dbError('switching edition', error);
 
-  const updated = await getEditionById(id);
-  if (!updated) throw new EditionError('NOT_FOUND', 'Специалната кутия не е намерена.');
-  return updated;
+  return committedEdition(data);
 }

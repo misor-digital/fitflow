@@ -332,6 +332,35 @@ test.describe('editions admin', () => {
         data: { sort_order: 5, expectedUpdatedAt: secondVersion },
       });
       expect(accepted.status()).toBe(200);
+      // The response is the committed state and version of this very write
+      const acceptedEdition = (await accepted.json()).edition;
+      const { data: committed } = await db
+        .from('editions')
+        .select('is_active, sort_order, updated_at')
+        .eq('slug', slug)
+        .single();
+      expect(acceptedEdition.is_active).toBe(committed!.is_active);
+      expect(acceptedEdition.sort_order).toBe(5);
+      expect(Date.parse(acceptedEdition.updated_at)).toBe(Date.parse(committed!.updated_at));
+      expect(acceptedEdition.slots).toHaveLength(1);
+
+      // Timestamps that cannot exist are a 400, not a server error
+      for (const impossible of [
+        '2026-13-01T10:00:00.000000+00:00',
+        '2026-02-30T10:00:00.000000+00:00',
+        '2026-12-01T25:00:00.000000+00:00',
+        '2026-12-01T10:61:00.000000+00:00',
+        '2026-12-01T10:00:00.000000+99:00',
+      ]) {
+        const bad = await page.request.patch(`/api/admin/editions/${editionId}`, {
+          data: { sort_order: 7, expectedUpdatedAt: impossible },
+        });
+        expect(bad.status(), impossible).toBe(400);
+        const badSwitch = await page.request.patch(`/api/admin/editions/${editionId}/active`, {
+          data: { active: false, expectedUpdatedAt: impossible },
+        });
+        expect(badSwitch.status(), impossible).toBe(400);
+      }
       const { data: merged } = await db
         .from('editions')
         .select('name, is_active, sort_order')
