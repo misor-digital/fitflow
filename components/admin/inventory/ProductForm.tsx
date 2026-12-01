@@ -108,7 +108,6 @@ export default function ProductForm({ category, propertyDefinitions, product }: 
           Категория
         </label>
         <input id={`${id}-category`} type="text" value={category.name} readOnly disabled className={INPUT_CLASS} />
-        {isEdit && <p className="mt-1 text-xs text-gray-400">Категорията не може да се променя.</p>}
       </div>
 
       <div>

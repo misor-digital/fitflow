@@ -159,7 +159,12 @@ export function readImageUrl(
   const filePath = given.pathname.slice(directory.length);
   if (!IMAGE_FILE_PATTERN.test(filePath)) return invalid;
 
-  return { error: null, url: supabaseAdmin.storage.from(INVENTORY_BUCKET).getPublicUrl(filePath).data.publicUrl };
+  // Only the exact URL the upload route returned is accepted, not a variant
+  // that merely normalizes to it (empty "?" or "#", dot segments, odd casing).
+  const canonical = supabaseAdmin.storage.from(INVENTORY_BUCKET).getPublicUrl(filePath).data.publicUrl;
+  if (value !== canonical) return invalid;
+
+  return { error: null, url: canonical };
 }
 
 

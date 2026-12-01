@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ImageProcessingError, prepareImageForUpload } from './downscale';
 import { INPUT_CLASS, LABEL_CLASS } from './shared';
 
@@ -32,6 +32,20 @@ export default function ImageUpload({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Each photo operation gets a number. When the component goes away (for
+  // example the editor is closed) the number moves on and the request is
+  // aborted, so a finished upload can no longer call `onChange` and save a
+  // photo into an editor that is no longer open.
+  const operation = useRef(0);
+  const controller = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      operation.current += 1;
+      controller.current?.abort();
+    };
+  }, []);
+
   function setWorking(working: boolean) {
     setBusy(working);
     onBusyChange?.(working);
@@ -39,35 +53,52 @@ export default function ImageUpload({
 
   async function handleFile(file: File | undefined) {
     if (!file) return;
+    const id = ++operation.current;
+    const isCurrent = () => operation.current === id;
+    const abort = new AbortController();
+    controller.current?.abort();
+    controller.current = abort;
+
     setError(null);
     setWorking(true);
     try {
       const prepared = await prepareImageForUpload(file);
+      if (!isCurrent()) return;
       const formData = new FormData();
       formData.append('file', prepared);
-      const res = await fetch('/api/admin/inventory/upload', { method: 'POST', body: formData });
+      const res = await fetch('/api/admin/inventory/upload', {
+        method: 'POST',
+        body: formData,
+        signal: abort.signal,
+      });
       const data = await res.json().catch(() => ({}));
+      if (!isCurrent()) return;
       if (!res.ok || typeof data.url !== 'string') {
         setError(typeof data.error === 'string' ? data.error : 'Грешка при качване на файла.');
         return;
       }
       const problem = await onChange(data.url);
-      if (problem) setError(problem);
+      if (problem && isCurrent()) setError(problem);
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof ImageProcessingError ? err.message : 'Грешка при качване на файла.');
     } finally {
-      setWorking(false);
+      if (isCurrent()) setWorking(false);
     }
   }
 
   async function handleRemove() {
+    const id = ++operation.current;
+    controller.current?.abort();
+    controller.current = null;
+
     setError(null);
     setWorking(true);
     try {
       const problem = await onChange(null);
-      if (problem) setError(problem);
+      if (problem && operation.current === id) setError(problem);
     } finally {
-      setWorking(false);
+      if (operation.current === id) setWorking(false);
     }
   }
 
