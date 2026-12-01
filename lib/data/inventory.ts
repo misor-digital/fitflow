@@ -78,7 +78,7 @@ function dbError(context: string, error: unknown): InventoryError {
     return validation('Само продукти от категория с размери могат да имат размер.');
   }
   if (message.startsWith('CATEGORY_HAS_PRODUCTS')) {
-    return validation('Не можеш да променяш дали категорията е с размери, след като има продукти в нея.');
+    return validation('Категорията вече има продукти. Създайте нова категория.');
   }
   if (message.startsWith('PRODUCT_CATEGORY_IMMUTABLE')) {
     return validation('Категорията на продукта не може да бъде променяна.');
@@ -643,13 +643,13 @@ export async function recordInventoryMovement(params: {
 
   switch (reason) {
     case 'restock':
-      if (delta <= 0) throw validation('Зареждането трябва да е с положително количество.');
+      if (delta <= 0) throw validation('При доставка количеството трябва да е положително.');
       break;
     case 'correction':
       if (!note) throw validation('Добавете причина за корекцията.');
       break;
     case 'write_off':
-      if (delta >= 0) throw validation('Отписването трябва да е с отрицателно количество.');
+      if (delta >= 0) throw validation('При отписване количеството трябва да е отрицателно.');
       if (!note) throw validation('Добавете причина за отписването.');
       break;
     default:
