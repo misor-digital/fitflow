@@ -124,12 +124,29 @@ test.describe('inventory admin', () => {
     await page.getByRole('link', { name: '+ Нов продукт' }).click();
     await page.getByLabel('Име', { exact: true }).fill(productName);
 
+    // A photo larger than the 1600 px limit, drawn in the browser so no image file is needed
+    const bigPng = Buffer.from(
+      await page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 3200;
+        canvas.height = 2400;
+        const context = canvas.getContext('2d')!;
+        const gradient = context.createLinearGradient(0, 0, 3200, 2400);
+        gradient.addColorStop(0, '#ff7a00');
+        gradient.addColorStop(1, '#0a2540');
+        context.fillStyle = gradient;
+        context.fillRect(0, 0, 3200, 2400);
+        return canvas.toDataURL('image/png').split(',')[1];
+      }),
+      'base64',
+    );
+
     // Saving is held back while the photo is still uploading, so the new photo cannot be lost
     await page.route('**/api/admin/inventory/upload', async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       await route.continue();
     });
-    await page.getByLabel('Снимка', { exact: true }).setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: PNG });
+    await page.getByLabel('Снимка', { exact: true }).setInputFiles({ name: 'big.png', mimeType: 'image/png', buffer: bigPng });
     await expect(page.getByRole('button', { name: 'Запази' })).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Премахни снимката' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Запази' })).toBeEnabled();
@@ -138,11 +155,26 @@ test.describe('inventory admin', () => {
     await page.getByRole('button', { name: 'Запази' }).click();
     await expect(page.getByRole('heading', { level: 1, name: productName })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Премахни снимката' })).toBeVisible();
+    const productUrl = page.url();
 
     // The stored file is the scaled-down WebP, served from the bucket
     const src = (await page.locator('form img').first().getAttribute('src'))!;
     expect(src).toMatch(/\/inventory-images\/products\/[0-9a-f-]{36}\.webp$/);
     expect((await page.request.get(src)).status()).toBe(200);
+    const [width, height] = await page.evaluate(async (url) => {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    }, src);
+    expect(Math.max(width, height)).toBeLessThanOrEqual(1600);
+    expect([width, height]).toEqual([1600, 1200]);
+
+    // The photo is the product's thumbnail in the products table
+    await page.getByRole('link', { name: '← Склад' }).click();
+    await expect(page.getByRole('row').filter({ hasText: productName }).locator(`img[src="${src}"]`)).toBeVisible();
+    await page.goto(productUrl);
+    await expect(page.getByRole('heading', { level: 1, name: productName })).toBeVisible();
 
     // A text file is refused with the type message and does not replace the photo
     await page.getByLabel('Снимка', { exact: true }).setInputFiles({
@@ -164,6 +196,9 @@ test.describe('inventory admin', () => {
     const productId = page.url().split('/').pop()!;
     for (const bad of [
       `${src}?x=1`,
+      `${src}?`,
+      `${src}#`,
+      src.replace('/products/', '/products/../products/'),
       src.replace('/products/', '/products/%2e%2e/'),
       src.replace('/products/', '/other/'),
       'https://example.com/products/a.png',
