@@ -208,6 +208,31 @@ export {
   getCustomersStats,
 } from './customers';
 
+// Inventory (stock for immediate boxes)
+export {
+  InventoryError,
+  listInventoryCategories,
+  getInventoryCategory,
+  createInventoryCategory,
+  updateInventoryCategory,
+  listCategoryProperties,
+  createCategoryProperty,
+  updateCategoryProperty,
+  deleteCategoryProperty,
+  listInventoryProducts,
+  getInventoryProduct,
+  createInventoryProduct,
+  updateInventoryProduct,
+  createInventoryVariant,
+  updateInventoryVariant,
+  recordInventoryMovement,
+  listVariantMovements,
+  type InventoryErrorCode,
+  type InventoryProductWithVariants,
+  type InventoryMovementWithRefs,
+  type StaffInventoryMovementReason,
+} from './inventory';
+
 // Feedback forms
 export {
   validateFormSchema,

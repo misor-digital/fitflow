@@ -578,6 +578,168 @@ export interface SpeedyPickupRequestUpdate {
 }
 
 // ============================================================================
+// Inventory Tables (stock for immediate boxes)
+// ============================================================================
+
+/** Which half of a garment set a product is (only in sized categories) */
+export type GarmentPart = 'top' | 'bottom';
+
+/** Where a staff-defined category property applies */
+export type InventoryPropertyAppliesTo = 'product' | 'variant';
+
+/** Why a stock quantity changed. order/assignment/cancellation are written only by database functions. */
+export type InventoryMovementReason =
+  | 'restock'
+  | 'correction'
+  | 'write_off'
+  | 'order'
+  | 'assignment'
+  | 'cancellation';
+
+export interface InventoryCategoryRow {
+  id: string;
+  name: string;
+  sort_order: number;
+  is_sized: boolean;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InventoryCategoryInsert {
+  id?: string;
+  name: string;
+  sort_order?: number;
+  is_sized?: boolean;
+  is_active?: boolean;
+}
+
+export interface InventoryCategoryUpdate {
+  name?: string;
+  sort_order?: number;
+  is_sized?: boolean;
+  is_active?: boolean;
+}
+
+export interface InventoryCategoryPropertyRow {
+  id: string;
+  category_id: string;
+  label: string;
+  applies_to: InventoryPropertyAppliesTo;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface InventoryCategoryPropertyInsert {
+  id?: string;
+  category_id: string;
+  label: string;
+  applies_to: InventoryPropertyAppliesTo;
+  sort_order?: number;
+}
+
+export interface InventoryCategoryPropertyUpdate {
+  label?: string;
+  sort_order?: number;
+}
+
+export interface InventoryProductRow {
+  id: string;
+  category_id: string;
+  name: string;
+  description: string | null;
+  image_url: string | null;
+  is_vegan: boolean;
+  garment_part: GarmentPart | null;
+  /** Staff-defined property values keyed by property id */
+  properties: Record<string, string>;
+  is_active: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InventoryProductInsert {
+  id?: string;
+  category_id: string;
+  name: string;
+  description?: string | null;
+  image_url?: string | null;
+  is_vegan?: boolean;
+  garment_part?: GarmentPart | null;
+  properties?: Record<string, string>;
+  is_active?: boolean;
+  sort_order?: number;
+}
+
+export interface InventoryProductUpdate {
+  name?: string;
+  description?: string | null;
+  image_url?: string | null;
+  is_vegan?: boolean;
+  garment_part?: GarmentPart | null;
+  properties?: Record<string, string>;
+  is_active?: boolean;
+  sort_order?: number;
+}
+
+export interface InventoryVariantRow {
+  id: string;
+  product_id: string;
+  /** Flavour or colour name; may be empty */
+  label: string;
+  colour_hex: string | null;
+  /** Value from the sizes option set; only for products in sized categories */
+  size: string | null;
+  image_url: string | null;
+  /** Staff-defined property values keyed by property id */
+  properties: Record<string, string>;
+  /** Changes only through record_inventory_movement() */
+  quantity: number;
+  is_active: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** No `quantity`: new variants start at 0 and stock arrives through movements. */
+export interface InventoryVariantInsert {
+  id?: string;
+  product_id: string;
+  label?: string;
+  colour_hex?: string | null;
+  size?: string | null;
+  image_url?: string | null;
+  properties?: Record<string, string>;
+  is_active?: boolean;
+  sort_order?: number;
+}
+
+/** No `quantity`: it can only change through record_inventory_movement(). */
+export interface InventoryVariantUpdate {
+  label?: string;
+  colour_hex?: string | null;
+  size?: string | null;
+  image_url?: string | null;
+  properties?: Record<string, string>;
+  is_active?: boolean;
+  sort_order?: number;
+}
+
+/** Append-only stock ledger row */
+export interface InventoryMovementRow {
+  id: string;
+  variant_id: string;
+  delta: number;
+  quantity_after: number;
+  reason: InventoryMovementReason;
+  note: string | null;
+  order_id: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+// ============================================================================
 // Order Price History Table (audit trail for admin promo/pricing changes)
 // ============================================================================
 
@@ -1366,6 +1528,67 @@ export interface Database {
           referencedColumns: ['id'];
         }];
       };
+      inventory_categories: {
+        Row: ToRecord<InventoryCategoryRow>;
+        Insert: ToRecord<InventoryCategoryInsert>;
+        Update: ToRecord<InventoryCategoryUpdate>;
+        Relationships: [];
+      };
+      inventory_category_properties: {
+        Row: ToRecord<InventoryCategoryPropertyRow>;
+        Insert: ToRecord<InventoryCategoryPropertyInsert>;
+        Update: ToRecord<InventoryCategoryPropertyUpdate>;
+        Relationships: [{
+          foreignKeyName: 'inventory_category_properties_category_id_fkey';
+          columns: ['category_id'];
+          referencedRelation: 'inventory_categories';
+          referencedColumns: ['id'];
+        }];
+      };
+      inventory_products: {
+        Row: ToRecord<InventoryProductRow>;
+        Insert: ToRecord<InventoryProductInsert>;
+        Update: ToRecord<InventoryProductUpdate>;
+        Relationships: [{
+          foreignKeyName: 'inventory_products_category_id_fkey';
+          columns: ['category_id'];
+          referencedRelation: 'inventory_categories';
+          referencedColumns: ['id'];
+        }];
+      };
+      inventory_variants: {
+        Row: ToRecord<InventoryVariantRow>;
+        Insert: ToRecord<InventoryVariantInsert>;
+        Update: ToRecord<InventoryVariantUpdate>;
+        Relationships: [{
+          foreignKeyName: 'inventory_variants_product_id_fkey';
+          columns: ['product_id'];
+          referencedRelation: 'inventory_products';
+          referencedColumns: ['id'];
+        }];
+      };
+      inventory_movements: {
+        Row: ToRecord<InventoryMovementRow>;
+        // Rows are written only by record_inventory_movement(); the ledger is append-only
+        Insert: Record<string, never>;
+        Update: Record<string, never>;
+        Relationships: [{
+          foreignKeyName: 'inventory_movements_variant_id_fkey';
+          columns: ['variant_id'];
+          referencedRelation: 'inventory_variants';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'inventory_movements_order_id_fkey';
+          columns: ['order_id'];
+          referencedRelation: 'orders';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'inventory_movements_created_by_fkey';
+          columns: ['created_by'];
+          referencedRelation: 'users';
+          referencedColumns: ['id'];
+        }];
+      };
       delivery_cycles: {
         Row: ToRecord<DeliveryCycleRow>;
         Insert: ToRecord<DeliveryCycleInsert>;
@@ -1650,6 +1873,17 @@ export interface Database {
       increment_email_usage: {
         Args: { p_type: string; p_count?: number };
         Returns: { current_total: number; current_limit: number; is_over_limit: boolean }[];
+      };
+      record_inventory_movement: {
+        Args: {
+          p_variant_id: string;
+          p_delta: number;
+          p_reason: InventoryMovementReason;
+          p_note: string | null;
+          p_order_id: string | null;
+          p_actor: string | null;
+        };
+        Returns: InventoryMovementRow;
       };
       get_orders_needing_delivery_action: {
         Args: { delay_days: number };

@@ -39,6 +39,22 @@ export type {
   FeedbackResponseInsert,
   FeedbackFormHistoryRow,
   FeedbackFormHistoryInsert,
+  GarmentPart,
+  InventoryPropertyAppliesTo,
+  InventoryMovementReason,
+  InventoryCategoryRow,
+  InventoryCategoryInsert,
+  InventoryCategoryUpdate,
+  InventoryCategoryPropertyRow,
+  InventoryCategoryPropertyInsert,
+  InventoryCategoryPropertyUpdate,
+  InventoryProductRow,
+  InventoryProductInsert,
+  InventoryProductUpdate,
+  InventoryVariantRow,
+  InventoryVariantInsert,
+  InventoryVariantUpdate,
+  InventoryMovementRow,
 } from './types';
 
 
