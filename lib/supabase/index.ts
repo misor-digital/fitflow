@@ -64,6 +64,14 @@ export type {
   EditionSlotInsert,
   EditionSlotUpdate,
   EditionProductRow,
+  InventoryReservationStatus,
+  ReservationSlotSnapshot,
+  InventoryReservationRow,
+  InventoryReservationInsert,
+  InventoryReservationUpdate,
+  InventoryReservationItemRow,
+  InventoryVariantAvailabilityRow,
+  InventoryCategoryAvailabilityRow,
 } from './types';
 
 

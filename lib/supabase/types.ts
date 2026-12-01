@@ -824,6 +824,78 @@ export interface EditionProductRow {
 }
 
 // ============================================================================
+// Inventory Reservation Tables (short holds on stock; never change quantity)
+// ============================================================================
+
+export type InventoryReservationStatus = 'active' | 'consumed' | 'released';
+
+/** One slot of a tier as stored in a reservation's snapshot */
+export interface ReservationSlotSnapshot {
+  category_id: string;
+  category_name: string;
+  quantity: number;
+  is_sized: boolean;
+}
+
+export interface InventoryReservationRow {
+  id: string;
+  /** Random token from the visitor's httpOnly cookie */
+  token: string;
+  edition_id: string;
+  tier: EditionTier;
+  size_upper: string | null;
+  size_lower: string | null;
+  /** Snapshot of the tier's slots when the reservation was made */
+  edition_slots: ReservationSlotSnapshot[];
+  /** Snapshot of the edition's product limit list; null = no limit */
+  edition_product_ids: string[] | null;
+  status: InventoryReservationStatus;
+  expires_at: string;
+  order_id: string | null;
+  created_at: string;
+}
+
+export interface InventoryReservationInsert {
+  id?: string;
+  token: string;
+  edition_id: string;
+  tier: EditionTier;
+  size_upper?: string | null;
+  size_lower?: string | null;
+  edition_slots: ReservationSlotSnapshot[];
+  edition_product_ids?: string[] | null;
+  status?: InventoryReservationStatus;
+  expires_at: string;
+  order_id?: string | null;
+}
+
+export interface InventoryReservationUpdate {
+  status?: InventoryReservationStatus;
+  expires_at?: string;
+  order_id?: string | null;
+}
+
+export interface InventoryReservationItemRow {
+  reservation_id: string;
+  variant_id: string;
+  quantity: number;
+}
+
+/** One row of inventory_variant_availability() */
+export interface InventoryVariantAvailabilityRow {
+  variant_id: string;
+  quantity: number;
+  reserved: number;
+  available: number;
+}
+
+/** One row of inventory_category_availability() */
+export interface InventoryCategoryAvailabilityRow {
+  category_id: string;
+  available: number;
+}
+
+// ============================================================================
 // Order Price History Table (audit trail for admin promo/pricing changes)
 // ============================================================================
 
@@ -1711,6 +1783,38 @@ export interface Database {
           referencedColumns: ['id'];
         }];
       };
+      inventory_reservations: {
+        Row: ToRecord<InventoryReservationRow>;
+        Insert: ToRecord<InventoryReservationInsert>;
+        Update: ToRecord<InventoryReservationUpdate>;
+        Relationships: [{
+          foreignKeyName: 'inventory_reservations_edition_id_fkey';
+          columns: ['edition_id'];
+          referencedRelation: 'editions';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'inventory_reservations_order_id_fkey';
+          columns: ['order_id'];
+          referencedRelation: 'orders';
+          referencedColumns: ['id'];
+        }];
+      };
+      inventory_reservation_items: {
+        Row: ToRecord<InventoryReservationItemRow>;
+        Insert: ToRecord<InventoryReservationItemRow>;
+        Update: Partial<ToRecord<InventoryReservationItemRow>>;
+        Relationships: [{
+          foreignKeyName: 'inventory_reservation_items_reservation_id_fkey';
+          columns: ['reservation_id'];
+          referencedRelation: 'inventory_reservations';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'inventory_reservation_items_variant_id_fkey';
+          columns: ['variant_id'];
+          referencedRelation: 'inventory_variants';
+          referencedColumns: ['id'];
+        }];
+      };
       delivery_cycles: {
         Row: ToRecord<DeliveryCycleRow>;
         Insert: ToRecord<DeliveryCycleInsert>;
@@ -2006,6 +2110,34 @@ export interface Database {
           p_actor: string | null;
         };
         Returns: InventoryMovementRow;
+      };
+      inventory_variant_availability: {
+        Args: { p_exclude_token?: string | null };
+        Returns: InventoryVariantAvailabilityRow[];
+      };
+      inventory_category_availability: {
+        Args: { p_exclude_token?: string | null; p_exclude_order_id?: string | null };
+        Returns: InventoryCategoryAvailabilityRow[];
+      };
+      reserve_inventory: {
+        Args: {
+          p_token: string;
+          p_edition_id: string;
+          p_tier: EditionTier;
+          p_size_upper: string | null;
+          p_size_lower: string | null;
+          p_edition_slots: ReservationSlotSnapshot[];
+          /** null = the edition has no product limit */
+          p_edition_product_ids: string[] | null;
+          p_items: { variant_id: string; quantity: number }[];
+          p_ttl_minutes?: number;
+        };
+        /** Raises EDITION_INACTIVE, or SOLD_OUT:<variant ids, comma separated> */
+        Returns: InventoryReservationRow;
+      };
+      release_inventory_reservation: {
+        Args: { p_token: string };
+        Returns: undefined;
       };
       save_edition: {
         Args: {
