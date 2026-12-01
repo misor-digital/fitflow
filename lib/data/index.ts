@@ -251,6 +251,31 @@ export {
   type EditionInput,
 } from './editions';
 
+// Edition storefront (public data for the special box page) and reservations
+export {
+  getEditionStorefront,
+  getSelectionVariants,
+  fillableTiers,
+  tierSlots,
+  type EditionStorefront,
+  type StorefrontTier,
+  type StorefrontTierSlot,
+  type StorefrontCategory,
+  type StorefrontProduct,
+  type StorefrontVariant,
+  type StorefrontProperty,
+  type SelectionVariant,
+} from './edition-storefront';
+
+export {
+  ReservationError,
+  RESERVATION_TTL_MINUTES,
+  reserveInventory,
+  releaseInventoryReservation,
+  type ReservationErrorCode,
+  type ReserveInventoryInput,
+} from './inventory-reservations';
+
 // Feedback forms
 export {
   validateFormSchema,
