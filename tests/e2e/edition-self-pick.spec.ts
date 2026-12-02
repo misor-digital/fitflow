@@ -755,11 +755,16 @@ test.describe('"Избери сам": special box', () => {
     await expect(page).toHaveURL(/\/login\?next=/);
     await page.locator('#email').fill(customer.email);
     await page.locator('#password').fill(PASSWORD);
+    // Back in the checkout the customer's saved addresses load; typing before that can lose the form
+    const savedAddressesLoaded = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/address' && response.request().method() === 'GET',
+    );
     await page.locator('button[type="submit"]').click();
 
     // Back in the same checkout: the reservation, the selection and the comment are intact
     await expect(page).toHaveURL(new RegExp(`/order\\?edition=${shop.slug}$`));
     await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+    await savedAddressesLoaded;
     await expect(page.getByText(/Продуктите са запазени за теб още \d\d:\d\d\./)).toBeVisible();
     await expect(page.getByText(/Здравейте/)).toBeVisible();
     expect(await stored()).toEqual(before);

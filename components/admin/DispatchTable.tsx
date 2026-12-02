@@ -14,6 +14,7 @@ import {
   type OrderCostEstimates,
   type SenderMode,
 } from '@/lib/constants/speedy';
+import { todaySofia } from '@/lib/utils/sofia-time';
 
 export interface DispatchOrder {
   id: string;
@@ -41,6 +42,12 @@ export interface DispatchOrder {
     pickup_period_to: string | null;
     status: 'pending' | 'requested' | 'failed';
   } | null;
+  /** Only in the immediate scope (special boxes): the day the box has to be sent by (`YYYY-MM-DD`) */
+  ship_by_date?: string | null;
+  /** Only in the immediate scope */
+  order_type?: string;
+  /** Only in the immediate scope: number of item lines (0 = items not picked yet) */
+  items_count?: number;
 }
 
 interface DispatchTableProps {
@@ -58,6 +65,8 @@ interface DispatchTableProps {
   isBulkCreating: boolean;
   /** Informational per-visit pickup fee, subtracted from the pickup total */
   visitFeeEur: number | null;
+  /** Shown when there are no orders (default: the cycle text) */
+  emptyMessage?: string;
 }
 
 /** Sender mode an existing waybill was created with (legacy rows were drop-off). */
@@ -94,12 +103,17 @@ export default function DispatchTable({
   visitFeeEur,
   onCreateSelected,
   isBulkCreating,
+  emptyMessage = 'Няма поръчки за този цикъл.',
 }: DispatchTableProps) {
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [cancelTargets, setCancelTargets] = useState<CancelWaybillTarget[] | null>(null);
   const [prevOrders, setPrevOrders] = useState(orders);
+
+  // Special boxes come with a ship-by date; cycle orders do not, and keep their columns as before
+  const showShipBy = orders.some((o) => o.ship_by_date !== undefined);
+  const today = todaySofia();
 
   // Reset selection when the order list changes (cycle switch / refresh)
   if (orders !== prevOrders) {
@@ -361,6 +375,7 @@ export default function DispatchTable({
               <th rowSpan={2} className="p-2 border-b font-semibold">Клиент</th>
               <th rowSpan={2} className="p-2 border-b font-semibold">Метод</th>
               <th rowSpan={2} className="p-2 border-b font-semibold">Дестинация</th>
+              {showShipBy && <th rowSpan={2} className="p-2 border-b font-semibold">Изпрати до</th>}
               <th rowSpan={2} className="p-2 border-b font-semibold">Статус</th>
               <th rowSpan={2} className="p-2 border-b font-semibold">Товарителница</th>
               <th rowSpan={2} className="p-2 border-b font-semibold text-right">Такса</th>
@@ -423,6 +438,17 @@ export default function DispatchTable({
                   <td className="p-2 text-xs max-w-[150px] truncate" title={getDestination(order)}>
                     {getDestination(order)}
                   </td>
+                  {showShipBy && (
+                    <td
+                      className={`p-2 whitespace-nowrap ${
+                        order.ship_by_date && order.ship_by_date <= today && !hasWaybill
+                          ? 'text-red-600 font-semibold'
+                          : ''
+                      }`}
+                    >
+                      {order.ship_by_date ? formatYmdBg(order.ship_by_date) : '—'}
+                    </td>
+                  )}
                   <td className="p-2">
                     {hasWaybill ? (
                       <span className="inline-flex flex-wrap items-center gap-1">
@@ -545,7 +571,7 @@ export default function DispatchTable({
           {estimatedPending.length > 0 && (
             <tfoot>
               <tr className="bg-gray-50 border-t-2 font-semibold">
-                <td colSpan={9} className="p-2 text-right text-xs">
+                <td colSpan={showShipBy ? 10 : 9} className="p-2 text-right text-xs">
                   Общо за {estimatedPending.length} чакащи (оценка)
                   {fee > 0 && (
                     <span className="block font-normal text-gray-500">
@@ -567,7 +593,7 @@ export default function DispatchTable({
       </div>
 
       {orders.length === 0 && (
-        <p className="text-center text-gray-500 py-8">Няма поръчки за този цикъл.</p>
+        <p className="text-center text-gray-500 py-8">{emptyMessage}</p>
       )}
 
       {cancelTargets && (

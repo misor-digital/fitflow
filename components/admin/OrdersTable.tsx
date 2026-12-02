@@ -2,19 +2,23 @@
 
 import { useState, useTransition, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import type { OrderRow, OrderStatus, OrderStatusHistoryRow, CycleDropdownOption } from '@/lib/supabase/types';
+import type { OrderItemRow, OrderRow, OrderStatus, OrderStatusHistoryRow, CycleDropdownOption } from '@/lib/supabase/types';
 import {
   ORDER_STATUS_LABELS,
   ORDER_STATUS_COLORS,
+  ORDER_TYPE_LABELS,
+  ORDER_TYPE_COLORS,
   formatAddressOneLine,
   isSpeedyPickup,
   speedyPointName,
 } from '@/lib/order/format';
+import { isImmediateOrderType } from '@/lib/order/immediate';
 import { formatShippingAddressOneLine, ALLOWED_TRANSITIONS } from '@/lib/order';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateTimeShort } from '@/lib/utils/date';
 import OrderPromoAction from './OrderPromoAction';
 import OrderConversionAction from './OrderConversionAction';
+import OrderPickList from './OrderPickList';
 
 // ============================================================================
 // Types
@@ -37,6 +41,10 @@ interface OrdersTableProps {
   currentPage: number;
   perPage: number;
   reminderCounts?: Record<string, { count: number; lastSentAt: string | null }>;
+  /** Item lines of the immediate orders on this page, by order id */
+  orderItems?: Record<string, OrderItemRow[]>;
+  /** Edition names by edition id (for the pick list) */
+  editionNames?: Record<string, string>;
   cycleOptions?: CycleDropdownOption[];
   activeCycleId?: string;
   defaultCycleId?: string | null;
@@ -109,6 +117,8 @@ export function OrdersTable({
   boxTypeNames,
   optionLabels,
   reminderCounts,
+  orderItems,
+  editionNames,
   cycleOptions: _cycleOptions,
   activeCycleId: _activeCycleId,
   defaultCycleId: _defaultCycleId,
@@ -355,6 +365,13 @@ export function OrdersTable({
                     {/* Box type */}
                     <td className="py-3 px-4 text-sm">
                       {boxTypeNames[order.box_type] ?? order.box_type}
+                      {isImmediateOrderType(order.order_type) && (
+                        <span
+                          className={`block w-fit mt-1 px-2 py-0.5 rounded-full text-xs font-medium ${ORDER_TYPE_COLORS[order.order_type] ?? 'bg-gray-100 text-gray-600'}`}
+                        >
+                          {ORDER_TYPE_LABELS[order.order_type] ?? order.order_type}
+                        </span>
+                      )}
                     </td>
 
                     {/* Status badge + dropdown */}
@@ -458,6 +475,8 @@ export function OrdersTable({
                           loadingHistory={loadingHistory === order.id}
                           onRefresh={() => router.refresh()}
                           reminderCounts={reminderCounts}
+                          items={orderItems?.[order.id] ?? []}
+                          editionName={order.edition_id ? (editionNames?.[order.edition_id] ?? null) : null}
                         />
                       </td>
                     </tr>
@@ -678,6 +697,8 @@ function OrderRowDetail({
   loadingHistory,
   onRefresh,
   reminderCounts,
+  items,
+  editionName,
 }: {
   order: OrderRow;
   boxTypeName: string;
@@ -686,6 +707,8 @@ function OrderRowDetail({
   loadingHistory: boolean;
   onRefresh: () => void;
   reminderCounts?: Record<string, { count: number; lastSentAt: string | null }>;
+  items: OrderItemRow[];
+  editionName: string | null;
 }) {
   /** Resolve an array of raw IDs to their DB labels */
   function mapLabels(ids: string[] | null | undefined, labelMap: Record<string, string>): string | null {
@@ -713,6 +736,15 @@ function OrderRowDetail({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 text-sm">
+      {isImmediateOrderType(order.order_type) && (
+        <OrderPickList
+          order={order}
+          editionName={editionName}
+          items={items}
+          sizeLabels={optionLabels.sizes}
+        />
+      )}
+
       {/* Column 1: Personalization */}
       <div>
         <h4 className="font-semibold text-[var(--color-brand-navy)] mb-2">Персонализация</h4>

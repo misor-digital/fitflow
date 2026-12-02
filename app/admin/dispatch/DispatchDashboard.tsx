@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import DispatchTable, { type DispatchOrder } from '@/components/admin/DispatchTable';
 import DispatchActions from '@/components/admin/DispatchActions';
 import RequestPickupModal from '@/components/admin/RequestPickupModal';
+import { IMMEDIATE_SCOPE } from '@/lib/order/immediate';
 import {
   BULK_CALCULATE_MAX,
   formatPickupPeriod,
@@ -33,7 +34,8 @@ interface DispatchDashboardProps {
 
 export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDashboardProps) {
   const [selectedCycleId, setSelectedCycleId] = useState(
-    (defaultCycleId && cycles.some((c) => c.id === defaultCycleId) ? defaultCycleId : cycles[0]?.id) ?? '',
+    (defaultCycleId && cycles.some((c) => c.id === defaultCycleId) ? defaultCycleId : cycles[0]?.id) ??
+      IMMEDIATE_SCOPE,
   );
   const [orders, setOrders] = useState<DispatchOrder[]>([]);
   const [loading, setLoading] = useState(false);
@@ -48,30 +50,44 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
   const [calcProgress, setCalcProgress] = useState<{ done: number; total: number } | null>(null);
   const [calcError, setCalcError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Only the answer to the latest request may fill the list (scopes can be switched quickly)
+  const latestFetch = useRef(0);
+
+  /** The special boxes scope: orders without a cycle, so bulk actions send order ids, never a cycle id */
+  const isImmediate = selectedCycleId === IMMEDIATE_SCOPE;
 
   const fetchOrders = useCallback(async () => {
     if (!selectedCycleId) return;
+    const fetchId = ++latestFetch.current;
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch(`/api/admin/speedy/dispatch?cycleId=${selectedCycleId}`);
+      const res = await fetch(
+        selectedCycleId === IMMEDIATE_SCOPE
+          ? `/api/admin/speedy/dispatch?scope=${IMMEDIATE_SCOPE}`
+          : `/api/admin/speedy/dispatch?cycleId=${selectedCycleId}`,
+      );
+      if (fetchId !== latestFetch.current) return;
       if (!res.ok) {
         const json = await res.json().catch(() => null);
+        if (fetchId !== latestFetch.current) return;
         setOrders([]);
         setLoadError(json?.error ?? `Грешка при зареждане на поръчките (${res.status}).`);
         return;
       }
       const data = await res.json();
+      if (fetchId !== latestFetch.current) return;
       setOrders(data.orders ?? []);
       if (data.senderMode === 'pickup' || data.senderMode === 'dropoff') {
         setDefaultSenderMode(data.senderMode);
       }
       setVisitFeeEur(typeof data.visitFeeEur === 'number' ? data.visitFeeEur : null);
     } catch {
+      if (fetchId !== latestFetch.current) return;
       setOrders([]);
       setLoadError('Мрежова грешка при зареждане на поръчките.');
     } finally {
-      setLoading(false);
+      if (fetchId === latestFetch.current) setLoading(false);
     }
   }, [selectedCycleId]);
 
@@ -80,6 +96,8 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
   }, [fetchOrders]);
 
   function handleCycleChange(cycleId: string) {
+    // Between a cycle and the special boxes the old list must not stay, or a bulk action could send its orders
+    if ((cycleId === IMMEDIATE_SCOPE) !== isImmediate) setOrders([]);
     setSelectedCycleId(cycleId);
     setEstimates({});
     setSelectedModes({});
@@ -166,11 +184,13 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
     setIsBulkCreating(true);
     setBulkResult(null);
     try {
+      // Special boxes have no cycle: always send the order ids
+      const idsToSend = orderIds ?? (isImmediate ? pendingIds : undefined);
       const res = await fetch('/api/admin/speedy/shipment/bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
-          orderIds ? { orderIds, senderModes } : { cycleId: selectedCycleId, senderModes },
+          idsToSend ? { orderIds: idsToSend, senderModes } : { cycleId: selectedCycleId, senderModes },
         ),
       });
       if (res.ok) {
@@ -226,6 +246,7 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
           onChange={(e) => handleCycleChange(e.target.value)}
           className="border rounded-lg px-3 py-2 text-sm min-w-[200px]"
         >
+          <option value={IMMEDIATE_SCOPE}>Специални кутии (без цикъл)</option>
           {cycles.map((c) => (
             <option key={c.id} value={c.id}>
               {c.title || c.delivery_date} ({c.status})
@@ -259,6 +280,7 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
       {/* Actions */}
       <DispatchActions
         cycleId={selectedCycleId}
+        orderIds={isImmediate ? orders.map((o) => o.id) : undefined}
         hasPendingOrders={pending > 0}
         hasWaybills={withWaybill > 0}
         onBulkCreate={() => handleBulkCreate()}
@@ -322,12 +344,14 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
           visitFeeEur={visitFeeEur}
           onCreateSelected={(orderIds) => handleBulkCreate(orderIds)}
           isBulkCreating={isBulkCreating}
+          emptyMessage={isImmediate ? 'Няма специални кутии за изпращане.' : undefined}
         />
       )}
 
       {showPickupModal && (
         <RequestPickupModal
           cycleId={selectedCycleId}
+          orderIds={isImmediate ? orders.map((o) => o.id) : undefined}
           eligibleCount={pickupEligibleCount}
           skippedCount={pickupSkippedCount}
           onClose={() => setShowPickupModal(false)}

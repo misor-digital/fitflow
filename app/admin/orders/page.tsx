@@ -1,7 +1,8 @@
 import { requireStaff } from '@/lib/auth';
 import { ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
-import { getOrdersPaginated, getOrdersCount, getBoxTypeNames, getOptionLabels, getReminderCountsByOrders, getDeliveryCyclesForDropdown, getCurrentCycleId } from '@/lib/data';
+import { getOrdersPaginated, getOrdersCount, getBoxTypeNames, getOptionLabels, getReminderCountsByOrders, getDeliveryCyclesForDropdown, getCurrentCycleId, getOrderItemsByOrders, getEditionNames } from '@/lib/data';
 import { ORDER_STATUS_LABELS } from '@/lib/order/format';
+import { IMMEDIATE_SCOPE, isImmediateOrderType } from '@/lib/order/immediate';
 import { OrdersTable } from '@/components/admin/OrdersTable';
 import { AdminHelpLink } from '@/components/admin/AdminHelpLink';
 import Link from 'next/link';
@@ -81,6 +82,13 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
     .map(o => o.id);
   const reminderCounts = await getReminderCountsByOrders(shippedOrderIds);
 
+  // Pick lists of the immediate orders on this page: items and edition names, one query each
+  const immediateOrders = orders.filter((o) => isImmediateOrderType(o.order_type));
+  const [orderItems, editionNames] = await Promise.all([
+    getOrderItemsByOrders(immediateOrders.map((o) => o.id)),
+    getEditionNames(immediateOrders.flatMap((o) => (o.edition_id ? [o.edition_id] : []))),
+  ]);
+
   const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
   const statusOptions = Object.entries(ORDER_STATUS_LABELS) as [OrderStatus, string][];
 
@@ -135,6 +143,7 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
           className="border rounded-lg px-3 py-2 text-sm bg-white"
         >
           <option value="all">Всички цикли</option>
+          <option value={IMMEDIATE_SCOPE}>Специални кутии (без цикъл)</option>
           {cycleOptions.map((cycle) => {
             const date = new Date(cycle.delivery_date);
             const label = cycle.title
@@ -225,6 +234,8 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
             currentPage={page}
             perPage={PER_PAGE}
             reminderCounts={reminderCounts}
+            orderItems={orderItems}
+            editionNames={editionNames}
             cycleOptions={cycleOptions}
             activeCycleId={activeCycleId}
             defaultCycleId={defaultCycleId}
