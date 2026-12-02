@@ -71,7 +71,9 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reserving, setReserving] = useState(false);
-  const [switching, setSwitching] = useState(false);
+  // Staff-pick-only editions start with the settle (release + refresh) pending: Continue stays disabled
+  const [switching, setSwitching] = useState(edition.modes.length === 1 && edition.modes[0] === 'staff_pick');
+  const staffPickSettled = useRef(false);
   const [limitCategory, setLimitCategory] = useState<string | null>(null);
   const [promoPrices, setPromoPrices] = useState<PricesMap>(prices);
   const noticeRead = useRef(false);
@@ -280,11 +282,28 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   }
 
   /**
+   * Give the visitor's own hold back on the server (it does nothing when there is none: the
+   * local reservation fields may have been cleared by an edit while the hold lives on), drop
+   * the stale local reservation and read the availability again, because the old figures
+   * counted that hold. Shows the error and returns false when a step fails.
+   */
+  async function releaseAndRefresh(): Promise<boolean> {
+    if (!(await releaseReservation(edition.slug))) {
+      setError(RELEASE_FAILED_MESSAGE);
+      return false;
+    }
+    useOrderStore.getState().updateEditionDraft({ items: useOrderStore.getState().editionItems });
+    if (!(await reloadStorefront())) {
+      setError(REFRESH_FAILED_MESSAGE);
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Choose "Избери сам" or "Остави избора на нас"; the tier and sizes are kept. Going to
-   * "Остави избора на нас" always releases the visitor's own hold on the server (it does
-   * nothing when there is none: the local reservation fields may have been cleared by an
-   * edit while the hold lives on), and reads the availability again, because the old figures
-   * counted that hold. Both Continue buttons stay disabled until all of that is done.
+   * "Остави избора на нас" releases the hold and refreshes the availability first (see
+   * releaseAndRefresh). Both Continue buttons stay disabled until all of that is done.
    */
   async function selectMode(next: EditionMode) {
     if (next === mode || switching || reserving) return;
@@ -297,16 +316,8 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
 
       setSwitching(true);
       try {
-        if (!(await releaseReservation(edition.slug))) {
-          setError(RELEASE_FAILED_MESSAGE);
-          return;
-        }
-        // The hold is gone: the stored one (if any) is stale, whatever else changes
-        useOrderStore.getState().updateEditionDraft({ items: useOrderStore.getState().editionItems });
-        if (!(await reloadStorefront())) {
-          setError(REFRESH_FAILED_MESSAGE);
-          return;
-        }
+        if (!(await releaseAndRefresh())) return;
+        staffPickSettled.current = true;
         useOrderStore.getState().setEditionMode(next);
       } finally {
         setSwitching(false);
@@ -316,6 +327,25 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
 
     useOrderStore.getState().setEditionMode(next);
   }
+
+  // The page can end up in staff-pick mode without a click on a mode card: an edition that
+  // only offers "Остави избора на нас" preselects it, and a kept draft returns to it. The
+  // visitor may still hold a self-pick box (made before the edition changed, or in another
+  // tab), so the same release-and-refresh runs once; Continue stays disabled until it is done.
+  useEffect(() => {
+    if (!hydrated || !staffPick || staffPickSettled.current) return;
+    staffPickSettled.current = true;
+    (async () => {
+      setSwitching(true);
+      try {
+        await releaseAndRefresh();
+      } finally {
+        setSwitching(false);
+      }
+    })();
+    // releaseAndRefresh only uses the edition's slug and stable setters
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated, staffPick]);
 
   /** "Остави избора на нас": nothing is reserved, the choice goes straight to the order steps. */
   function handleContinueStaffPick() {

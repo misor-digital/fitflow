@@ -143,11 +143,15 @@ export async function DELETE(request: NextRequest): Promise<NextResponse> {
     const foreign = rejectForeignRequest(request);
     if (foreign) return foreign;
 
+    // Nothing to release without the visitor's cookie: answer before the reservation quota,
+    // so a first-time visitor is never blocked by a release that has nothing to do
+    const token = await readReservationToken();
+    if (!token) return new NextResponse(null, { status: 204, headers: NO_STORE });
+
     const limited = await rateLimitReservations();
     if (limited) return limited;
 
-    const token = await readReservationToken();
-    if (token) await releaseInventoryReservation(token);
+    await releaseInventoryReservation(token);
 
     return new NextResponse(null, { status: 204, headers: NO_STORE });
   } catch (err) {

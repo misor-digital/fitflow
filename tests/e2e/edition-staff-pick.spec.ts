@@ -581,6 +581,59 @@ test.describe('"Остави избора на нас": the customer side', () =
     await expect(page.getByRole('button', { name: CONTINUE })).toBeEnabled();
   });
 
+  test('an edition that became staff-pick only releases the visitor\'s old hold when the page opens', async ({ page }) => {
+    const shop = await createShop({ snackStock: [1, 1] });
+
+    await openEdition(page, shop);
+    await modeCard(page, 'Избери сам').click();
+    await tierCard(page, 'Стандартна').click();
+    const pick = (category: string, product: string) =>
+      section(page, category).getByRole('group', { name: product, exact: true }).getByRole('button', { name: 'Избери', exact: true }).click();
+    await pick(shop.snacks, shop.snackA);
+    await pick(shop.snacks, shop.snackB);
+    await pick(shop.accessories, shop.accessory);
+    await page.getByRole('button', { name: CONTINUE }).click();
+    await page.waitForURL((url) => url.pathname === '/order');
+
+    const { data: held } = await db.from('inventory_reservations').select('id, status').eq('edition_id', shop.editionId);
+    expect(held).toHaveLength(1);
+    expect(held![0].status).toBe('active');
+
+    // Staff remove "Избери сам" from the edition while the customer holds the last box
+    const { error } = await db.from('editions').update({ modes: ['staff_pick'] }).eq('id', shop.editionId);
+    expect(error).toBeNull();
+
+    // Back on the page there is no mode card to click: the hold is released by the page itself
+    await openEdition(page, shop);
+    await expect(modeCard(page, 'Избери сам')).toHaveCount(0);
+    await expect.poll(async () => {
+      const { data } = await db.from('inventory_reservations').select('status').eq('id', held![0].id).single();
+      return data!.status;
+    }).toBe('released');
+
+    // The availability was read again after the release: the tier is not sold out
+    await tierCard(page, 'Стандартна').click();
+    await expect(tierCard(page, 'Стандартна')).toBeEnabled();
+    await expect(tierCard(page, 'Стандартна')).not.toContainText('Изчерпано');
+    await expect(page.getByRole('button', { name: CONTINUE })).toBeEnabled();
+  });
+
+  test('releasing without a cookie answers at once and does not use the reservation quota', async ({ playwright, baseURL }) => {
+    const ip = `10.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
+    const guest = await playwright.request.newContext({
+      baseURL,
+      extraHTTPHeaders: { 'x-forwarded-for': ip, origin: new URL(baseURL!).origin },
+    });
+    try {
+      const response = await guest.delete('/api/editions/koleda/reservation');
+      expect(response.status()).toBe(204);
+      const { data } = await db.from('rate_limits').select('key').eq('key', `edition_reserve:${ip}`);
+      expect(data).toHaveLength(0);
+    } finally {
+      await guest.dispose();
+    }
+  });
+
   test('with no garment in the customer\'s size the order is refused with the capacity message and nothing is written', async ({ page }) => {
     const shop = await createShop();
     const email = `gost.xs.${uniqueSuffix()}@fitflow.test`;
