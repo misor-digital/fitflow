@@ -32,16 +32,28 @@ interface DispatchDashboardProps {
   defaultCycleId: string | null;
 }
 
+/** Shared empty list, so "no rows loaded for this scope" is always the same array */
+const NO_ORDERS: DispatchOrder[] = [];
+
 export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDashboardProps) {
   const [selectedCycleId, setSelectedCycleId] = useState(
     (defaultCycleId && cycles.some((c) => c.id === defaultCycleId) ? defaultCycleId : cycles[0]?.id) ??
       IMMEDIATE_SCOPE,
   );
-  const [orders, setOrders] = useState<DispatchOrder[]>([]);
+  // The loaded rows are tagged with the scope (cycle id or 'immediate') they were loaded for;
+  // rows of another scope are never shown or acted on
+  const [loaded, setLoaded] = useState<{ scope: string; orders: DispatchOrder[] }>({ scope: '', orders: NO_ORDERS });
+  const orders = loaded.scope === selectedCycleId ? loaded.orders : NO_ORDERS;
   const [loading, setLoading] = useState(false);
   const [isBulkCreating, setIsBulkCreating] = useState(false);
   const [bulkResult, setBulkResult] = useState<{ created: number; failed: number } | null>(null);
-  const [showPickupModal, setShowPickupModal] = useState(false);
+  // The orders (or cycle) a pickup request is for, fixed when the dialog is opened
+  const [pickupTarget, setPickupTarget] = useState<{
+    cycleId: string;
+    orderIds?: string[];
+    eligibleCount: number;
+    skippedCount: number;
+  } | null>(null);
   const [defaultSenderMode, setDefaultSenderMode] = useState<SenderMode>('pickup');
   const [visitFeeEur, setVisitFeeEur] = useState<number | null>(null);
   const [estimates, setEstimates] = useState<Record<string, OrderCostEstimates>>({});
@@ -50,54 +62,64 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
   const [calcProgress, setCalcProgress] = useState<{ done: number; total: number } | null>(null);
   const [calcError, setCalcError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // Only the answer to the latest request may fill the list (scopes can be switched quickly)
-  const latestFetch = useRef(0);
+  // The scope on screen right now, readable from callbacks that finish later (never a stale closure)
+  const currentScope = useRef(selectedCycleId);
+  // Counts every load and every scope change: only the answer to the newest load may fill the list
+  const loadGeneration = useRef(0);
 
   /** The special boxes scope: orders without a cycle, so bulk actions send order ids, never a cycle id */
   const isImmediate = selectedCycleId === IMMEDIATE_SCOPE;
 
+  /** Loads the orders of the scope on screen now, whatever scope the caller was started in. */
   const fetchOrders = useCallback(async () => {
-    if (!selectedCycleId) return;
-    const fetchId = ++latestFetch.current;
+    const scope = currentScope.current;
+    if (!scope) return;
+    const generation = ++loadGeneration.current;
+    const isCurrent = () => generation === loadGeneration.current && scope === currentScope.current;
     setLoading(true);
     setLoadError(null);
     try {
       const res = await fetch(
-        selectedCycleId === IMMEDIATE_SCOPE
+        scope === IMMEDIATE_SCOPE
           ? `/api/admin/speedy/dispatch?scope=${IMMEDIATE_SCOPE}`
-          : `/api/admin/speedy/dispatch?cycleId=${selectedCycleId}`,
+          : `/api/admin/speedy/dispatch?cycleId=${scope}`,
       );
-      if (fetchId !== latestFetch.current) return;
+      if (!isCurrent()) return;
       if (!res.ok) {
         const json = await res.json().catch(() => null);
-        if (fetchId !== latestFetch.current) return;
-        setOrders([]);
+        if (!isCurrent()) return;
+        setLoaded({ scope, orders: NO_ORDERS });
         setLoadError(json?.error ?? `Грешка при зареждане на поръчките (${res.status}).`);
         return;
       }
       const data = await res.json();
-      if (fetchId !== latestFetch.current) return;
-      setOrders(data.orders ?? []);
+      if (!isCurrent()) return;
+      setLoaded({ scope, orders: data.orders ?? [] });
       if (data.senderMode === 'pickup' || data.senderMode === 'dropoff') {
         setDefaultSenderMode(data.senderMode);
       }
       setVisitFeeEur(typeof data.visitFeeEur === 'number' ? data.visitFeeEur : null);
     } catch {
-      if (fetchId !== latestFetch.current) return;
-      setOrders([]);
+      if (!isCurrent()) return;
+      setLoaded({ scope, orders: NO_ORDERS });
       setLoadError('Мрежова грешка при зареждане на поръчките.');
     } finally {
-      if (fetchId === latestFetch.current) setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [selectedCycleId]);
+  }, []);
 
   useEffect(() => {
     fetchOrders();
-  }, [fetchOrders]);
+  }, [selectedCycleId, fetchOrders]);
 
   function handleCycleChange(cycleId: string) {
-    // Between a cycle and the special boxes the old list must not stay, or a bulk action could send its orders
-    if ((cycleId === IMMEDIATE_SCOPE) !== isImmediate) setOrders([]);
+    if (cycleId === currentScope.current) return;
+    // Synchronously: everything started in the old scope is now out of date and its rows are gone
+    currentScope.current = cycleId;
+    loadGeneration.current++;
+    setLoaded({ scope: '', orders: NO_ORDERS });
+    setLoading(true);
+    setLoadError(null);
     setSelectedCycleId(cycleId);
     setEstimates({});
     setSelectedModes({});
@@ -114,6 +136,7 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
   }
 
   async function handleCalculatePrices() {
+    const scope = currentScope.current;
     const ids = orders.filter((o) => !o.speedy_waybill_id).map((o) => o.id);
     if (ids.length === 0) return;
 
@@ -131,6 +154,8 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
           body: JSON.stringify({ orderIds: chunk }),
         });
         const json = await res.json().catch(() => null);
+        // The scope was changed while waiting: these prices belong to a list that is gone
+        if (scope !== currentScope.current) return;
         if (!res.ok) {
           setCalcError(json?.error ?? `Грешка при изчисляване (${res.status}).`);
           break;
@@ -159,7 +184,7 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
         setCalcError(`Нито една цена не беше изчислена. ${failed[0].error}`);
       }
     } catch {
-      setCalcError('Мрежова грешка при изчисляване на цените.');
+      if (scope === currentScope.current) setCalcError('Мрежова грешка при изчисляване на цените.');
     } finally {
       setIsCalculating(false);
       setCalcProgress(null);
@@ -168,14 +193,20 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
 
   /** Create waybills for the given orders, or for every pending order in the cycle. */
   async function handleBulkCreate(orderIds?: string[]) {
+    const scope = currentScope.current;
     const pendingIds = orderIds ?? orders.filter((o) => !o.speedy_waybill_id).map((o) => o.id);
     if (pendingIds.length === 0) return;
     const senderModes = Object.fromEntries(pendingIds.map((id) => [id, modeFor(id)]));
     const pickupCount = pendingIds.filter((id) => senderModes[id] === 'pickup').length;
     const dropoffCount = pendingIds.length - pickupCount;
+    const confirmText = orderIds
+      ? `Създаване на товарителници за ${pendingIds.length} избрани поръчки?`
+      : isImmediate
+        ? 'Създаване на товарителници за всички чакащи специални кутии?'
+        : 'Създаване на товарителници за всички чакащи поръчки?';
     if (
       !confirm(
-        `${orderIds ? `Създаване на товарителници за ${pendingIds.length} избрани поръчки?` : 'Създаване на товарителници за всички чакащи поръчки?'}\n` +
+        `${confirmText}\n` +
           `${SENDER_MODE_LABELS.pickup}: ${pickupCount}, ${SENDER_MODE_LABELS.dropoff}: ${dropoffCount}`,
       )
     ) {
@@ -190,12 +221,13 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
-          idsToSend ? { orderIds: idsToSend, senderModes } : { cycleId: selectedCycleId, senderModes },
+          idsToSend ? { orderIds: idsToSend, senderModes } : { cycleId: scope, senderModes },
         ),
       });
       if (res.ok) {
         const data = await res.json();
-        setBulkResult({ created: data.created, failed: data.failed });
+        // Show the result only on the scope it was for; the list is refreshed for the scope on screen
+        if (scope === currentScope.current) setBulkResult({ created: data.created, failed: data.failed });
         fetchOrders();
       }
     } finally {
@@ -244,7 +276,9 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
         <select
           value={selectedCycleId}
           onChange={(e) => handleCycleChange(e.target.value)}
-          className="border rounded-lg px-3 py-2 text-sm min-w-[200px]"
+          // The pickup dialog is for the orders that were listed when it was opened
+          disabled={!!pickupTarget}
+          className="border rounded-lg px-3 py-2 text-sm min-w-[200px] disabled:opacity-60"
         >
           <option value={IMMEDIATE_SCOPE}>Специални кутии (без цикъл)</option>
           {cycles.map((c) => (
@@ -286,7 +320,14 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
         onBulkCreate={() => handleBulkCreate()}
         isBulkCreating={isBulkCreating}
         pickupEligibleCount={pickupEligibleCount}
-        onRequestPickup={() => setShowPickupModal(true)}
+        onRequestPickup={() =>
+          setPickupTarget({
+            cycleId: selectedCycleId,
+            orderIds: isImmediate ? orders.map((o) => o.id) : undefined,
+            eligibleCount: pickupEligibleCount,
+            skippedCount: pickupSkippedCount,
+          })
+        }
         calculableCount={pending}
         onCalculatePrices={handleCalculatePrices}
         isCalculating={isCalculating}
@@ -348,13 +389,13 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
         />
       )}
 
-      {showPickupModal && (
+      {pickupTarget && (
         <RequestPickupModal
-          cycleId={selectedCycleId}
-          orderIds={isImmediate ? orders.map((o) => o.id) : undefined}
-          eligibleCount={pickupEligibleCount}
-          skippedCount={pickupSkippedCount}
-          onClose={() => setShowPickupModal(false)}
+          cycleId={pickupTarget.cycleId}
+          orderIds={pickupTarget.orderIds}
+          eligibleCount={pickupTarget.eligibleCount}
+          skippedCount={pickupTarget.skippedCount}
+          onClose={() => setPickupTarget(null)}
           onDone={fetchOrders}
         />
       )}

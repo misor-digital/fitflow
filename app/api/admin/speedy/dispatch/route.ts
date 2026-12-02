@@ -14,6 +14,40 @@ const IMMEDIATE_DISPATCH_COLUMNS = `${DISPATCH_COLUMNS}, ship_by_date, order_typ
 /** Immediate orders that are still to be sent: not cancelled, delivered or refunded */
 const IMMEDIATE_FINISHED_STATUSES = '(cancelled,delivered,refunded)';
 
+/** The API returns at most 1,000 rows per request, so the queue is read in pages */
+const IMMEDIATE_PAGE_SIZE = 500;
+
+/**
+ * Every immediate order still to be sent, oldest ship-by date first. Read in
+ * pages with a stable order (`id` breaks ties), so a long backlog is never cut off.
+ */
+async function fetchImmediateOrders() {
+  const rows: unknown[] = [];
+  const seen = new Set<string>();
+  for (let from = 0; ; from += IMMEDIATE_PAGE_SIZE) {
+    const { data, error } = await supabaseAdmin
+      .from('orders')
+      .select(IMMEDIATE_DISPATCH_COLUMNS)
+      .in('order_type', [...IMMEDIATE_ORDER_TYPES])
+      .not('status', 'in', IMMEDIATE_FINISHED_STATUSES)
+      .order('ship_by_date', { ascending: true })
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + IMMEDIATE_PAGE_SIZE - 1);
+    if (error) return { data: null, error };
+
+    const page = (data ?? []) as unknown as Array<{ id: string }>;
+    for (const row of page) {
+      // An order that changed while the pages were read can show up twice
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        rows.push(row);
+      }
+    }
+    if (page.length < IMMEDIATE_PAGE_SIZE) return { data: rows, error: null };
+  }
+}
+
 /**
  * GET /api/admin/speedy/dispatch?cycleId=xxx
  * GET /api/admin/speedy/dispatch?scope=immediate
@@ -42,13 +76,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     }
 
     const { data, error } = scope
-      ? await supabaseAdmin
-          .from('orders')
-          .select(IMMEDIATE_DISPATCH_COLUMNS)
-          .in('order_type', [...IMMEDIATE_ORDER_TYPES])
-          .not('status', 'in', IMMEDIATE_FINISHED_STATUSES)
-          .order('ship_by_date', { ascending: true })
-          .order('created_at', { ascending: true })
+      ? await fetchImmediateOrders()
       : await supabaseAdmin
           .from('orders')
           .select(DISPATCH_COLUMNS)

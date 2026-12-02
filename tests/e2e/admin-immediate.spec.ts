@@ -351,9 +351,14 @@ test.describe('special boxes in the admin panel', () => {
           body: JSON.stringify({ total: 0, created: 0, failed: 0, skipped: 0, results: [] }),
         });
       });
-      page.once('dialog', (dialog) => dialog.accept());
+      let confirmText = '';
+      page.once('dialog', (dialog) => {
+        confirmText = dialog.message();
+        return dialog.accept();
+      });
       await page.getByRole('button', { name: 'Създай товарителници' }).click();
       await expect.poll(() => captured.body).not.toBeNull();
+      expect(confirmText).toContain('Създаване на товарителници за всички чакащи специални кутии?');
       expect(captured.body).not.toHaveProperty('cycleId');
       const orderIds = captured.body!.orderIds as string[];
       expect(orderIds).toContain(first.orderId);
@@ -411,10 +416,105 @@ test.describe('special boxes in the admin panel', () => {
 
       await page.getByRole('button', { name: /Заяви куриер \(/ }).click();
       await expect(page.getByRole('heading', { name: 'Заявка за куриер' })).toBeVisible();
+      // The dialog is for the orders listed when it was opened: the scope cannot be changed behind it
+      await expect(page.locator('select').first()).toBeDisabled();
       await page.getByRole('button', { name: 'Заяви куриер', exact: true }).click();
       await expect.poll(() => requests.pickup).toBeTruthy();
       expect(requests.pickup).not.toHaveProperty('cycleId');
       expect(requests.pickup.orderIds).toContain(withWaybill.orderId);
+    } finally {
+      await cleanUp(box);
+    }
+  });
+
+  test('an action started in a cycle cannot fill the special boxes queue with the cycle\'s orders', async ({ page, visitor }) => {
+    const box = await createBox();
+    try {
+      const mine = await placeImmediateOrder(await visitor(), box);
+
+      // A made-up cycle order (only in the browser), so the cycle has something to create a waybill for
+      const fakeId = '00000000-0000-4000-8000-000000000abc';
+      const fakeNumber = `FF-ЦИКЪЛ-${uniqueSuffix()}`;
+      const fakeOrder = {
+        id: fakeId,
+        order_number: fakeNumber,
+        user_id: fakeId,
+        customer_first_name: 'Цикъл',
+        customer_last_name: 'Поръчка',
+        delivery_method: 'address',
+        shipping_address: { city: 'София' },
+        speedy_waybill_id: null,
+        speedy_parcel_ids: null,
+        speedy_status: null,
+        delivery_fee_eur: 5,
+        delivery_fee_actual_eur: null,
+        speedy_sender_mode: null,
+        speedy_pickup_request_id: null,
+        speedy_pickup_requested_at: null,
+        speedy_pickup_requests: null,
+      };
+      const dispatchRequests: string[] = [];
+      await page.route(
+        (url) => url.pathname === '/api/admin/speedy/dispatch',
+        async (route) => {
+          const url = new URL(route.request().url());
+          dispatchRequests.push(url.search);
+          if (url.searchParams.has('cycleId')) {
+            await route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({ orders: [fakeOrder], senderMode: 'pickup', visitFeeEur: null }),
+            });
+          } else {
+            await route.fallback();
+          }
+        },
+      );
+
+      // The first waybill request (the cycle's) is held until released; later ones are answered at once
+      const bulkBodies: Record<string, unknown>[] = [];
+      let releaseFirst!: () => void;
+      const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve));
+      await page.route('**/api/admin/speedy/shipment/bulk', async (route) => {
+        bulkBodies.push(route.request().postDataJSON());
+        if (bulkBodies.length === 1) await firstHeld;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ total: 0, created: 0, failed: 0, skipped: 0, results: [] }),
+        });
+      });
+      page.on('dialog', (dialog) => dialog.accept());
+
+      await login(page, staff.email);
+      await page.goto('/admin/dispatch');
+      await expect(page.getByRole('row').filter({ hasText: fakeNumber })).toHaveCount(1);
+      await page.getByRole('button', { name: 'Създай товарителници' }).click();
+      await expect.poll(() => bulkBodies.length).toBe(1);
+      expect(bulkBodies[0]).toHaveProperty('cycleId');
+
+      // Switch to the special boxes while the cycle's request is still running
+      await page.locator('select').first().selectOption({ label: IMMEDIATE_OPTION });
+      await expect(page.getByRole('row').filter({ hasText: mine.orderNumber })).toHaveCount(1);
+      await expect(page.getByText(fakeNumber)).toHaveCount(0);
+
+      // The old request finishes now: the refresh it triggers is for the special boxes
+      const requestsBefore = dispatchRequests.length;
+      releaseFirst();
+      await expect.poll(() => dispatchRequests.length).toBeGreaterThan(requestsBefore);
+      expect(dispatchRequests.at(-1)).toContain('scope=immediate');
+      await expect(page.getByRole('row').filter({ hasText: mine.orderNumber })).toHaveCount(1);
+      await expect(page.getByText(fakeNumber)).toHaveCount(0);
+
+      // The next bulk action sends only special box order ids
+      const bulkButton = page.getByRole('button', { name: 'Създай товарителници' });
+      await expect(bulkButton).toBeEnabled();
+      await bulkButton.click();
+      await expect.poll(() => bulkBodies.length).toBe(2);
+      expect(bulkBodies[1]).not.toHaveProperty('cycleId');
+      const orderIds = bulkBodies[1].orderIds as string[];
+      expect(orderIds).toContain(mine.orderId);
+      expect(orderIds).not.toContain(fakeId);
     } finally {
       await cleanUp(box);
     }
