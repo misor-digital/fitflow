@@ -5,6 +5,8 @@ interface SizePickerProps {
   sizeUpper: string;
   sizeLower: string;
   onChange: (part: 'upper' | 'lower', size: string) => void;
+  /** Text under the heading; default is the "Избери сам" wording */
+  description?: string;
 }
 
 function SizeRow({
@@ -40,13 +42,19 @@ function SizeRow({
   );
 }
 
-export default function SizePicker({ sizes, sizeUpper, sizeLower, onChange }: SizePickerProps) {
+export default function SizePicker({
+  sizes,
+  sizeUpper,
+  sizeLower,
+  onChange,
+  description = 'Ще ти покажем само облекло в твоя размер.',
+}: SizePickerProps) {
   return (
     <section aria-labelledby="edition-size-heading" className="mx-auto max-w-2xl rounded-2xl bg-gray-50 p-4 sm:p-6">
       <h2 id="edition-size-heading" className="mb-1 text-xl font-bold text-[var(--edition-ink)] sm:text-2xl">
         Твоят размер
       </h2>
-      <p className="mb-4 text-sm text-gray-500">Ще ти покажем само облекло в твоя размер.</p>
+      <p className="mb-4 text-sm text-gray-500">{description}</p>
       <div className="space-y-3">
         <SizeRow title="Горна част" sizes={sizes} value={sizeUpper} onSelect={(size) => onChange('upper', size)} />
         <SizeRow title="Долна част" sizes={sizes} value={sizeLower} onSelect={(size) => onChange('lower', size)} />

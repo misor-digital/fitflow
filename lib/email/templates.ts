@@ -218,12 +218,21 @@ function formatBoxItemLine(item: NonNullable<ConfirmationEmailData['boxItems']>[
  * "🎁 Съдържание на кутията" section of an immediate order: the chosen items, or
  * a note that staff choose them. Empty when there is nothing to show.
  */
-function generateBoxContentsSection(data: ConfirmationEmailData): string {
+function generateBoxContentsSection(data: ConfirmationEmailData, sizeLabels: Record<string, string> = {}): string {
   if (!data.isImmediate) return '';
 
   let contents = '';
   if (data.staffPicks) {
-    contents = '<p style="margin: 5px 0;">Ще подберем продуктите специално за теб.</p>';
+    // The customer's sizes help to see the box is made for them; staff only pick garments in these sizes
+    const sizeLines = [
+      data.sizeUpper
+        ? `<p style="margin: 5px 0;"><strong>Размер (горна част):</strong> ${escapeHtml(sizeLabels[data.sizeUpper] ?? data.sizeUpper)}</p>`
+        : '',
+      data.sizeLower
+        ? `<p style="margin: 5px 0;"><strong>Размер (долна част):</strong> ${escapeHtml(sizeLabels[data.sizeLower] ?? data.sizeLower)}</p>`
+        : '',
+    ].join('');
+    contents = `<p style="margin: 5px 0;">Ще подберем продуктите специално за теб.</p>${sizeLines}`;
   } else if (data.boxItems?.length) {
     contents = data.boxItems
       .map((item) => `<p style="margin: 5px 0;">${formatBoxItemLine(item)}</p>`)
@@ -331,7 +340,7 @@ export function generateConfirmationEmail(
               ${cycleAndPersonalizationLines}
             </div>
             
-            ${generateBoxContentsSection(data)}
+            ${generateBoxContentsSection(data, labels?.sizes ?? {})}
             
             ${generateDeliverySection(data)}
             

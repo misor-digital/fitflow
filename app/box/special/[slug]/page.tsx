@@ -32,8 +32,8 @@ export default async function SpecialBoxPage({ params }: EditionPageProps) {
     getAllBoxPricesMap(null),
   ]);
 
-  // Unknown, switched off, or nothing a customer can fill; "Избери сам" is the only mode built so far
-  if (!storefront || !storefront.edition.modes.includes('self_pick')) notFound();
+  // Unknown, switched off, or nothing a customer can fill
+  if (!storefront) notFound();
 
   return <EditionPage storefront={storefront} prices={prices} />;
 }

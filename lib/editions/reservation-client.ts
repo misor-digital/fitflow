@@ -90,3 +90,26 @@ async function sendReservation(
 export function soldOutNames(soldOut: SoldOutItem[]): string[] {
   return soldOut.map((item) => formatVariantName(item));
 }
+
+/**
+ * Release the visitor's own hold (DELETE /api/editions/[slug]/reservation), for when the
+ * customer leaves "Избери сам" for "Остави избора на нас": a staff-pick order must not be
+ * refused because of the customer's own hold. Runs in the same queue as reserveBox, so a
+ * reservation still being made is released too. Returns whether the hold is gone; never throws.
+ */
+export function releaseReservation(slug: string): Promise<boolean> {
+  const run = reservationQueue.then(() => sendRelease(slug));
+  reservationQueue = run;
+  return run;
+}
+
+async function sendRelease(slug: string): Promise<boolean> {
+  try {
+    const response = await fetch(`/api/editions/${encodeURIComponent(slug)}/reservation`, {
+      method: 'DELETE',
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}

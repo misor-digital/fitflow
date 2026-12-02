@@ -930,6 +930,12 @@ export interface InventoryCategoryAvailabilityRow {
   available: number;
 }
 
+/** One row of inventory_category_holdback() */
+export interface InventoryCategoryHoldbackRow {
+  category_id: string;
+  held: number;
+}
+
 // ============================================================================
 // Order Items Table (item lines of immediate orders)
 // ============================================================================
@@ -1878,7 +1884,7 @@ export interface Database {
       };
       order_items: {
         Row: ToRecord<OrderItemRow>;
-        // Rows are written only by create_immediate_order() (and later the assign function)
+        // Rows are written only by create_immediate_order() and assign_order_items()
         Insert: Record<string, never>;
         Update: Record<string, never>;
         Relationships: [{
@@ -2193,7 +2199,13 @@ export interface Database {
         Args: { p_exclude_token?: string | null };
         Returns: InventoryVariantAvailabilityRow[];
       };
+      inventory_category_holdback: {
+        /** p_exclude_order_id leaves that order's own hold-back out */
+        Args: { p_exclude_order_id?: string | null };
+        Returns: InventoryCategoryHoldbackRow[];
+      };
       inventory_category_availability: {
+        /** Available units minus the capacity held back by unassigned staff-pick orders */
         Args: { p_exclude_token?: string | null; p_exclude_order_id?: string | null };
         Returns: InventoryCategoryAvailabilityRow[];
       };
@@ -2228,6 +2240,23 @@ export interface Database {
         };
         /** Raises RESERVATION_NOT_FOUND or SOLD_OUT:<variant ids, comma separated> */
         Returns: OrderRow;
+      };
+      create_staff_pick_order: {
+        Args: {
+          /** The order as the route built it, plus the edition snapshot; see the function's comment */
+          p_order: Record<string, unknown>;
+        };
+        /** Raises EDITION_INACTIVE, EDITION_CHANGED or CAPACITY:<category ids, comma separated> */
+        Returns: OrderRow;
+      };
+      assign_order_items: {
+        Args: {
+          p_order_id: string;
+          p_items: { variant_id: string; quantity: number }[];
+          p_actor: string;
+        };
+        /** Raises NOT_ASSIGNABLE, INVALID_ITEMS or SOLD_OUT:<variant ids, comma separated> */
+        Returns: OrderItemRow[];
       };
       save_edition: {
         Args: {

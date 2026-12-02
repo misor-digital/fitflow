@@ -5,9 +5,9 @@ import { useRouter } from 'next/navigation';
 import type { EditionStorefront } from '@/lib/data/edition-storefront';
 import type { EditionItemInput } from '@/lib/order/types';
 import type { PricesMap } from '@/lib/catalog';
-import type { EditionTier } from '@/lib/supabase/types';
+import type { EditionMode, EditionTier } from '@/lib/supabase/types';
 import { useOrderStore, useOrderStoreHydrated } from '@/store/orderStore';
-import { reserveBox, soldOutNames } from '@/lib/editions/reservation-client';
+import { reserveBox, releaseReservation, soldOutNames } from '@/lib/editions/reservation-client';
 import {
   SOLD_OUT_NOTICE_KEY,
   editionDraftKey,
@@ -16,6 +16,7 @@ import {
   soldOutMessage,
   toEditionItem,
 } from '@/lib/editions/wizard';
+import ModePicker from './ModePicker';
 import TierPicker from './TierPicker';
 import SizePicker from './SizePicker';
 import SlotSection, { type SectionLock } from './SlotSection';
@@ -26,6 +27,8 @@ interface EditionPageProps {
 }
 
 const COMMENT_MAX_LENGTH = 2000;
+const CLEAR_SELECTION_PROMPT = 'Избраните продукти ще бъдат изчистени. Продължаваш ли?';
+const RELEASE_FAILED_MESSAGE = 'Не успяхме да освободим избраните продукти. Моля, опитай отново.';
 
 /**
  * The page visit that is currently open (null when the edition page is not shown). A
@@ -56,6 +59,7 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   const { edition } = storefront;
 
   const storeSlug = useOrderStore((s) => s.editionSlug);
+  const storeMode = useOrderStore((s) => s.editionMode);
   const storeTier = useOrderStore((s) => s.editionTier);
   const storeItems = useOrderStore((s) => s.editionItems);
   const storeSizeUpper = useOrderStore((s) => s.editionSizeUpper);
@@ -66,6 +70,7 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reserving, setReserving] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const [limitCategory, setLimitCategory] = useState<string | null>(null);
   const [promoPrices, setPromoPrices] = useState<PricesMap>(prices);
   const noticeRead = useRef(false);
@@ -104,14 +109,16 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   const shownPrices = promoCode ? promoPrices : prices;
 
   // Start (or resume) this edition's draft once the stored state is read
+  const modesKey = edition.modes.join(',');
   useEffect(() => {
     if (!hydrated) return;
     useOrderStore.getState().enterEdition({
       slug: edition.slug,
       name: edition.name,
       deliveryWorkingDays: edition.deliveryWorkingDays,
+      modes: modesKey.split(',') as EditionMode[],
     });
-  }, [hydrated, edition.slug, edition.name, edition.deliveryWorkingDays]);
+  }, [hydrated, edition.slug, edition.name, edition.deliveryWorkingDays, modesKey]);
 
   // Items sold out at checkout: say so once
   useEffect(() => {
@@ -132,6 +139,14 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   }, [hydrated]);
 
   const sameEdition = hydrated && storeSlug === edition.slug;
+  // The way of ordering: a single offered mode is preselected; with both the customer chooses first
+  const offersBoth = edition.modes.length > 1;
+  const mode: EditionMode | null = offersBoth
+    ? sameEdition && storeMode && edition.modes.includes(storeMode)
+      ? storeMode
+      : null
+    : edition.modes[0];
+  const staffPick = mode === 'staff_pick';
   const tierData = (sameEdition && storefront.tiers.find((t) => t.tier === storeTier)) || null;
   const needsSizes = tierData?.needsSizes ?? false;
   const sizeUpper = sameEdition && needsSizes ? storeSizeUpper : '';
@@ -139,9 +154,11 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   const sizesChosen = !needsSizes || (Boolean(sizeUpper) && Boolean(sizeLower));
 
   const index = useMemo(() => indexVariants(storefront), [storefront]);
+  // "Остави избора на нас" has no items: the wizard selection belongs to "Избери сам" only
   const items = useMemo(
-    () => (sameEdition ? pruneItems(storeItems, tierData, sizeUpper, sizeLower, index) : []),
-    [sameEdition, storeItems, tierData, sizeUpper, sizeLower, index],
+    () =>
+      sameEdition && mode === 'self_pick' ? pruneItems(storeItems, tierData, sizeUpper, sizeLower, index) : [],
+    [sameEdition, mode, storeItems, tierData, sizeUpper, sizeLower, index],
   );
 
   // Drop what is no longer valid (a sold-out variant that was removed, a size that changed ...)
@@ -173,6 +190,8 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     tierData !== null &&
     sizesChosen &&
     tierData.slots.every((slot) => countIn(slot.categoryId) === slot.quantity);
+  // "Остави избора на нас" needs only the tier (that can still be filled) and the sizes
+  const staffPickComplete = tierData !== null && tierData.staffPickAvailable && sizesChosen;
 
   const lock: SectionLock = !tierData ? 'tier' : !sizesChosen ? 'size' : null;
   // Before a tier is chosen the sections of the first tier are shown, dimmed
@@ -255,6 +274,49 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     }
   }
 
+  /** Choose "Избери сам" or "Остави избора на нас"; the tier and sizes are kept. */
+  async function selectMode(next: EditionMode) {
+    if (next === mode || switching || reserving) return;
+    const state = useOrderStore.getState();
+    setError(null);
+    setNotice(null);
+
+    if (next === 'staff_pick' && mode === 'self_pick') {
+      const hasSelection = state.editionItems.length > 0;
+      if (hasSelection && !confirm(CLEAR_SELECTION_PROMPT)) return;
+
+      // The customer's own hold must not count against the staff-pick capacity check:
+      // release it before the choice changes
+      if (state.reservationId || state.reservationExpiresAt) {
+        setSwitching(true);
+        const released = await releaseReservation(edition.slug);
+        setSwitching(false);
+        if (!released) {
+          setError(RELEASE_FAILED_MESSAGE);
+          return;
+        }
+      }
+    }
+
+    useOrderStore.getState().setEditionMode(next);
+  }
+
+  /** "Остави избора на нас": nothing is reserved, the choice goes straight to the order steps. */
+  function handleContinueStaffPick() {
+    if (!staffPickComplete || !tierData) return;
+    // What is typed in the comment box is what is ordered, even if its last change event was missed
+    const typedComment = commentRef.current?.value;
+    if (typedComment !== undefined && typedComment !== useOrderStore.getState().editionComment) {
+      useOrderStore.getState().updateEditionDraft({ comment: typedComment });
+    }
+    useOrderStore.getState().applyStaffPickChoice({
+      tier: tierData.tier,
+      sizeUpper: needsSizes ? sizeUpper : null,
+      sizeLower: needsSizes ? sizeLower : null,
+    });
+    router.push(`/order?edition=${encodeURIComponent(edition.slug)}`);
+  }
+
   async function handleContinue() {
     if (!complete || !tierData || reserving) return;
     // What is typed in the comment box is what is ordered, even if its last change event was missed
@@ -329,77 +391,96 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
           </div>
         ) : (
           <>
-            <TierPicker
-              tiers={storefront.tiers}
-              selected={tierData?.tier ?? null}
-              prices={shownPrices}
-              onSelect={selectTier}
-            />
+            {offersBoth && <ModePicker modes={edition.modes} selected={mode} onSelect={selectMode} />}
 
-            {needsSizes && (
-              <SizePicker
-                sizes={storefront.sizes}
-                sizeUpper={sizeUpper}
-                sizeLower={sizeLower}
-                onChange={changeSize}
-              />
-            )}
-
-            <div className="space-y-6">
-              {shownSlots.map((slot) => (
-                <SlotSection
-                  key={slot.categoryId}
-                  slot={slot}
-                  category={storefront.categories.find((c) => c.id === slot.categoryId)}
-                  lock={lock}
-                  count={lock === 'tier' ? 0 : countIn(slot.categoryId)}
-                  overLimit={limitCategory === slot.categoryId}
-                  sizeUpper={sizeUpper}
-                  sizeLower={sizeLower}
-                  quantities={quantities}
-                  onSelect={selectVariant}
-                  onStep={stepVariant}
+            {mode && (
+              <>
+                <TierPicker
+                  tiers={storefront.tiers}
+                  selected={tierData?.tier ?? null}
+                  prices={shownPrices}
+                  onSelect={selectTier}
+                  staffPick={staffPick}
                 />
-              ))}
-            </div>
 
-            <section>
-              <label htmlFor="edition-comment" className="mb-2 block text-lg font-bold text-[var(--edition-ink)]">
-                Коментар (по желание)
-              </label>
-              <textarea
-                id="edition-comment"
-                ref={commentRef}
-                rows={3}
-                maxLength={COMMENT_MAX_LENGTH}
-                value={comment}
-                onChange={(event) => useOrderStore.getState().updateEditionDraft({ comment: event.target.value })}
-                className="w-full rounded-xl border-2 border-gray-200 bg-[var(--edition-surface)] p-3 text-sm text-gray-800 focus:border-[var(--edition-accent)] focus:outline-none"
-              />
-            </section>
+                {needsSizes && (
+                  <SizePicker
+                    sizes={storefront.sizes}
+                    sizeUpper={sizeUpper}
+                    sizeLower={sizeLower}
+                    onChange={changeSize}
+                    description={staffPick ? 'Ще подберем облекло в твоя размер.' : undefined}
+                  />
+                )}
+
+                {!staffPick && (
+                  <div className="space-y-6">
+                    {shownSlots.map((slot) => (
+                      <SlotSection
+                        key={slot.categoryId}
+                        slot={slot}
+                        category={storefront.categories.find((c) => c.id === slot.categoryId)}
+                        lock={lock}
+                        count={lock === 'tier' ? 0 : countIn(slot.categoryId)}
+                        overLimit={limitCategory === slot.categoryId}
+                        sizeUpper={sizeUpper}
+                        sizeLower={sizeLower}
+                        quantities={quantities}
+                        onSelect={selectVariant}
+                        onStep={stepVariant}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                <section>
+                  <label htmlFor="edition-comment" className="mb-2 block text-lg font-bold text-[var(--edition-ink)]">
+                    Коментар (по желание)
+                  </label>
+                  <textarea
+                    id="edition-comment"
+                    ref={commentRef}
+                    rows={3}
+                    maxLength={COMMENT_MAX_LENGTH}
+                    value={comment}
+                    aria-describedby={staffPick ? 'edition-comment-help' : undefined}
+                    onChange={(event) => useOrderStore.getState().updateEditionDraft({ comment: event.target.value })}
+                    className="w-full rounded-xl border-2 border-gray-200 bg-[var(--edition-surface)] p-3 text-sm text-gray-800 focus:border-[var(--edition-accent)] focus:outline-none"
+                  />
+                  {staffPick && (
+                    <p id="edition-comment-help" className="mt-2 text-sm text-gray-600">
+                      Ако имаш алергии или продукти, които не искаш, напиши ги тук.
+                    </p>
+                  )}
+                </section>
+              </>
+            )}
           </>
         )}
       </div>
 
-      <div className="sticky bottom-0 z-30 border-t border-gray-200 bg-white/95 shadow-[0_-4px_12px_rgba(0,0,0,0.08)] backdrop-blur-sm">
-        <div className="mx-auto flex max-w-5xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-semibold text-[var(--edition-ink)]">
-            {tierData?.slots.map((slot) => (
-              <li key={slot.categoryId}>
-                {slot.categoryName} {countIn(slot.categoryId)}/{slot.quantity}
-              </li>
-            ))}
-          </ul>
-          <button
-            type="button"
-            disabled={!complete || reserving}
-            onClick={handleContinue}
-            className="rounded-full bg-[var(--edition-accent)] px-6 py-3 text-sm font-semibold uppercase tracking-wide text-white shadow-lg transition-all hover:-translate-y-0.5 hover:shadow-xl disabled:cursor-not-allowed disabled:bg-gray-300 disabled:shadow-none disabled:hover:translate-y-0 sm:px-8"
-          >
-            {reserving ? 'Запазваме продуктите…' : 'Продължи към данни за доставка'}
-          </button>
+      {mode && (
+        <div className="sticky bottom-0 z-30 border-t border-gray-200 bg-white/95 shadow-[0_-4px_12px_rgba(0,0,0,0.08)] backdrop-blur-sm">
+          <div className="mx-auto flex max-w-5xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-semibold text-[var(--edition-ink)]">
+              {!staffPick &&
+                tierData?.slots.map((slot) => (
+                  <li key={slot.categoryId}>
+                    {slot.categoryName} {countIn(slot.categoryId)}/{slot.quantity}
+                  </li>
+                ))}
+            </ul>
+            <button
+              type="button"
+              disabled={staffPick ? !staffPickComplete : !complete || reserving}
+              onClick={staffPick ? handleContinueStaffPick : handleContinue}
+              className="rounded-full bg-[var(--edition-accent)] px-6 py-3 text-sm font-semibold uppercase tracking-wide text-white shadow-lg transition-all hover:-translate-y-0.5 hover:shadow-xl disabled:cursor-not-allowed disabled:bg-gray-300 disabled:shadow-none disabled:hover:translate-y-0 sm:px-8"
+            >
+              {reserving ? 'Запазваме продуктите…' : 'Продължи към данни за доставка'}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

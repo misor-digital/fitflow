@@ -27,3 +27,14 @@ export const IMMEDIATE_QUEUE_LIMIT = 100;
 export function isImmediateOrderType(type: string | null | undefined): type is ImmediateOrderType {
   return IMMEDIATE_ORDER_TYPES.some((t) => t === type);
 }
+
+/**
+ * A "Остави избора на нас" order whose items staff have not assigned yet: it cannot
+ * be shipped and has no waybill until they do. `itemsCount` is the number of item lines.
+ */
+export function isUnassignedStaffPick(order: { order_type?: string | null; items_count?: number | null }): boolean {
+  return order.order_type === 'immediate-staff-pick' && (order.items_count ?? 0) === 0;
+}
+
+/** Shown where a waybill action is refused because the items are not assigned yet. */
+export const NOT_ASSIGNED_TITLE = 'Първо подредете съдържанието на кутията.';

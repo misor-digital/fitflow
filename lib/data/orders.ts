@@ -29,6 +29,8 @@ import { calculatePrice } from './catalog';
 export const ORDER_CANCELLED_MESSAGE = 'Отказана поръчка не може да бъде променяна.';
 export const ORDER_NOT_CANCELLABLE_MESSAGE = 'Поръчката вече е изпратена и не може да бъде отказана.';
 export const ORDER_STATUS_CHANGED_MESSAGE = 'Статусът на поръчката току-що беше променен. Презаредете страницата.';
+/** A staff-pick order cannot be shipped or delivered before staff assigned its items (status 409). */
+export const ORDER_NOT_ASSIGNED_MESSAGE = 'Първо подредете съдържанието на кутията.';
 
 /**
  * A status change of an immediate order was refused because of the order's
@@ -151,6 +153,64 @@ export async function createImmediateSelfPickOrder(
   return data as OrderRow;
 }
 
+export type StaffPickOrderErrorCode = 'CAPACITY' | 'EDITION_UNAVAILABLE' | 'EDITION_CHANGED';
+
+/**
+ * create_staff_pick_order refused the order and wrote nothing. CAPACITY carries the
+ * categories that cannot be filled (too little stock after the hold-back, among the
+ * edition's products, or in the customer's sizes).
+ */
+export class StaffPickOrderError extends Error {
+  readonly code: StaffPickOrderErrorCode;
+  readonly categoryIds: string[];
+
+  constructor(code: StaffPickOrderErrorCode, categoryIds: string[] = []) {
+    super(code);
+    this.name = 'StaffPickOrderError';
+    this.code = code;
+    this.categoryIds = categoryIds;
+  }
+}
+
+/**
+ * Create an immediate "Остави избора на нас" order WITHOUT items, in ONE database
+ * transaction under the inventory lock: the order and its first status history
+ * entry. The order holds back capacity per category (from `edition_slots`) until
+ * staff assign items; no stock is taken now.
+ *
+ * `orderData` carries the customer, address snapshot, box type, prices, promo,
+ * delivery fee, sizes, `edition_id`, `edition_slots`, `edition_product_ids` and the
+ * ship-by / deliver-by dates; `editionUpdatedAt` is the edition revision those
+ * were built from. The database forces the order type, no cycle and no personalization.
+ *
+ * Throws StaffPickOrderError (CAPACITY, EDITION_UNAVAILABLE or EDITION_CHANGED); then nothing was written.
+ */
+export async function createImmediateStaffPickOrder(
+  orderData: OrderInsert,
+  editionUpdatedAt: string,
+): Promise<OrderRow> {
+  const { data, error } = await supabaseAdmin.rpc('create_staff_pick_order', {
+    p_order: { ...orderData, expected_edition_updated_at: editionUpdatedAt },
+  });
+
+  if (error) {
+    const message = error.message ?? '';
+    const capacity = /CAPACITY:(.*)$/.exec(message);
+    if (capacity) {
+      throw new StaffPickOrderError(
+        'CAPACITY',
+        (capacity[1].match(UUID_IN_TEXT) ?? []).map((id) => id.toLowerCase()),
+      );
+    }
+    if (message.includes('EDITION_INACTIVE')) throw new StaffPickOrderError('EDITION_UNAVAILABLE');
+    if (message.includes('EDITION_CHANGED')) throw new StaffPickOrderError('EDITION_CHANGED');
+    console.error('Error creating staff-pick order:', error);
+    throw new Error('Failed to create order.');
+  }
+
+  return data as OrderRow;
+}
+
 /** The item lines of an immediate order, sorted by category name, then product name. */
 export async function getOrderItems(orderId: string): Promise<OrderItemRow[]> {
   const { data, error } = await supabaseAdmin
@@ -167,6 +227,27 @@ export async function getOrderItems(orderId: string): Promise<OrderItemRow[]> {
   }
 
   return data ?? [];
+}
+
+/**
+ * Which of the given orders have at least one item line. Used to keep a staff-pick
+ * order whose items were not assigned yet away from the courier. Read in batches.
+ */
+export async function getOrderIdsWithItems(orderIds: string[]): Promise<Set<string>> {
+  const withItems = new Set<string>();
+  const BATCH = 50;
+  for (let i = 0; i < orderIds.length; i += BATCH) {
+    const { data, error } = await supabaseAdmin
+      .from('order_items')
+      .select('order_id')
+      .in('order_id', orderIds.slice(i, i + BATCH));
+    if (error) {
+      console.error('Error checking order items:', error);
+      throw new Error('Failed to fetch order items.');
+    }
+    for (const row of data ?? []) withItems.add(row.order_id);
+  }
+  return withItems;
 }
 
 /**
@@ -327,6 +408,9 @@ export async function updateOrderStatus(
     }
     if (message.includes('INVALID_TRANSITION')) {
       throw new OrderStatusConflictError(ORDER_STATUS_CHANGED_MESSAGE);
+    }
+    if (message.includes('NOT_ASSIGNED')) {
+      throw new OrderStatusConflictError(ORDER_NOT_ASSIGNED_MESSAGE);
     }
     console.error('Error updating order status:', updateError);
     throw new Error('Failed to update order status.');

@@ -19,6 +19,7 @@ import { formatDateTimeShort } from '@/lib/utils/date';
 import OrderPromoAction from './OrderPromoAction';
 import OrderConversionAction from './OrderConversionAction';
 import OrderPickList from './OrderPickList';
+import OrderAssignModal from './OrderAssignModal';
 
 // ============================================================================
 // Types
@@ -45,6 +46,8 @@ interface OrdersTableProps {
   orderItems?: Record<string, OrderItemRow[]>;
   /** Edition names by edition id (for the pick list) */
   editionNames?: Record<string, string>;
+  /** Whether the signed-in staff member may assign box contents (INVENTORY_MANAGE_ROLES) */
+  canAssignItems?: boolean;
   cycleOptions?: CycleDropdownOption[];
   activeCycleId?: string;
   defaultCycleId?: string | null;
@@ -119,6 +122,7 @@ export function OrdersTable({
   reminderCounts,
   orderItems,
   editionNames,
+  canAssignItems = false,
   cycleOptions: _cycleOptions,
   activeCycleId: _activeCycleId,
   defaultCycleId: _defaultCycleId,
@@ -477,6 +481,7 @@ export function OrdersTable({
                           reminderCounts={reminderCounts}
                           items={orderItems?.[order.id] ?? []}
                           editionName={order.edition_id ? (editionNames?.[order.edition_id] ?? null) : null}
+                          canAssignItems={canAssignItems}
                         />
                       </td>
                     </tr>
@@ -699,6 +704,7 @@ function OrderRowDetail({
   reminderCounts,
   items,
   editionName,
+  canAssignItems,
 }: {
   order: OrderRow;
   boxTypeName: string;
@@ -709,7 +715,17 @@ function OrderRowDetail({
   reminderCounts?: Record<string, { count: number; lastSentAt: string | null }>;
   items: OrderItemRow[];
   editionName: string | null;
+  canAssignItems: boolean;
 }) {
+  const [assigning, setAssigning] = useState(false);
+
+  // Staff who may assign contents can fill an unassigned "Остави избора на нас" order
+  const canAssign =
+    canAssignItems &&
+    order.order_type === 'immediate-staff-pick' &&
+    items.length === 0 &&
+    (order.status === 'pending' || order.status === 'confirmed' || order.status === 'processing');
+
   /** Resolve an array of raw IDs to their DB labels */
   function mapLabels(ids: string[] | null | undefined, labelMap: Record<string, string>): string | null {
     if (!ids || ids.length === 0) return null;
@@ -742,6 +758,22 @@ function OrderRowDetail({
           editionName={editionName}
           items={items}
           sizeLabels={optionLabels.sizes}
+          onAssign={canAssign ? () => setAssigning(true) : undefined}
+        />
+      )}
+      {assigning && canAssign && (
+        <OrderAssignModal
+          orderId={order.id}
+          orderNumber={order.order_number}
+          comment={order.additional_notes}
+          sizeUpper={order.size_upper}
+          sizeLower={order.size_lower}
+          sizeLabels={optionLabels.sizes}
+          onClose={() => setAssigning(false)}
+          onAssigned={() => {
+            setAssigning(false);
+            onRefresh();
+          }}
         />
       )}
 

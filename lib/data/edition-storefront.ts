@@ -74,6 +74,12 @@ export interface StorefrontTier {
   /** True when a slot category is sized: the customer gives a top and a bottom size */
   needsSizes: boolean;
   slots: StorefrontTierSlot[];
+  /**
+   * "Остави избора на нас": every slot category has at least the slot's quantity left once
+   * the capacity held back by other staff-pick orders is taken out (sizes are not known yet).
+   * Always false when the edition does not offer that mode.
+   */
+  staffPickAvailable: boolean;
 }
 
 export interface EditionStorefront {
@@ -164,6 +170,25 @@ async function readAvailability(
 // Storefront
 // ============================================================================
 
+/** Units left per category with the staff-pick hold-back taken out, for the given categories. */
+async function readCategoryAvailability(categoryIds: string[]): Promise<Map<string, number>> {
+  const available = new Map<string, number>();
+  if (categoryIds.length === 0) return available;
+  const { data, error } = await supabaseAdmin.rpc('inventory_category_availability', {
+    p_exclude_token: null,
+    p_exclude_order_id: null,
+  });
+  if (error) {
+    console.error('Edition storefront: loading category availability:', error);
+    throw new Error('Failed to load availability.');
+  }
+  const wanted = new Set(categoryIds);
+  for (const row of data ?? []) {
+    if (wanted.has(row.category_id)) available.set(row.category_id, row.available);
+  }
+  return available;
+}
+
 /**
  * Everything the edition page needs, for an active edition; null when the
  * edition is missing, inactive or has no tier a customer can fill.
@@ -178,12 +203,22 @@ export async function getEditionStorefront(
   const tiers = fillableTiers(edition);
   if (tiers.length === 0) return null;
 
+  const offersStaffPick = edition.modes.includes('staff_pick');
+  const categoryAvailable = offersStaffPick
+    ? await readCategoryAvailability([...new Set(edition.slots.map((s) => s.category_id))])
+    : new Map<string, number>();
+
   const tierList: StorefrontTier[] = tiers.map((tier) => {
     const slots = tierSlots(edition, tier);
+    // A category listed twice in a tier needs the sum
+    const needed = new Map<string, number>();
+    for (const s of slots) needed.set(s.category_id, (needed.get(s.category_id) ?? 0) + s.quantity);
     return {
       tier,
       boxType: TIER_BOX_TYPE[tier],
       needsSizes: slots.some((s) => s.is_sized),
+      staffPickAvailable:
+        offersStaffPick && [...needed].every(([categoryId, quantity]) => (categoryAvailable.get(categoryId) ?? 0) >= quantity),
       slots: slots.map((s) => ({
         categoryId: s.category_id,
         categoryName: s.category_name,

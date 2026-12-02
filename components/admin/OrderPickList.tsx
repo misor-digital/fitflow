@@ -11,6 +11,8 @@ interface OrderPickListProps {
   items: OrderItemRow[];
   /** Labels of the sizes (`options` rows of the `sizes` set), by id */
   sizeLabels: Record<string, string>;
+  /** Opens the assign tool ("Подреди кутията"); given only to staff who may assign an unassigned order */
+  onAssign?: () => void;
 }
 
 const NO_ITEMS_TEXT = 'Продуктите още не са подбрани.';
@@ -33,7 +35,7 @@ function formatDate(ymd: string | null): string {
  * with the ship-by and deliver-by dates, the customer's sizes and comment.
  * "Печат" opens a print view with only this list.
  */
-export default function OrderPickList({ order, editionName, items, sizeLabels }: OrderPickListProps) {
+export default function OrderPickList({ order, editionName, items, sizeLabels, onAssign }: OrderPickListProps) {
   const sizeLabel = (size: string | null) => (size ? (sizeLabels[size] ?? size) : '—');
   const sizes: [string, string | null][] = [
     ['Горна част', order.size_upper ? sizeLabel(order.size_upper) : null],
@@ -107,13 +109,24 @@ ${commentBlock}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <h4 id={headingId} className="font-semibold text-[var(--color-brand-navy)]">Съдържание на кутията</h4>
-        <button
-          type="button"
-          onClick={handlePrint}
-          className="text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg font-semibold transition-colors"
-        >
-          Печат
-        </button>
+        <div className="flex items-center gap-2">
+          {onAssign && (
+            <button
+              type="button"
+              onClick={onAssign}
+              className="text-xs bg-[var(--color-brand-orange)] text-white px-3 py-1.5 rounded-lg font-semibold hover:opacity-90 transition-opacity"
+            >
+              Подреди кутията
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handlePrint}
+            className="text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg font-semibold transition-colors"
+          >
+            Печат
+          </button>
+        </div>
       </div>
 
       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 mb-3">
