@@ -653,8 +653,13 @@ test.describe('reservations', () => {
     const box = await createBox();
     const guest = await visitor();
     try {
+      // A visitor with no cookie has nothing to release and is never limited, so first
+      // get a cookie with one reservation (request 1 of 300)
+      const first = await reserve(guest, box, { tier: 'standard', items: [[box.a2, 2]] });
+      expect(first.status()).toBe(201);
+
       let lastStatus = 0;
-      for (let i = 0; i < 300; i += 1) {
+      for (let i = 0; i < 299; i += 1) {
         lastStatus = (await guest.delete(`/api/editions/${box.slug}/reservation`)).status();
         if (lastStatus !== 204) break;
       }
