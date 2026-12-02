@@ -322,7 +322,7 @@ test.describe('special boxes: discovery', () => {
     await expect(page.getByText('В момента няма специални кутии.')).toBeVisible();
   });
 
-  test('an open page asks again after a minute and when the tab is used again, but not before', async ({ page }) => {
+  test('an open page asks again when the tab is used again after a minute, but not before', async ({ page }) => {
     await createEdition({ name: `Тест Опресняване ${uniqueSuffix()}` });
 
     await page.clock.install();
@@ -336,15 +336,42 @@ test.describe('special boxes: discovery', () => {
     await expect.poll(() => requests).toBe(1);
 
     // Within the minute a focus changes nothing
-    await page.clock.fastForward(20_000);
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.waitForTimeout(500);
     expect(requests).toBe(1);
 
-    // After the minute the next focus (or the timer) revalidates
-    await page.clock.fastForward(45_000);
+    // Later than a minute (the clock jumps without running any timer), the next focus revalidates
+    await page.clock.setFixedTime(Date.now() + 65_000);
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await expect.poll(() => requests).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => requests).toBe(2);
+  });
+
+  test('an open page polls by itself a minute after the answer arrived, even when the answer was slow', async ({ page }) => {
+    await createEdition({ name: `Тест Таймер ${uniqueSuffix()}` });
+
+    // The first answer takes a while: the minute is counted from its arrival, not from the page opening
+    await page.route('**/api/editions/active', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await route.continue();
+    });
+    await page.clock.install();
+    let requests = 0;
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/editions/active') requests++;
+    });
+    const loaded = activeListLoaded(page);
+    await page.goto('/');
+    await loaded;
+    await expect.poll(() => requests).toBe(1);
+    // The next poll is set once the answer is processed
+    await expect(page.getByRole('button', { name: NAV_BUTTON })).toBeVisible();
+    await page.waitForTimeout(500);
+
+    // No focus, no visibility change: just over a minute passes, and exactly one new request follows
+    await page.clock.fastForward(60_500);
+    await expect.poll(() => requests).toBe(2);
+    await page.waitForTimeout(1_000);
+    expect(requests).toBe(2);
   });
 });
 

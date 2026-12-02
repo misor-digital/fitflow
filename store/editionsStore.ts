@@ -4,9 +4,10 @@
  * Shared client-side cache of the special boxes on offer, used by Navigation and
  * the homepage. Same dedupe pattern as deliveryStore: concurrent requests share one
  * module-level promise. Unlike deliveryStore the freshness limit is the 60 seconds of
- * the API's HTTP cache, and `useActiveEditions` revalidates while the page stays open
- * (every minute while visible, and when the tab becomes visible or the window gets
- * focus), so a switched-off box does not stay in the menu of an open tab.
+ * the API's HTTP cache, and `useActiveEditions` keeps the list fresh while the page stays
+ * open (a poll timed to the moment the answer turns stale, plus a revalidation when the tab
+ * becomes visible or the window gets focus), so a switched-off box does not stay in the
+ * menu of an open tab.
  */
 
 import { useEffect } from 'react';
@@ -59,26 +60,46 @@ export const useEditionsStore = create<EditionsState>((set, get) => ({
 }));
 
 /**
- * The special boxes on offer. Loads them on mount and revalidates every minute while
- * the page is visible and whenever the tab becomes visible or the window regains focus.
+ * The special boxes on offer. Loads them on mount and then keeps them fresh while the
+ * page is open: the next poll is a timeout set for the moment the current answer turns
+ * stale (the last fetch finished + EDITIONS_CACHE_TTL), set again after every fetch,
+ * successful or not. Polling stops while the tab is hidden; when the tab becomes visible
+ * or the window gets focus the list is revalidated at once (gated, deduped).
  */
 export function useActiveEditions(): ActiveEditionCard[] {
   const editions = useEditionsStore((state) => state.editions);
   const fetchEditions = useEditionsStore((state) => state.fetchEditions);
 
   useEffect(() => {
-    fetchEditions();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
 
-    const revalidate = () => {
-      if (document.visibilityState === 'visible') fetchEditions();
+    const schedule = () => {
+      clearTimeout(timer);
+      if (stopped || document.visibilityState !== 'visible') return;
+      // The small margin keeps a timer that fires a hair early from only finding the gate shut.
+      // Without a finished fetch yet (nothing to measure from) the poll waits one full period.
+      const wait = lastFetchedAt > 0 ? Math.max(lastFetchedAt + EDITIONS_CACHE_TTL - Date.now(), 0) + 100 : EDITIONS_CACHE_TTL;
+      timer = setTimeout(refresh, wait);
     };
-    const timer = setInterval(revalidate, EDITIONS_CACHE_TTL);
-    window.addEventListener('focus', revalidate);
-    document.addEventListener('visibilitychange', revalidate);
+
+    const refresh = () => {
+      if (stopped) return;
+      if (document.visibilityState !== 'visible') {
+        clearTimeout(timer);
+        return;
+      }
+      fetchEditions().finally(schedule);
+    };
+
+    refresh();
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener('focus', revalidate);
-      document.removeEventListener('visibilitychange', revalidate);
+      stopped = true;
+      clearTimeout(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
     };
   }, [fetchEditions]);
 
