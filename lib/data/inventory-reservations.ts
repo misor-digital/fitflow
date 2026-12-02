@@ -94,8 +94,16 @@ export async function reserveInventory(input: ReserveInventoryInput): Promise<In
   return data as InventoryReservationRow;
 }
 
-/** Release the token's active reservation (nothing happens when there is none). */
-export async function releaseInventoryReservation(token: string): Promise<void> {
-  const { error } = await supabaseAdmin.rpc('release_inventory_reservation', { p_token: token });
+/**
+ * Release the token's active reservation, but only if it was made for this edition
+ * (nothing happens otherwise, so a hold for another box is never touched).
+ * Returns whether one was released.
+ */
+export async function releaseInventoryReservation(token: string, editionId: string): Promise<boolean> {
+  const { data, error } = await supabaseAdmin.rpc('release_inventory_reservation', {
+    p_token: token,
+    p_edition_id: editionId,
+  });
   if (error) throw toReservationError('releasing', error);
+  return data === true;
 }

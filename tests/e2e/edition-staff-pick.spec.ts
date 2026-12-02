@@ -634,6 +634,49 @@ test.describe('"Остави избора на нас": the customer side', () =
     }
   });
 
+  test('opening a staff-pick-only page does not cancel the visitor\'s checkout for another edition', async ({ page }) => {
+    const shopA = await createShop();
+    const shopB = await createShop({ modes: ['staff_pick'] });
+    const email = `gost.dve.${uniqueSuffix()}@fitflow.test`;
+
+    // Tab 1: a self-pick box of edition A is reserved and its checkout is open
+    await openEdition(page, shopA);
+    await modeCard(page, 'Избери сам').click();
+    await tierCard(page, 'Стандартна').click();
+    const pick = (category: string, product: string) =>
+      section(page, category).getByRole('group', { name: product, exact: true }).getByRole('button', { name: 'Избери', exact: true }).click();
+    await pick(shopA.snacks, shopA.snackA);
+    await pick(shopA.snacks, shopA.snackB);
+    await pick(shopA.accessories, shopA.accessory);
+    await page.getByRole('button', { name: CONTINUE }).click();
+    await page.waitForURL((url) => url.pathname === '/order');
+    const { data: held } = await db.from('inventory_reservations').select('id, status').eq('edition_id', shopA.editionId);
+    expect(held).toHaveLength(1);
+
+    // Tab 2 (same cookie): the visitor merely opens the staff-pick-only edition B, whose page
+    // releases a hold of its own edition on load
+    const other = await page.context().newPage();
+    const released = other.waitForResponse(
+      (response) => response.request().method() === 'DELETE' && response.url().includes(`/api/editions/${shopB.slug}/reservation`),
+    );
+    await openEdition(other, shopB);
+    expect((await released).status()).toBe(204);
+    await tierCard(other, 'Стандартна').click();
+    await expect(other.getByRole('button', { name: CONTINUE })).toBeEnabled();
+
+    // A's hold is untouched ...
+    const { data: still } = await db.from('inventory_reservations').select('status').eq('id', held![0].id).single();
+    expect(still!.status).toBe('active');
+
+    // ... and A's checkout can still be confirmed
+    await fillDetailsStep(page, { guestEmail: email, open: async () => {} });
+    const orderNumber = await confirmOrder(page);
+    const { data: order } = await db.from('orders').select('order_type, edition_id').eq('order_number', orderNumber).single();
+    expect(order).toMatchObject({ order_type: 'immediate-self-pick', edition_id: shopA.editionId });
+    const { data: used } = await db.from('inventory_reservations').select('status').eq('id', held![0].id).single();
+    expect(used!.status).toBe('consumed');
+  });
+
   test('with no garment in the customer\'s size the order is refused with the capacity message and nothing is written', async ({ page }) => {
     const shop = await createShop();
     const email = `gost.xs.${uniqueSuffix()}@fitflow.test`;

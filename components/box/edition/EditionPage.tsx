@@ -74,6 +74,8 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   // Staff-pick-only editions start with the settle (release + refresh) pending: Continue stays disabled
   const [switching, setSwitching] = useState(edition.modes.length === 1 && edition.modes[0] === 'staff_pick');
   const staffPickSettled = useRef(false);
+  const settleStarted = useRef(false);
+  const [settleFailed, setSettleFailed] = useState(false);
   const [limitCategory, setLimitCategory] = useState<string | null>(null);
   const [promoPrices, setPromoPrices] = useState<PricesMap>(prices);
   const noticeRead = useRef(false);
@@ -318,6 +320,7 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
       try {
         if (!(await releaseAndRefresh())) return;
         staffPickSettled.current = true;
+        setSettleFailed(false);
         useOrderStore.getState().setEditionMode(next);
       } finally {
         setSwitching(false);
@@ -330,20 +333,26 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
 
   // The page can end up in staff-pick mode without a click on a mode card: an edition that
   // only offers "Остави избора на нас" preselects it, and a kept draft returns to it. The
-  // visitor may still hold a self-pick box (made before the edition changed, or in another
-  // tab), so the same release-and-refresh runs once; Continue stays disabled until it is done.
+  // visitor may still hold a self-pick box FOR THIS EDITION (made before it changed, or in
+  // another tab), so the same release-and-refresh runs; Continue stays disabled until it
+  // has succeeded. The visit counts as settled only then; a failure offers a retry.
+  async function settleStaffPick() {
+    setSwitching(true);
+    setError(null);
+    try {
+      const ok = await releaseAndRefresh();
+      staffPickSettled.current = ok;
+      setSettleFailed(!ok);
+    } finally {
+      setSwitching(false);
+    }
+  }
+
   useEffect(() => {
-    if (!hydrated || !staffPick || staffPickSettled.current) return;
-    staffPickSettled.current = true;
-    (async () => {
-      setSwitching(true);
-      try {
-        await releaseAndRefresh();
-      } finally {
-        setSwitching(false);
-      }
-    })();
-    // releaseAndRefresh only uses the edition's slug and stable setters
+    if (!hydrated || !staffPick || staffPickSettled.current || settleStarted.current) return;
+    settleStarted.current = true;
+    void settleStaffPick();
+    // settleStaffPick only uses the edition's slug and stable setters
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrated, staffPick]);
 
@@ -428,6 +437,16 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
         {error && (
           <div role="alert" className="rounded-xl bg-red-50 p-4 text-sm font-semibold text-red-700">
             {error}
+            {settleFailed && (
+              <button
+                type="button"
+                onClick={settleStaffPick}
+                disabled={switching}
+                className="mt-3 block rounded-full bg-red-700 px-5 py-2 text-sm font-semibold text-white disabled:opacity-50"
+              >
+                Опитай отново
+              </button>
+            )}
           </div>
         )}
 
@@ -518,7 +537,9 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
             </ul>
             <button
               type="button"
-              disabled={staffPick ? !staffPickComplete || switching : !complete || reserving || switching}
+              disabled={
+                staffPick ? !staffPickComplete || switching || settleFailed : !complete || reserving || switching
+              }
               onClick={staffPick ? handleContinueStaffPick : handleContinue}
               className="rounded-full bg-[var(--edition-accent)] px-6 py-3 text-sm font-semibold uppercase tracking-wide text-white shadow-lg transition-all hover:-translate-y-0.5 hover:shadow-xl disabled:cursor-not-allowed disabled:bg-gray-300 disabled:shadow-none disabled:hover:translate-y-0 sm:px-8"
             >
