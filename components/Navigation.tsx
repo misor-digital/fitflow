@@ -6,7 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useOrderStore } from '@/store/orderStore';
 import { useAuthStore } from '@/store/authStore';
 import { useDeliveryStore } from '@/store/deliveryStore';
-import { useEditionsStore } from '@/store/editionsStore';
+import { useActiveEditions } from '@/store/editionsStore';
 import { navEntryFor } from '@/lib/editions/discovery';
 import { createClient } from '@/lib/supabase/browser';
 import { trackCTAClick } from '@/lib/analytics';
@@ -21,7 +21,7 @@ export default function Navigation() {
   const { promoCode } = useOrderStore();
   const { user, isLoading } = useAuthStore();
   const { revealedBoxAvailable, fetchRevealedBox } = useDeliveryStore();
-  const { editions, fetchEditions } = useEditionsStore();
+  const editions = useActiveEditions();
   const specialBoxEntry = navEntryFor(editions);
 
   // ---- Fix P2: Cache discount in state, only fetch when promoCode changes ----
@@ -69,11 +69,6 @@ export default function Navigation() {
   useEffect(() => {
     fetchRevealedBox();
   }, [fetchRevealedBox]);
-
-  // ---- Active special boxes (shared store - deduped with the homepage) ----
-  useEffect(() => {
-    fetchEditions();
-  }, [fetchEditions]);
 
   // ---- Logout handler ----
   const handleLogout = useCallback(async () => {

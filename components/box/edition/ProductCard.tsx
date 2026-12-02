@@ -132,7 +132,7 @@ export default function ProductCard({
             {soldOut ? (
               <span className="text-red-600">Изчерпано</span>
             ) : current.available === 1 ? (
-              <span className="text-[var(--edition-accent)]">Последна бройка</span>
+              <span className="text-[var(--edition-accent-text)]">Последна бройка</span>
             ) : slotCount > 1 ? (
               <span className="text-gray-500">Налични: {current.available}</span>
             ) : null}
@@ -146,7 +146,7 @@ export default function ProductCard({
             className={`w-full rounded-full border-2 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400 ${
               quantity > 0
                 ? 'border-[var(--edition-accent)] bg-[var(--edition-accent)] text-white'
-                : 'border-[var(--edition-accent)] bg-[var(--edition-surface)] text-[var(--edition-accent)] hover:bg-[var(--edition-accent-soft)]'
+                : 'border-[var(--edition-accent)] bg-[var(--edition-surface)] text-[var(--edition-accent-text)] hover:bg-[var(--edition-accent-soft)]'
             }`}
           >
             {quantity > 0 ? 'Избрано ✓' : 'Избери'}

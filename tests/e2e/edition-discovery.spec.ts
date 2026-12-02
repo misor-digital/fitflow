@@ -28,6 +28,8 @@ function uniqueSuffix() {
 
 let previouslyActive: string[] = [];
 const created: { editionIds: string[]; categoryIds: string[] } = { editionIds: [], categoryIds: [] };
+/** An active category with one slot per test edition, so every active edition here has a fillable tier */
+let sharedCategoryId = '';
 
 test.beforeAll(async () => {
   const { data, error } = await db.from('editions').select('id, is_active');
@@ -37,6 +39,14 @@ test.beforeAll(async () => {
     const { error: offError } = await db.from('editions').update({ is_active: false }).in('id', previouslyActive);
     expect(offError).toBeNull();
   }
+
+  const { data: category, error: categoryError } = await db
+    .from('inventory_categories')
+    .insert({ name: `Тест Откриване ${uniqueSuffix()}` })
+    .select('id')
+    .single();
+  expect(categoryError).toBeNull();
+  sharedCategoryId = category!.id;
 });
 
 test.afterEach(async () => {
@@ -51,14 +61,17 @@ test.afterAll(async () => {
   if (previouslyActive.length > 0) {
     await db.from('editions').update({ is_active: true }).in('id', previouslyActive);
   }
+  if (sharedCategoryId) await db.from('inventory_categories').update({ is_active: false }).eq('id', sharedCategoryId);
 });
 
+/** An edition with one standard-tier slot, in the shared category unless another one is given. */
 async function createEdition(options: {
   name: string;
   preset?: 'default' | 'christmas';
   sortOrder?: number;
   active?: boolean;
   intro?: string;
+  categoryId?: string;
 }): Promise<{ id: string; slug: string; name: string }> {
   const slug = `test-otkrivane-${uniqueSuffix()}`;
   const { data, error } = await db
@@ -78,6 +91,15 @@ async function createEdition(options: {
     .single();
   expect(error).toBeNull();
   created.editionIds.push(data!.id);
+
+  const { error: slotError } = await db.from('edition_slots').insert({
+    edition_id: data!.id,
+    tier: 'standard',
+    category_id: options.categoryId ?? sharedCategoryId,
+    quantity: 1,
+    sort_order: 0,
+  });
+  expect(slotError).toBeNull();
   return { id: data!.id as string, slug, name: options.name };
 }
 
@@ -229,7 +251,7 @@ test.describe('special boxes: discovery', () => {
     await expect(page.locator('article')).toHaveCount(0);
   });
 
-  test('the public list of active boxes is ordered and cached for a minute', async ({ request }) => {
+  test('the public list of boxes on offer is ordered, private-cached and has exactly the agreed fields', async ({ request }) => {
     const unique = uniqueSuffix();
     const later = await createEdition({ name: `Тест Б ${unique}`, preset: 'default', sortOrder: 2 });
     const earlier = await createEdition({ name: `Тест А ${unique}`, preset: 'christmas', sortOrder: 1 });
@@ -237,11 +259,92 @@ test.describe('special boxes: discovery', () => {
 
     const response = await request.get('/api/editions/active');
     expect(response.ok()).toBe(true);
-    expect(response.headers()['cache-control']).toBe('public, max-age=60');
+    // `private`: the proxy may add a session cookie to the response, so no shared cache may keep it
+    expect(response.headers()['cache-control']).toBe('private, max-age=60');
+    expect(response.headers()['set-cookie']).toBeUndefined();
     const list = await response.json();
     expect(list.map((e: { slug: string }) => e.slug)).toEqual([earlier.slug, later.slug]);
-    expect(list[0]).toMatchObject({ slug: earlier.slug, name: earlier.name, preset: 'christmas', navIcon: '🎄' });
+    for (const entry of list) {
+      expect(Object.keys(entry).sort()).toEqual(
+        ['deliveryWorkingDays', 'intro', 'name', 'navIcon', 'preset', 'slug'].sort(),
+      );
+    }
+    expect(list[0]).toEqual({
+      slug: earlier.slug,
+      name: earlier.name,
+      intro: 'Тестово въведение на кутията.',
+      preset: 'christmas',
+      navIcon: '🎄',
+      deliveryWorkingDays: 3,
+    });
     expect(list[1]).toMatchObject({ preset: 'default', navIcon: '✨' });
+  });
+
+  test('an active box whose only category is switched off is offered nowhere (its page would be a 404)', async ({ page, request }) => {
+    const unique = uniqueSuffix();
+    const { data: category, error } = await db
+      .from('inventory_categories')
+      .insert({ name: `Тест Изключена категория ${unique}` })
+      .select('id')
+      .single();
+    expect(error).toBeNull();
+    created.categoryIds.push(category!.id);
+
+    const broken = await createEdition({ name: `Тест Счупена кутия ${unique}`, categoryId: category!.id });
+    const fine = await createEdition({ name: `Тест Здрава кутия ${unique}` });
+
+    // Staff switch the category off after the edition was saved
+    const { error: offError } = await db.from('inventory_categories').update({ is_active: false }).eq('id', category!.id);
+    expect(offError).toBeNull();
+
+    // Not in the API, the menu, the homepage or the list; the page itself is a 404
+    const list = await (await request.get('/api/editions/active')).json();
+    expect(list.map((e: { slug: string }) => e.slug)).toEqual([fine.slug]);
+    expect((await request.get(`/box/special/${broken.slug}`)).status()).toBe(404);
+
+    const loaded = activeListLoaded(page);
+    await page.goto('/');
+    await loaded;
+    await openBoxesDropdown(page);
+    // Only the healthy one is left: a direct link to it, never to the broken one
+    await expect(page.getByRole('link', { name: `✨ ${fine.name}` })).toBeVisible();
+    await expect(page.locator(`a[href="/box/special/${broken.slug}"]`)).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 3, name: broken.name })).toHaveCount(0);
+
+    await page.goto('/box/special');
+    await expect(page.locator('article')).toHaveCount(1);
+    await expect(page.getByRole('heading', { level: 2, name: fine.name })).toBeVisible();
+    await expect(page.getByRole('heading', { name: broken.name })).toHaveCount(0);
+
+    // With only the broken one active there is nothing to offer
+    await db.from('editions').update({ is_active: false }).eq('id', fine.id);
+    await page.reload();
+    await expect(page.getByText('В момента няма специални кутии.')).toBeVisible();
+  });
+
+  test('an open page asks again after a minute and when the tab is used again, but not before', async ({ page }) => {
+    await createEdition({ name: `Тест Опресняване ${uniqueSuffix()}` });
+
+    await page.clock.install();
+    let requests = 0;
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/editions/active') requests++;
+    });
+    const loaded = activeListLoaded(page);
+    await page.goto('/');
+    await loaded;
+    await expect.poll(() => requests).toBe(1);
+
+    // Within the minute a focus changes nothing
+    await page.clock.fastForward(20_000);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForTimeout(500);
+    expect(requests).toBe(1);
+
+    // After the minute the next focus (or the timer) revalidates
+    await page.clock.fastForward(45_000);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.poll(() => requests).toBeGreaterThanOrEqual(2);
   });
 });
 
@@ -285,11 +388,7 @@ async function createFillableEdition(preset: 'default' | 'christmas') {
   });
   expect(stockError).toBeNull();
 
-  const edition = await createEdition({ name: `Тест Стилна кутия ${unique}`, preset });
-  const { error: slotError } = await db
-    .from('edition_slots')
-    .insert({ edition_id: edition.id, tier: 'standard', category_id: categoryId, quantity: 1, sort_order: 0 });
-  expect(slotError).toBeNull();
+  const edition = await createEdition({ name: `Тест Стилна кутия ${unique}`, preset, categoryId });
   return { ...edition, categoryName, productName };
 }
 
@@ -304,11 +403,11 @@ test.describe('special boxes: presets', () => {
     await expect(wrapper).toBeVisible();
     const vars = await wrapper.evaluate((el) => {
       const style = getComputedStyle(el);
-      return ['--edition-accent', '--edition-accent-soft', '--edition-ink', '--edition-surface'].map((name) =>
+      return ['--edition-accent', '--edition-accent-text', '--edition-accent-soft', '--edition-ink', '--edition-surface'].map((name) =>
         style.getPropertyValue(name).trim(),
       );
     });
-    expect(vars).toEqual(['#b3261e', '#fbeaea', '#0f3d2e', '#fffdf8']);
+    expect(vars).toEqual(['#b3261e', '#b3261e', '#fbeaea', '#0f3d2e', '#fffdf8']);
 
     // The header image and the snowfall are decoration: hidden from assistive technology, never clickable
     const decoration = wrapper.locator('section [aria-hidden="true"]').first();
@@ -360,18 +459,22 @@ test.describe('special boxes: presets', () => {
 
     await page.goto(`/box/special/${shop.slug}`);
     await expect(page.getByRole('heading', { level: 1, name: shop.name })).toBeVisible();
-    const accent = await page
+    const colours = await page
       .locator('[data-edition-preset="default"]')
       .first()
       .evaluate((el) => {
-        const probe = document.createElement('span');
-        probe.style.color = 'var(--edition-accent)';
-        el.appendChild(probe);
-        const colour = getComputedStyle(probe).color;
-        probe.remove();
-        return colour;
+        const resolve = (variable: string) => {
+          const probe = document.createElement('span');
+          probe.style.color = `var(${variable})`;
+          el.appendChild(probe);
+          const colour = getComputedStyle(probe).color;
+          probe.remove();
+          return colour;
+        };
+        return { accent: resolve('--edition-accent'), accentText: resolve('--edition-accent-text') };
       });
-    expect(accent).toBe('rgb(251, 125, 0)');
+    // Filled buttons keep the brand orange; accent-coloured TEXT is a darker orange that reads on light surfaces
+    expect(colours).toEqual({ accent: 'rgb(251, 125, 0)', accentText: 'rgb(180, 83, 9)' });
     await expect(page.locator('.edition-snowflake')).toHaveCount(0);
     await expect(page.locator('img[src="/editions/christmas/header.svg"]')).toHaveCount(0);
   });

@@ -55,7 +55,7 @@ export default function SlotSection({
           {count} от {slot.quantity}
         </span>
         {overLimit && (
-          <span role="status" className="text-sm font-semibold text-[var(--edition-accent)]">
+          <span role="status" className="text-sm font-semibold text-[var(--edition-accent-text)]">
             Можеш да избереш до {slot.quantity}
           </span>
         )}
