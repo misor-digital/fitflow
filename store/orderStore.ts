@@ -16,7 +16,8 @@ import type { OrderUserInput, OrderStep, AddressInput, DeliveryMethod, SpeedyOff
 import { INITIAL_ORDER_INPUT } from '@/lib/order';
 import { TIER_BOX_TYPE } from '@/lib/editions/tiers';
 import { editionDraftKey } from '@/lib/editions/wizard';
-import type { EditionTier } from '@/lib/supabase/types';
+import { isImmediateOrderType } from '@/lib/order/immediate';
+import type { EditionMode, EditionTier } from '@/lib/supabase/types';
 
 /**
  * Order store state and actions
@@ -66,7 +67,29 @@ interface OrderStore extends OrderUserInput {
 
   // Special box ("Специални кутии")
   /** Start (or resume) building a box of this edition; a draft of another edition is dropped */
-  enterEdition: (edition: { slug: string; name: string; deliveryWorkingDays: number }) => void;
+  enterEdition: (edition: {
+    slug: string;
+    name: string;
+    deliveryWorkingDays: number;
+    /** The ways the edition can be ordered: a single one is preselected, with two the customer chooses */
+    modes: EditionMode[];
+  }) => void;
+  /**
+   * Choose between "Избери сам" and "Остави избора на нас". The tier and sizes are kept. A
+   * staff-pick box has no items and no reservation, so those are cleared when switching to it
+   * (the caller releases the reservation on the server first); a checkout prepared for the
+   * other way is no longer valid.
+   */
+  setEditionMode: (mode: EditionMode) => void;
+  /**
+   * "Остави избора на нас": the customer continues with the chosen tier and sizes. From now on
+   * the store describes an immediate staff-pick order, at the details step. No items, no reservation.
+   */
+  applyStaffPickChoice: (choice: {
+    tier: EditionTier;
+    sizeUpper: string | null;
+    sizeLower: string | null;
+  }) => void;
   /** Change the draft; a change to the tier, sizes or items makes the old reservation stale */
   updateEditionDraft: (draft: {
     tier?: EditionTier | null;
@@ -206,11 +229,15 @@ export const useOrderStore = create<OrderStore>()(
           // it is always the visitor's own order, so that checkout state starts empty.
           const delegated = !!(state.conversionToken || state.onBehalfOfUserId);
           const keepDraft = !delegated && state.editionSlug === edition.slug;
+          // A kept draft keeps its way of ordering while the edition still offers it
+          const keptMode = keepDraft && state.editionMode && edition.modes.includes(state.editionMode)
+            ? state.editionMode
+            : null;
           return {
             ...(delegated ? { ...INITIAL_ORDER_INPUT, currentStep: 1 as OrderStep } : {}),
             editionSlug: edition.slug,
             editionName: edition.name,
-            editionMode: 'self_pick' as const,
+            editionMode: keptMode ?? (edition.modes.length === 1 ? edition.modes[0] : null),
             editionDeliveryWorkingDays: edition.deliveryWorkingDays,
             ...(keepDraft
               ? {}
@@ -250,7 +277,43 @@ export const useOrderStore = create<OrderStore>()(
             next.reservationId = null;
             next.reservationExpiresAt = null;
           }
+          // A staff-pick checkout was prepared for the old choice: the new one must be applied again
+          if (changesContents && state.orderType === 'immediate-staff-pick') {
+            next.orderType = null;
+          }
           return next;
+        }),
+      setEditionMode: (mode) =>
+        set((state) => {
+          if (state.editionMode === mode) return {};
+          return {
+            editionMode: mode,
+            // Items and their hold belong to "Избери сам"; a prepared checkout is no longer valid
+            ...(mode === 'staff_pick'
+              ? { editionItems: [], reservationId: null, reservationExpiresAt: null }
+              : {}),
+            ...(isImmediateOrderType(state.orderType) ? { orderType: null } : {}),
+          };
+        }),
+      applyStaffPickChoice: (choice) =>
+        set({
+          boxType: TIER_BOX_TYPE[choice.tier] as BoxTypeId,
+          orderType: 'immediate-staff-pick',
+          deliveryCycleId: null,
+          conversionToken: null,
+          onBehalfOfUserId: null,
+          wantsPersonalization: false,
+          editionMode: 'staff_pick',
+          editionTier: choice.tier,
+          editionSizeUpper: choice.sizeUpper ?? '',
+          editionSizeLower: choice.sizeLower ?? '',
+          sizeUpper: choice.sizeUpper ?? '',
+          sizeLower: choice.sizeLower ?? '',
+          editionItems: [],
+          reservationId: null,
+          reservationExpiresAt: null,
+          // A new box always goes through the delivery details again
+          currentStep: 3 as OrderStep,
         }),
       renewReservation: (draftKey, reservationId, expiresAt) => {
         // Only for the box the renewal was asked for: the customer may have changed it since

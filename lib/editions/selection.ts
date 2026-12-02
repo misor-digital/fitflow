@@ -63,6 +63,76 @@ function fail(...errors: string[]): SelectionResult {
   return { ok: false, errors };
 }
 
+export type StaffPickRequestResult =
+  | {
+      ok: true;
+      tier: EditionTier;
+      /** null when the tier needs no sizes */
+      sizeUpper: string | null;
+      sizeLower: string | null;
+      /** Snapshot of the tier's slots, to store with the order */
+      slots: ReservationSlotSnapshot[];
+      /** Snapshot of the edition's product limit; null = no limit */
+      productIds: string[] | null;
+    }
+  | { ok: false; error: string };
+
+/**
+ * Check a "Остави избора на нас" request: the edition is active and offers
+ * staff_pick and the tier (every slot category active), and a tier with a sized
+ * category comes with a valid top and bottom size (otherwise sizes are ignored).
+ * Whether the stock can fill the box is decided by the database when the order is made.
+ */
+export async function validateStaffPickRequest(params: {
+  edition: Edition;
+  tier: EditionTier;
+  sizeUpper?: string | null;
+  sizeLower?: string | null;
+}): Promise<StaffPickRequestResult> {
+  const { edition, tier } = params;
+
+  if (
+    !edition.is_active ||
+    !edition.modes.includes('staff_pick') ||
+    !fillableTiers(edition).includes(tier)
+  ) {
+    return { ok: false, error: UNAVAILABLE_MESSAGE };
+  }
+
+  const slots = tierSlots(edition, tier);
+  const needsSizes = slots.some((s) => s.is_sized);
+
+  let sizeUpper: string | null = null;
+  let sizeLower: string | null = null;
+  if (needsSizes) {
+    const sizeIds = new Set((await getOptions('sizes')).map((s) => s.id));
+    if (
+      typeof params.sizeUpper !== 'string' ||
+      typeof params.sizeLower !== 'string' ||
+      !sizeIds.has(params.sizeUpper) ||
+      !sizeIds.has(params.sizeLower)
+    ) {
+      return { ok: false, error: SIZES_MESSAGE };
+    }
+    sizeUpper = params.sizeUpper;
+    sizeLower = params.sizeLower;
+  }
+
+  return {
+    ok: true,
+    tier,
+    sizeUpper,
+    sizeLower,
+    slots: slots.map((s) => ({
+      category_id: s.category_id,
+      category_name: s.category_name,
+      quantity: s.quantity,
+      is_sized: s.is_sized,
+    })),
+    productIds: edition.product_ids.length > 0 ? [...edition.product_ids] : null,
+  };
+}
+
 /**
  * Check a self-pick selection. Rules:
  * - the edition is active, offers self_pick and the tier, and the tier can be

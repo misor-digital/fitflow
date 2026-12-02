@@ -1,5 +1,5 @@
 import { requireStaff } from '@/lib/auth';
-import { ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
+import { INVENTORY_MANAGE_ROLES, ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
 import { getOrdersPaginated, getOrdersCount, getBoxTypeNames, getOptionLabels, getReminderCountsByOrders, getDeliveryCyclesForDropdown, getCurrentCycleId, getOrderItemsByOrders, getEditionNames } from '@/lib/data';
 import { ORDER_STATUS_LABELS } from '@/lib/order/format';
 import { IMMEDIATE_SCOPE, isImmediateOrderType } from '@/lib/order/immediate';
@@ -26,7 +26,11 @@ interface OrdersPageProps {
 }
 
 export default async function OrdersPage({ searchParams }: OrdersPageProps) {
-  await requireStaff([...ORDER_VIEW_ROLES]);
+  const session = await requireStaff([...ORDER_VIEW_ROLES]);
+  // Assigning box contents needs the inventory management roles (also checked by the API)
+  const canAssignItems = session.profile.staff_role
+    ? INVENTORY_MANAGE_ROLES.has(session.profile.staff_role)
+    : false;
 
   const params = await searchParams;
   const page = Math.max(1, parseInt(params.page ?? '1', 10) || 1);
@@ -236,6 +240,7 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
             reminderCounts={reminderCounts}
             orderItems={orderItems}
             editionNames={editionNames}
+            canAssignItems={canAssignItems}
             cycleOptions={cycleOptions}
             activeCycleId={activeCycleId}
             defaultCycleId={defaultCycleId}

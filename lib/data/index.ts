@@ -67,16 +67,21 @@ export {
 export {
   createOrder,
   createImmediateSelfPickOrder,
+  createImmediateStaffPickOrder,
   getOrderItems,
   getOrderItemsByOrders,
+  getOrderIdsWithItems,
   describeVariants,
   ImmediateOrderError,
+  StaffPickOrderError,
   OrderStatusConflictError,
   ORDER_CANCELLED_MESSAGE,
   ORDER_NOT_CANCELLABLE_MESSAGE,
   ORDER_STATUS_CHANGED_MESSAGE,
+  ORDER_NOT_ASSIGNED_MESSAGE,
   type VariantDescription,
   type ImmediateOrderErrorCode,
+  type StaffPickOrderErrorCode,
   getOrderById,
   getOrderByNumber,
   getOrderByNumberAndEmail,
@@ -288,6 +293,16 @@ export {
   type ReservationErrorCode,
   type ReserveInventoryInput,
 } from './inventory-reservations';
+
+// Staff side of "Остави избора на нас": assigning items to an order
+export {
+  AssignItemsError,
+  assignOrderItems,
+  getAssignableSlots,
+  type AssignItemsErrorCode,
+  type AssignableSlot,
+  type AssignableVariant,
+} from './staff-pick';
 
 // Feedback forms
 export {

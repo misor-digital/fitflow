@@ -2,7 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { verifySession } from '@/lib/auth/dal';
 import { STAFF_MANAGEMENT_ROLES } from '@/lib/auth/permissions';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { getOrderById } from '@/lib/data';
+import { getOrderById, getOrderIdsWithItems, ORDER_NOT_ASSIGNED_MESSAGE } from '@/lib/data';
 import { createWaybillForOrder, SpeedyApiError } from '@/lib/delivery/speedy';
 import { bgnToEur } from '@/lib/delivery/speedy/config';
 import { isValidYmd, todaySofia } from '@/lib/delivery/speedy/dates';
@@ -58,6 +58,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         { error: `Поръчката вече има товарителница: ${order.speedy_waybill_id}` },
         { status: 409 },
       );
+    }
+
+    // A staff-pick box whose items staff have not assigned yet cannot be sent: there is
+    // nothing to pack, and the label would go out for an empty box
+    if (
+      order.order_type === 'immediate-staff-pick' &&
+      !(await getOrderIdsWithItems([order.id])).has(order.id)
+    ) {
+      return NextResponse.json({ error: ORDER_NOT_ASSIGNED_MESSAGE }, { status: 409 });
     }
 
     // 4. Create waybill via Speedy API

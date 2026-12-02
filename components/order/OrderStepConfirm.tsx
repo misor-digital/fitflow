@@ -168,6 +168,11 @@ export default function OrderStepConfirm({
           {/* Special box: what is in it */}
           {isImmediate && (
             <div className="mt-3 sm:mt-4 pt-3 sm:pt-4 border-t border-gray-100 space-y-3">
+              {store.orderType === 'immediate-staff-pick' && (
+                <div className="text-sm sm:text-base text-gray-600">
+                  Ще подберем продуктите специално за теб.
+                </div>
+              )}
               {store.editionItems.length > 0 && (
                 <div>
                   <div className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-1">Съдържание:</div>

@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { verifySession } from '@/lib/auth/dal';
 import { STAFF_MANAGEMENT_ROLES } from '@/lib/auth/permissions';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { getOrderIdsWithItems, ORDER_NOT_ASSIGNED_MESSAGE } from '@/lib/data';
 import { createWaybillForOrder, SpeedyApiError } from '@/lib/delivery/speedy';
 import { bgnToEur } from '@/lib/delivery/speedy/config';
 import { isValidYmd, todaySofia } from '@/lib/delivery/speedy/dates';
@@ -100,7 +101,25 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     let created = 0;
     let failed = 0;
 
+    // Staff-pick boxes whose items were not assigned yet are not sent: counted as
+    // failed with the reason, the others proceed
+    const staffPickIds = (orders as OrderRow[])
+      .filter((o) => o.order_type === 'immediate-staff-pick')
+      .map((o) => o.id);
+    const assignedIds = await getOrderIdsWithItems(staffPickIds);
+
     for (const order of orders as OrderRow[]) {
+      if (order.order_type === 'immediate-staff-pick' && !assignedIds.has(order.id)) {
+        results.push({
+          orderId: order.id,
+          orderNumber: order.order_number,
+          status: 'failed',
+          error: ORDER_NOT_ASSIGNED_MESSAGE,
+        });
+        failed++;
+        continue;
+      }
+
       try {
         const result = await createWaybillForOrder(toOrderForShipment(order), {
           pickupDate: typeof pickupDate === 'string' ? pickupDate : undefined,

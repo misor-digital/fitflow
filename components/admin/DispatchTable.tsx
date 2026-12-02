@@ -15,6 +15,7 @@ import {
   type SenderMode,
 } from '@/lib/constants/speedy';
 import { todaySofia } from '@/lib/utils/sofia-time';
+import { isUnassignedStaffPick, NOT_ASSIGNED_TITLE } from '@/lib/order/immediate';
 
 export interface DispatchOrder {
   id: string;
@@ -121,8 +122,10 @@ export default function DispatchTable({
     setSelectedIds(new Set());
   }
 
-  // Rows can be selected to create a waybill (no waybill yet) or to cancel one
-  const isSelectable = (o: DispatchOrder) => !o.speedy_waybill_id || isWaybillCancellable(o);
+  // Rows can be selected to create a waybill (no waybill yet) or to cancel one. A staff-pick
+  // box whose items are not assigned yet cannot get a waybill, so it cannot be selected.
+  const isSelectable = (o: DispatchOrder) =>
+    !isUnassignedStaffPick(o) && (!o.speedy_waybill_id || isWaybillCancellable(o));
   const selectableOrders = orders.filter(isSelectable);
   const selectedOrders = selectableOrders.filter((o) => selectedIds.has(o.id));
   const selectedPending = selectedOrders.filter((o) => !o.speedy_waybill_id);
@@ -192,6 +195,7 @@ export default function DispatchTable({
   }
 
   function getNotCancellableReason(order: DispatchOrder): string {
+    if (isUnassignedStaffPick(order)) return NOT_ASSIGNED_TITLE;
     if (!order.speedy_waybill_id) return 'Няма товарителница';
     if (order.speedy_pickup_request_id) {
       return 'Включена в заявка за куриер — анулирането през системата не е възможно';
@@ -405,7 +409,8 @@ export default function DispatchTable({
             {orders.map((order) => {
               const hasWaybill = !!order.speedy_waybill_id;
               const cancellable = isWaybillCancellable(order);
-              const selectable = !hasWaybill || cancellable;
+              const unassigned = isUnassignedStaffPick(order);
+              const selectable = !unassigned && (!hasWaybill || cancellable);
               return (
                 <tr key={order.id} className="hover:bg-gray-50 border-b">
                   <td className="p-2" title={selectable ? undefined : getNotCancellableReason(order)}>
@@ -474,8 +479,18 @@ export default function DispatchTable({
                         )}
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 text-yellow-700 bg-yellow-100 px-2 py-0.5 rounded-full text-xs font-semibold">
-                        ⏳ Чака
+                      <span className="inline-flex flex-wrap items-center gap-1">
+                        <span className="inline-flex items-center gap-1 text-yellow-700 bg-yellow-100 px-2 py-0.5 rounded-full text-xs font-semibold">
+                          ⏳ Чака
+                        </span>
+                        {unassigned && (
+                          <span
+                            className="inline-flex items-center text-red-700 bg-red-100 px-2 py-0.5 rounded-full text-xs font-semibold"
+                            title={NOT_ASSIGNED_TITLE}
+                          >
+                            Неподредена
+                          </span>
+                        )}
                       </span>
                     )}
                   </td>
@@ -548,7 +563,8 @@ export default function DispatchTable({
                         </span>
                         <button
                           onClick={() => handleCreateSingle(order.id, modeFor(order))}
-                          disabled={creatingId === order.id}
+                          disabled={creatingId === order.id || unassigned}
+                          title={unassigned ? NOT_ASSIGNED_TITLE : undefined}
                           className="text-xs bg-[var(--color-brand-orange)] text-white px-2 py-1 rounded font-semibold disabled:opacity-50"
                         >
                           {creatingId === order.id ? '...' : 'Създай'}

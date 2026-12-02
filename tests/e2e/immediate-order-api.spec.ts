@@ -374,9 +374,10 @@ test.describe('immediate orders', () => {
       expect(cycle.status()).toBe(400);
       expect((await cycle.json()).error).toBe('Невалиден тип поръчка.');
 
+      // An edition that does not offer "Остави избора на нас" cannot be ordered that way
       const staffPick = await placeOrder(guest, box, reservationId, { orderType: 'immediate-staff-pick' });
       expect(staffPick.status()).toBe(400);
-      expect((await staffPick.json()).error).toBe('Невалиден тип поръчка.');
+      expect((await staffPick.json()).error).toBe('Тази кутия в момента не е достъпна.');
 
       // A conversion token would override the box type and the price: refused before it is looked up
       const conversion = await placeOrder(guest, box, reservationId, { conversionToken: crypto.randomUUID() });

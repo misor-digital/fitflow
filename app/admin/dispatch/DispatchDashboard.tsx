@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import DispatchTable, { type DispatchOrder } from '@/components/admin/DispatchTable';
 import DispatchActions from '@/components/admin/DispatchActions';
 import RequestPickupModal from '@/components/admin/RequestPickupModal';
-import { IMMEDIATE_QUEUE_LIMIT, IMMEDIATE_SCOPE } from '@/lib/order/immediate';
+import { IMMEDIATE_QUEUE_LIMIT, IMMEDIATE_SCOPE, isUnassignedStaffPick } from '@/lib/order/immediate';
 import {
   BULK_CALCULATE_MAX,
   formatPickupPeriod,
@@ -208,7 +208,8 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
     const scope = currentScope.current;
     const generation = scopeGeneration.current;
     const isStale = () => generation !== scopeGeneration.current;
-    const pendingIds = orderIds ?? orders.filter((o) => !o.speedy_waybill_id).map((o) => o.id);
+    const pendingIds =
+      orderIds ?? orders.filter((o) => !o.speedy_waybill_id && !isUnassignedStaffPick(o)).map((o) => o.id);
     if (pendingIds.length === 0) return;
     const senderModes = Object.fromEntries(pendingIds.map((id) => [id, modeFor(id)]));
     const pickupCount = pendingIds.filter((id) => senderModes[id] === 'pickup').length;

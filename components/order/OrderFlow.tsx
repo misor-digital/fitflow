@@ -8,7 +8,7 @@ import { computeOrderDerivedState, isImmediateOrderType, transformOrderToApiRequ
 import type { OrderStep, PricesMap } from '@/lib/order';
 import { isSubscriptionBox } from '@/lib/catalog';
 import type { CatalogData } from '@/lib/catalog';
-import { SOLD_OUT_NOTICE_KEY } from '@/lib/editions/wizard';
+import { SOLD_OUT_NOTICE_KEY, editionCheckoutReady } from '@/lib/editions/wizard';
 import { soldOutNames, type SoldOutItem } from '@/lib/editions/reservation-client';
 import OrderStepBox from './OrderStepBox';
 import OrderStepPersonalize from './OrderStepPersonalize';
@@ -54,7 +54,7 @@ export default function OrderFlow({
   // Set once the order is placed or the customer leaves for the edition page: no redirect may follow
   const skipEditionRedirectRef = useRef(false);
 
-  const { currentStep, setStep, promoCode, orderType, editionSlug, editionItems, reservationId } =
+  const { currentStep, setStep, promoCode, orderType, editionSlug, editionItems, reservationId, editionMode, editionTier } =
     useOrderStore();
   // A "Запази отново" request is in flight (the lock is in the store, so it outlives this component):
   // the order must wait for its answer
@@ -63,12 +63,14 @@ export default function OrderFlow({
   const user = useAuthStore((s) => s.user);
   const derived = computeOrderDerivedState(input);
 
-  // A special box is ready once the edition page has reserved its items for this edition
+  // A special box is ready once the edition page has prepared it for this edition: with the
+  // items reserved ("Избери сам") or with the chosen tier and sizes ("Остави избора на нас")
   const editionReady =
     !!edition &&
-    editionSlug === edition.slug &&
-    editionItems.length > 0 &&
-    !!reservationId &&
+    editionCheckoutReady(
+      { editionSlug, editionMode, editionTier, editionItems, orderType, reservationId },
+      edition.slug,
+    ) &&
     isImmediateOrderType(orderType);
 
   // Revealed box: skip personalization step entirely
@@ -89,11 +91,7 @@ export default function OrderFlow({
 
     if (edition) {
       if (skipEditionRedirectRef.current) return;
-      const ready =
-        store.editionSlug === edition.slug &&
-        store.editionItems.length > 0 &&
-        !!store.reservationId &&
-        isImmediateOrderType(store.orderType);
+      const ready = editionCheckoutReady(store, edition.slug) && isImmediateOrderType(store.orderType);
       if (!ready) {
         router.replace(`/box/special/${encodeURIComponent(edition.slug)}`);
         return;
@@ -451,7 +449,7 @@ export default function OrderFlow({
         steps={activeSteps}
       />
 
-      {edition && (visibleStep === 3 || visibleStep === 4) && (
+      {edition && orderType !== 'immediate-staff-pick' && (visibleStep === 3 || visibleStep === 4) && (
         <ReservationCountdown
           onSoldOut={showImmediateRefusal}
           disabled={isSubmitting}

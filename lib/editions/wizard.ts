@@ -152,6 +152,29 @@ export function editionDraftKey(draft: {
   return [draft.editionSlug ?? '', draft.editionTier ?? '', draft.editionSizeUpper, draft.editionSizeLower, items].join('|');
 }
 
+/**
+ * Whether the stored choice is a complete special box checkout for this edition: "Избери сам"
+ * needs its reserved items; "Остави избора на нас" needs only the chosen tier (no items, no
+ * reservation). The order type says which way the customer went on from the edition page.
+ */
+export function editionCheckoutReady(
+  state: {
+    editionSlug: string | null;
+    editionMode: string | null;
+    editionTier: string | null;
+    editionItems: unknown[];
+    orderType: string | null;
+    reservationId: string | null;
+  },
+  slug: string,
+): boolean {
+  if (state.editionSlug !== slug) return false;
+  if (state.orderType === 'immediate-staff-pick') {
+    return state.editionMode === 'staff_pick' && !!state.editionTier;
+  }
+  return state.orderType === 'immediate-self-pick' && state.editionItems.length > 0 && !!state.reservationId;
+}
+
 /** sessionStorage key: names of sold-out items to tell the customer about on the edition page. */
 export const SOLD_OUT_NOTICE_KEY = 'fitflow-edition-sold-out';
 

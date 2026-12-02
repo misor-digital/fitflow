@@ -231,7 +231,13 @@ export default async function OrderDetailPage({
         )}
       </div>
 
-      {/* Special box: what is in it */}
+      {/* Special box: what is in it, or that we pick it (staff-pick order not assigned yet) */}
+      {isImmediate && orderItems.length === 0 && order.order_type === 'immediate-staff-pick' && statusKey !== 'cancelled' && (
+        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">
+          <h2 className="text-lg font-bold text-gray-900 mb-4">Съдържание на кутията</h2>
+          <p className="text-sm text-gray-700">Ще подберем продуктите специално за теб.</p>
+        </div>
+      )}
       {isImmediate && orderItems.length > 0 && (
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">
           <h2 className="text-lg font-bold text-gray-900 mb-4">Съдържание на кутията</h2>
