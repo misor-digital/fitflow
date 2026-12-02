@@ -3,7 +3,7 @@ import { verifySession } from '@/lib/auth/dal';
 import { STAFF_MANAGEMENT_ROLES } from '@/lib/auth/permissions';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { getConfiguredSenderMode, getSpeedyPickupDefaults } from '@/lib/delivery/speedy/config';
-import { IMMEDIATE_ORDER_TYPES, IMMEDIATE_SCOPE } from '@/lib/order/immediate';
+import { IMMEDIATE_ORDER_TYPES, IMMEDIATE_QUEUE_LIMIT, IMMEDIATE_SCOPE } from '@/lib/order/immediate';
 
 const DISPATCH_COLUMNS =
   'id, order_number, user_id, customer_first_name, customer_last_name, delivery_method, shipping_address, speedy_waybill_id, speedy_parcel_ids, speedy_status, delivery_fee_eur, delivery_fee_actual_eur, speedy_sender_mode, speedy_pickup_request_id, speedy_pickup_requested_at, speedy_pickup_requests(pickup_date, pickup_period_from, pickup_period_to, status)';
@@ -13,9 +13,6 @@ const IMMEDIATE_DISPATCH_COLUMNS = `${DISPATCH_COLUMNS}, ship_by_date, order_typ
 
 /** Immediate orders that are still to be sent: not cancelled, delivered or refunded */
 const IMMEDIATE_FINISHED_STATUSES = '(cancelled,delivered,refunded)';
-
-/** The special boxes queue shows at most this many orders; bulk actions act on exactly those */
-const IMMEDIATE_QUEUE_LIMIT = 500;
 
 /**
  * The first IMMEDIATE_QUEUE_LIMIT + 1 immediate orders still to be sent, oldest

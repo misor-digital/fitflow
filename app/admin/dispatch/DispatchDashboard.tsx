@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import DispatchTable, { type DispatchOrder } from '@/components/admin/DispatchTable';
 import DispatchActions from '@/components/admin/DispatchActions';
 import RequestPickupModal from '@/components/admin/RequestPickupModal';
-import { IMMEDIATE_SCOPE } from '@/lib/order/immediate';
+import { IMMEDIATE_QUEUE_LIMIT, IMMEDIATE_SCOPE } from '@/lib/order/immediate';
 import {
   BULK_CALCULATE_MAX,
   formatPickupPeriod,
@@ -388,7 +388,7 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
       {/* Table */}
       {queueTruncated && (
         <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-lg text-sm">
-          Показани са първите 500 поръчки (най-ранна дата за изпращане). Изпратете ги и презаредете, за да видите останалите.
+          Показани са първите {IMMEDIATE_QUEUE_LIMIT} поръчки (най-ранна дата за изпращане). Останалите ще се появят, когато по-ранните бъдат доставени или отказани.
         </div>
       )}
       {loading ? (

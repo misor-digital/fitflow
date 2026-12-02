@@ -56,6 +56,7 @@ export default function DispatchActions({
 
       if (!res.ok) {
         const data = await res.json();
+        if (isStale()) return;
         alert(data.error || 'Грешка при генериране на етикети.');
         return;
       }
@@ -71,7 +72,7 @@ export default function DispatchActions({
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch {
-      alert('Грешка при генериране на етикети.');
+      if (!isStale()) alert('Грешка при генериране на етикети.');
     } finally {
       setIsPrinting(false);
     }

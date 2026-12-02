@@ -17,6 +17,12 @@ export type ImmediateOrderType = (typeof IMMEDIATE_ORDER_TYPES)[number];
  */
 export const IMMEDIATE_SCOPE = 'immediate';
 
+/**
+ * The special boxes dispatch queue lists at most this many orders (earliest
+ * ship-by date first); bulk actions act on exactly the listed ones.
+ */
+export const IMMEDIATE_QUEUE_LIMIT = 100;
+
 /** Whether an order type ships on its own (special box) instead of with a delivery cycle. */
 export function isImmediateOrderType(type: string | null | undefined): type is ImmediateOrderType {
   return IMMEDIATE_ORDER_TYPES.some((t) => t === type);
