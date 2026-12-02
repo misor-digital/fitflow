@@ -137,8 +137,12 @@ export async function POST(
   }
 }
 
-// DELETE /api/editions/:slug/reservation - release the visitor's active reservation (204 also when none)
-export async function DELETE(request: NextRequest): Promise<NextResponse> {
+// DELETE /api/editions/:slug/reservation - release the visitor's active reservation FOR THIS EDITION
+// (204 also when there is none, when it belongs to another edition, or the slug is unknown)
+export async function DELETE(
+  request: NextRequest,
+  { params }: { params: Promise<{ slug: string }> },
+): Promise<NextResponse> {
   try {
     const foreign = rejectForeignRequest(request);
     if (foreign) return foreign;
@@ -151,7 +155,11 @@ export async function DELETE(request: NextRequest): Promise<NextResponse> {
     const limited = await rateLimitReservations();
     if (limited) return limited;
 
-    await releaseInventoryReservation(token);
+    // Only a hold made for this edition is released: opening one box's page must never
+    // cancel the visitor's checkout for another
+    const { slug } = await params;
+    const edition = await getEditionBySlug(slug);
+    if (edition) await releaseInventoryReservation(token, edition.id);
 
     return new NextResponse(null, { status: 204, headers: NO_STORE });
   } catch (err) {

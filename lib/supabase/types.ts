@@ -2239,8 +2239,9 @@ export interface Database {
         Returns: InventoryReservationRow;
       };
       release_inventory_reservation: {
-        Args: { p_token: string };
-        Returns: undefined;
+        Args: { p_token: string; p_edition_id: string };
+        /** Whether a reservation was released (only the token's active one for that edition) */
+        Returns: boolean;
       };
       create_immediate_order: {
         Args: {

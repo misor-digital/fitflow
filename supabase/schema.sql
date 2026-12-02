@@ -2836,26 +2836,33 @@ COMMENT ON FUNCTION reserve_inventory IS 'All-or-nothing reservation for a token
 REVOKE ALL ON FUNCTION reserve_inventory(TEXT, UUID, TEXT, TEXT, TEXT, JSONB, UUID[], JSONB, TIMESTAMPTZ, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION reserve_inventory(TEXT, UUID, TEXT, TEXT, TEXT, JSONB, UUID[], JSONB, TIMESTAMPTZ, INTEGER) TO service_role;
 
--- Releases the token's active reservation (no-op when none).
-CREATE OR REPLACE FUNCTION release_inventory_reservation(p_token TEXT)
-RETURNS VOID
+-- Releases the token's active reservation only if it was made for p_edition_id
+-- (otherwise a no-op); returns whether one was released
+-- (migration 20261201162000_scope_reservation_release).
+CREATE OR REPLACE FUNCTION release_inventory_reservation(p_token TEXT, p_edition_id UUID)
+RETURNS BOOLEAN
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_released INTEGER;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
 
   UPDATE inventory_reservations
   SET status = 'released'
-  WHERE token = p_token AND status = 'active';
+  WHERE token = p_token AND status = 'active' AND edition_id = p_edition_id;
+
+  GET DIAGNOSTICS v_released = ROW_COUNT;
+  RETURN v_released > 0;
 END;
 $$;
 
-COMMENT ON FUNCTION release_inventory_reservation IS 'Releases the active reservation of a token (no-op when none)';
+COMMENT ON FUNCTION release_inventory_reservation IS 'Releases the token''s active reservation only if it was made for p_edition_id; otherwise a no-op. Returns whether one was released.';
 
-REVOKE ALL ON FUNCTION release_inventory_reservation(TEXT) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION release_inventory_reservation(TEXT) TO service_role;
+REVOKE ALL ON FUNCTION release_inventory_reservation(TEXT, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION release_inventory_reservation(TEXT, UUID) TO service_role;
 
 -- Immediate orders (migration 20261201150000_immediate_orders).
 -- create_immediate_order turns the token's active reservation into an
