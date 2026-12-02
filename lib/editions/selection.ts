@@ -9,7 +9,7 @@ import type { EditionTier, ReservationSlotSnapshot } from '@/lib/supabase/types'
 import type { Edition } from '@/lib/data/editions';
 import { getOptions } from '@/lib/data/catalog';
 import { fillableTiers, getSelectionVariants, tierSlots } from '@/lib/data/edition-storefront';
-import { MAX_SELF_PICK_BOX_ITEMS } from '@/lib/editions/tiers';
+import { MAX_BOX_ITEMS } from '@/lib/editions/tiers';
 
 export const UNAVAILABLE_MESSAGE = 'Тази кутия в момента не е достъпна.';
 export const SIZES_MESSAGE = 'Избери размер за горна и долна част.';
@@ -19,7 +19,7 @@ export const INCOMPLETE_BOX_MESSAGE = 'Попълни всички места в
 export const INVALID_REQUEST_MESSAGE = 'Невалиден формат на заявката.';
 
 /** More than this in one request is never a real box. */
-export const MAX_SELECTION_ITEMS = MAX_SELF_PICK_BOX_ITEMS;
+export const MAX_SELECTION_ITEMS = MAX_BOX_ITEMS;
 const MAX_ITEM_QUANTITY = 1000;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

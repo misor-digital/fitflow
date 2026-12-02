@@ -804,7 +804,7 @@ test.describe('reservation safety', () => {
     }
   });
 
-  test('a self-pick box of more than 30 items cannot be saved', async ({ page }) => {
+  test('a box of more than 30 items cannot be saved, whatever the modes of the edition', async ({ page }) => {
     const box = await createBox();
     const slugs: string[] = [];
     const create = async (modes: string[], quantities: [number, number]) => {
@@ -831,20 +831,25 @@ test.describe('reservation safety', () => {
       expect((await tooBig.json()).error).toBe('Кутията може да съдържа най-много 30 продукта.');
 
       expect((await create(['self_pick'], [20, 10])).status()).toBe(201);
-      // Only staff-pick boxes are not limited by a reservation
-      expect((await create(['staff_pick'], [20, 11])).status()).toBe(201);
+      // A staff-pick assignment takes at most 30 lines, so staff-pick-only boxes have the same limit
+      const staffOnlyTooBig = await create(['staff_pick'], [20, 11]);
+      expect(staffOnlyTooBig.status()).toBe(400);
+      expect((await staffOnlyTooBig.json()).error).toBe('Кутията може да съдържа най-много 30 продукта.');
+      expect((await create(['staff_pick'], [20, 10])).status()).toBe(201);
 
       // The database says the same, whatever the caller checked
-      const { error } = await db.rpc('save_edition', {
-        p_id: null,
-        p_fields: { slug: `test-big-${uniqueSuffix()}`, name: 'Голяма', modes: ['self_pick'], tiers: ['standard'] },
-        p_slots: [
-          { tier: 'standard', category_id: box.snacksCategoryId, quantity: 20, sort_order: 0 },
-          { tier: 'standard', category_id: box.clothesCategoryId, quantity: 11, sort_order: 1 },
-        ],
-        p_product_ids: null,
-      });
-      expect(error?.message).toContain('SELF_PICK_BOX_TOO_LARGE');
+      for (const modes of [['self_pick'], ['staff_pick']]) {
+        const { error } = await db.rpc('save_edition', {
+          p_id: null,
+          p_fields: { slug: `test-big-${uniqueSuffix()}`, name: 'Голяма', modes, tiers: ['standard'] },
+          p_slots: [
+            { tier: 'standard', category_id: box.snacksCategoryId, quantity: 20, sort_order: 0 },
+            { tier: 'standard', category_id: box.clothesCategoryId, quantity: 11, sort_order: 1 },
+          ],
+          p_product_ids: null,
+        });
+        expect(error?.message).toContain('BOX_TOO_LARGE');
+      }
     } finally {
       for (const slug of slugs) await db.from('editions').delete().eq('slug', slug);
       await cleanUp(box);

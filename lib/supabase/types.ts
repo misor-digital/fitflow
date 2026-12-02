@@ -936,6 +936,12 @@ export interface InventoryCategoryHoldbackRow {
   held: number;
 }
 
+/** One row of inventory_staff_pick_free(): eligible units minus the full hold of all unassigned staff-pick orders */
+export interface InventoryStaffPickFreeRow {
+  category_id: string;
+  free: number;
+}
+
 // ============================================================================
 // Order Items Table (item lines of immediate orders)
 // ============================================================================
@@ -2203,6 +2209,11 @@ export interface Database {
         /** p_exclude_order_id leaves that order's own hold-back out */
         Args: { p_exclude_order_id?: string | null };
         Returns: InventoryCategoryHoldbackRow[];
+      };
+      inventory_staff_pick_free: {
+        /** Without sizes the storefront counts every size; create_staff_pick_order passes both */
+        Args: { p_product_ids?: string[] | null; p_size_upper?: string | null; p_size_lower?: string | null };
+        Returns: InventoryStaffPickFreeRow[];
       };
       inventory_category_availability: {
         /** Available units minus the capacity held back by unassigned staff-pick orders */

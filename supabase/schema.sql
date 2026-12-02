@@ -2320,10 +2320,9 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_tiers TEXT[];
-  v_modes TEXT[];
   v_tier TEXT;
 BEGIN
-  SELECT tiers, modes INTO v_tiers, v_modes FROM editions WHERE id = p_edition_id;
+  SELECT tiers INTO v_tiers FROM editions WHERE id = p_edition_id;
 
   IF EXISTS (
     SELECT 1 FROM edition_slots WHERE edition_id = p_edition_id AND NOT (tier = ANY (v_tiers))
@@ -2347,16 +2346,17 @@ BEGIN
     RAISE EXCEPTION 'PRODUCT_NOT_IN_SLOT_CATEGORIES';
   END IF;
 
-  -- A reservation holds at most 30 items, so a self-pick tier cannot be larger
-  -- (migration 20261201141000_harden_reservations)
-  IF 'self_pick' = ANY (v_modes) AND EXISTS (
+  -- A self-pick reservation holds at most 30 items and a staff-pick assignment takes at
+  -- most 30 lines, so no tier of any edition can be larger
+  -- (migrations 20261201141000_harden_reservations, 20261201161000_staff_pick_hardening)
+  IF EXISTS (
     SELECT 1
     FROM edition_slots
     WHERE edition_id = p_edition_id
     GROUP BY tier
     HAVING SUM(quantity) > 30
   ) THEN
-    RAISE EXCEPTION 'SELF_PICK_BOX_TOO_LARGE';
+    RAISE EXCEPTION 'BOX_TOO_LARGE';
   END IF;
 END;
 $$;
@@ -2639,6 +2639,49 @@ COMMENT ON FUNCTION inventory_category_availability IS 'Per category: units avai
 
 REVOKE ALL ON FUNCTION inventory_category_availability(TEXT, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION inventory_category_availability(TEXT, UUID) TO service_role;
+
+-- Per active category: units that can fill a staff-pick box (active variants of active
+-- products, on p_product_ids when given, in the customer's sizes when both sizes are
+-- given for a sized category, minus active reservations) minus the FULL hold of every
+-- unassigned staff-pick order (never below 0). Conservative: a unit is never promised
+-- twice. Used by create_staff_pick_order and the storefront (migration
+-- 20261201161000_staff_pick_hardening).
+CREATE OR REPLACE FUNCTION inventory_staff_pick_free(
+  p_product_ids UUID[] DEFAULT NULL,
+  p_size_upper TEXT DEFAULT NULL,
+  p_size_lower TEXT DEFAULT NULL
+)
+RETURNS TABLE (category_id UUID, free INTEGER)
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT e.category_id, GREATEST(e.eligible - COALESCE(h.held, 0), 0)::INTEGER
+  FROM (
+    SELECT p.category_id, COALESCE(SUM(a.available), 0) AS eligible
+    FROM inventory_variant_availability(NULL) a
+    JOIN inventory_variants v ON v.id = a.variant_id AND v.is_active
+    JOIN inventory_products p ON p.id = v.product_id AND p.is_active
+    JOIN inventory_categories c ON c.id = p.category_id AND c.is_active
+    WHERE (p_product_ids IS NULL OR p.id = ANY (p_product_ids))
+      AND (
+        NOT c.is_sized
+        OR p_size_upper IS NULL
+        OR p_size_lower IS NULL
+        OR (
+          p.garment_part IS NOT NULL
+          AND v.size = (CASE p.garment_part WHEN 'top' THEN p_size_upper ELSE p_size_lower END)
+        )
+      )
+    GROUP BY p.category_id
+  ) e
+  LEFT JOIN inventory_category_holdback(NULL) h ON h.category_id = e.category_id;
+$$;
+
+COMMENT ON FUNCTION inventory_staff_pick_free IS 'Per active category: units that can fill a staff-pick box (active variants of active products, on p_product_ids when given, in the customer''s sizes when both sizes are given for a sized category, minus active reservations) minus the FULL hold of every unassigned staff-pick order (never below 0). Conservative: a unit is never promised twice.';
+
+REVOKE ALL ON FUNCTION inventory_staff_pick_free(UUID[], TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION inventory_staff_pick_free(UUID[], TEXT, TEXT) TO service_role;
 
 -- All-or-nothing reservation for one token (one active per token; a new one releases
 -- the old). Raises EDITION_INACTIVE, EDITION_CHANGED (the edition is not at the
@@ -3146,8 +3189,7 @@ DECLARE
   v_cat_active BOOLEAN;
   v_is_sized BOOLEAN;
   v_needs_sizes BOOLEAN := false;
-  v_cat_available INTEGER;
-  v_eligible INTEGER;
+  v_free INTEGER;
   v_order orders;
 BEGIN
   -- Global inventory lock first (transaction-level, re-entrant), before any row lock
@@ -3203,6 +3245,22 @@ BEGIN
   v_size_upper := NULLIF(p_order->>'size_upper', '');
   v_size_lower := NULLIF(p_order->>'size_lower', '');
 
+  -- Keep the rows that contribute to the capacity from being switched off or changed
+  -- while it is decided: the slot categories, then their products and variants, each
+  -- in id order (the catalogue edits of the inventory admin take no advisory lock)
+  PERFORM 1
+  FROM inventory_categories c
+  WHERE c.id IN (SELECT (s->>'category_id')::UUID FROM jsonb_array_elements(v_slots) AS s)
+  ORDER BY c.id
+  FOR SHARE;
+
+  PERFORM 1
+  FROM inventory_products p
+  JOIN inventory_variants v ON v.product_id = p.id
+  WHERE p.category_id IN (SELECT (s->>'category_id')::UUID FROM jsonb_array_elements(v_slots) AS s)
+  ORDER BY p.id, v.id
+  FOR SHARE OF p, v;
+
   -- Capacity per slot category (a category listed twice counts once, with the sum)
   FOR v_slot IN
     SELECT (s->>'category_id')::UUID AS category_id, SUM((s->>'quantity')::INTEGER)::INTEGER AS quantity
@@ -3225,29 +3283,13 @@ BEGIN
       END IF;
     END IF;
 
-    -- Units left in the category once other staff-pick orders' hold-back is taken out
-    SELECT ca.available INTO v_cat_available
-    FROM inventory_category_availability(NULL, NULL) ca
-    WHERE ca.category_id = v_slot.category_id;
+    -- Eligible units (edition's products, customer's sizes) minus the FULL hold of
+    -- every unassigned staff-pick order in the category
+    SELECT f.free INTO v_free
+    FROM inventory_staff_pick_free(v_product_ids, v_size_upper, v_size_lower) f
+    WHERE f.category_id = v_slot.category_id;
 
-    -- Units among the edition's eligible products (in the customer's size for a sized category)
-    SELECT COALESCE(SUM(a.available), 0)::INTEGER INTO v_eligible
-    FROM inventory_variants v
-    JOIN inventory_products p ON p.id = v.product_id
-    JOIN inventory_variant_availability(NULL) a ON a.variant_id = v.id
-    WHERE p.category_id = v_slot.category_id
-      AND v.is_active
-      AND p.is_active
-      AND (v_product_ids IS NULL OR p.id = ANY (v_product_ids))
-      AND (
-        NOT v_is_sized
-        OR (
-          p.garment_part IS NOT NULL
-          AND v.size = (CASE p.garment_part WHEN 'top' THEN v_size_upper ELSE v_size_lower END)
-        )
-      );
-
-    IF COALESCE(v_cat_available, 0) < v_slot.quantity OR v_eligible < v_slot.quantity THEN
+    IF COALESCE(v_free, 0) < v_slot.quantity THEN
       v_short := v_short || v_slot.category_id::TEXT;
     END IF;
   END LOOP;
@@ -3301,7 +3343,7 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION create_staff_pick_order IS 'Creates an immediate-staff-pick order WITHOUT items and its first status history entry, under the inventory lock. Raises EDITION_INACTIVE, EDITION_CHANGED, or CAPACITY:<category ids> when a slot has too little capacity (also counting the hold-back, the edition''s eligible products and the customer''s sizes); then nothing is written. The order holds back its slots'' capacity until items are assigned.';
+COMMENT ON FUNCTION create_staff_pick_order IS 'Creates an immediate-staff-pick order WITHOUT items and its first status history entry, under the inventory lock and FOR SHARE locks on the contributing catalogue rows. Raises EDITION_INACTIVE, EDITION_CHANGED, or CAPACITY:<category ids> when, for a slot category, the eligible units (edition''s products, customer''s sizes) minus the full hold of all unassigned staff-pick orders are fewer than the slot''s quantity; then nothing is written. The order holds back its slots'' capacity until items are assigned.';
 
 REVOKE ALL ON FUNCTION create_staff_pick_order(JSONB) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION create_staff_pick_order(JSONB) TO service_role;
@@ -3355,15 +3397,21 @@ BEGIN
     RAISE EXCEPTION 'INVALID_ITEMS';
   END IF;
 
-  -- Keep the items' variants, products and categories from being switched off
-  -- while this assignment is decided (parents first, in a fixed order)
+  -- Keep the rows that contribute to the capacity from being switched off or changed
+  -- while this assignment is decided: the slot categories, then their products and
+  -- variants, each in id order
   PERFORM 1
-  FROM inventory_variants v
-  JOIN inventory_products p ON p.id = v.product_id
-  JOIN inventory_categories c ON c.id = p.category_id
-  WHERE v.id IN (SELECT (e->>'variant_id')::UUID FROM jsonb_array_elements(p_items) AS e)
-  ORDER BY c.id, p.id, v.id
-  FOR SHARE OF c, p, v;
+  FROM inventory_categories c
+  WHERE c.id IN (SELECT (s->>'category_id')::UUID FROM jsonb_array_elements(v_order.edition_slots) AS s)
+  ORDER BY c.id
+  FOR SHARE;
+
+  PERFORM 1
+  FROM inventory_products p
+  JOIN inventory_variants v ON v.product_id = p.id
+  WHERE p.category_id IN (SELECT (s->>'category_id')::UUID FROM jsonb_array_elements(v_order.edition_slots) AS s)
+  ORDER BY p.id, v.id
+  FOR SHARE OF p, v;
 
   -- Eligibility and exact fill of the slots
   WITH it AS (
@@ -3489,7 +3537,7 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION assign_order_items IS 'Staff fill the slots of an unassigned immediate-staff-pick order from stock, under the inventory lock: item lines (source staff) and one assignment movement per variant, in one transaction. Raises NOT_ASSIGNABLE, INVALID_ITEMS or SOLD_OUT:<variant ids>; then nothing is written. The order''s own capacity hold-back is released by the items appearing.';
+COMMENT ON FUNCTION assign_order_items IS 'Staff fill the slots of an unassigned immediate-staff-pick order from stock, under the inventory lock and FOR SHARE locks on the contributing catalogue rows: item lines (source staff) and one assignment movement per variant, in one transaction. Raises NOT_ASSIGNABLE, INVALID_ITEMS or SOLD_OUT:<variant ids>; then nothing is written. The order''s own capacity hold-back is released by the items appearing.';
 
 REVOKE ALL ON FUNCTION assign_order_items(UUID, JSONB, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION assign_order_items(UUID, JSONB, UUID) TO service_role;

@@ -170,23 +170,32 @@ async function readAvailability(
 // Storefront
 // ============================================================================
 
-/** Units left per category with the staff-pick hold-back taken out, for the given categories. */
-async function readCategoryAvailability(categoryIds: string[]): Promise<Map<string, number>> {
-  const available = new Map<string, number>();
-  if (categoryIds.length === 0) return available;
-  const { data, error } = await supabaseAdmin.rpc('inventory_category_availability', {
-    p_exclude_token: null,
-    p_exclude_order_id: null,
+/**
+ * Units that can fill a staff-pick box per category: the edition's eligible products (every
+ * size, as sizes are not known yet) minus the full hold of every unassigned staff-pick order.
+ * The same rule create_staff_pick_order applies, so the page and the order agree as far as
+ * they can; the customer's own reservation is not excluded (the page releases it first).
+ */
+async function readStaffPickFree(
+  categoryIds: string[],
+  productIds: string[],
+): Promise<Map<string, number>> {
+  const free = new Map<string, number>();
+  if (categoryIds.length === 0) return free;
+  const { data, error } = await supabaseAdmin.rpc('inventory_staff_pick_free', {
+    p_product_ids: productIds.length > 0 ? productIds : null,
+    p_size_upper: null,
+    p_size_lower: null,
   });
   if (error) {
-    console.error('Edition storefront: loading category availability:', error);
+    console.error('Edition storefront: loading staff-pick capacity:', error);
     throw new Error('Failed to load availability.');
   }
   const wanted = new Set(categoryIds);
   for (const row of data ?? []) {
-    if (wanted.has(row.category_id)) available.set(row.category_id, row.available);
+    if (wanted.has(row.category_id)) free.set(row.category_id, row.free);
   }
-  return available;
+  return free;
 }
 
 /**
@@ -204,8 +213,8 @@ export async function getEditionStorefront(
   if (tiers.length === 0) return null;
 
   const offersStaffPick = edition.modes.includes('staff_pick');
-  const categoryAvailable = offersStaffPick
-    ? await readCategoryAvailability([...new Set(edition.slots.map((s) => s.category_id))])
+  const categoryFree = offersStaffPick
+    ? await readStaffPickFree([...new Set(edition.slots.map((s) => s.category_id))], edition.product_ids)
     : new Map<string, number>();
 
   const tierList: StorefrontTier[] = tiers.map((tier) => {
@@ -218,7 +227,7 @@ export async function getEditionStorefront(
       boxType: TIER_BOX_TYPE[tier],
       needsSizes: slots.some((s) => s.is_sized),
       staffPickAvailable:
-        offersStaffPick && [...needed].every(([categoryId, quantity]) => (categoryAvailable.get(categoryId) ?? 0) >= quantity),
+        offersStaffPick && [...needed].every(([categoryId, quantity]) => (categoryFree.get(categoryId) ?? 0) >= quantity),
       slots: slots.map((s) => ({
         categoryId: s.category_id,
         categoryName: s.category_name,
