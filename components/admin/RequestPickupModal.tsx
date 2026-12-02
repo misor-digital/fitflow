@@ -10,6 +10,8 @@ import {
 
 interface RequestPickupModalProps {
   cycleId: string;
+  /** Set in the immediate scope (no cycle): the listed orders, sent instead of `cycleId` */
+  orderIds?: string[];
   eligibleCount: number;
   skippedCount: number;
   onClose: () => void;
@@ -33,6 +35,7 @@ interface PickupResult {
 
 export default function RequestPickupModal({
   cycleId,
+  orderIds,
   eligibleCount,
   skippedCount,
   onClose,
@@ -111,7 +114,7 @@ export default function RequestPickupModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          cycleId,
+          ...(orderIds ? { orderIds } : { cycleId }),
           pickupDate,
           visitEndTime,
           contactName: contactName.trim() || undefined,

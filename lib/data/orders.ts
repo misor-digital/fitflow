@@ -17,7 +17,7 @@ import type {
   OrderItemRow,
   EditionTier,
 } from '@/lib/supabase/types';
-import { IMMEDIATE_ORDER_TYPES, isImmediateOrderType } from '@/lib/order/immediate';
+import { IMMEDIATE_ORDER_TYPES, IMMEDIATE_SCOPE, isImmediateOrderType } from '@/lib/order/immediate';
 import {
   validatePromoCode,
   incrementPromoCodeUsage,
@@ -167,6 +167,35 @@ export async function getOrderItems(orderId: string): Promise<OrderItemRow[]> {
   }
 
   return data ?? [];
+}
+
+/**
+ * The item lines of several immediate orders in ONE query (for the admin orders
+ * page, no query per order). Same sort order as getOrderItems; every requested
+ * order id has an entry, empty when the order has no items.
+ */
+export async function getOrderItemsByOrders(
+  orderIds: string[],
+): Promise<Record<string, OrderItemRow[]>> {
+  const result: Record<string, OrderItemRow[]> = {};
+  for (const id of orderIds) result[id] = [];
+  if (orderIds.length === 0) return result;
+
+  const { data, error } = await supabaseAdmin
+    .from('order_items')
+    .select('*')
+    .in('order_id', orderIds)
+    .order('category_name', { ascending: true })
+    .order('product_name', { ascending: true })
+    .order('variant_label', { ascending: true });
+
+  if (error) {
+    console.error('Error fetching order items for orders:', error);
+    throw new Error('Failed to fetch order items.');
+  }
+
+  for (const item of data ?? []) result[item.order_id]?.push(item);
+  return result;
 }
 
 /** What a variant is called for a customer: product, variant label and size. */
@@ -618,7 +647,7 @@ export async function getOrderStatusHistoryBatch(
 
 /**
  * Get total order count - for admin dashboard.
- * Optionally scoped to a delivery cycle.
+ * Optionally scoped to a delivery cycle, or to the immediate orders (IMMEDIATE_SCOPE).
  */
 export const getOrdersCount = cache(
   async (cycleId?: string): Promise<number> => {
@@ -626,7 +655,8 @@ export const getOrdersCount = cache(
       .from('orders')
       .select('*', { count: 'exact', head: true });
 
-    if (cycleId) query = query.eq('delivery_cycle_id', cycleId);
+    if (cycleId === IMMEDIATE_SCOPE) query = query.in('order_type', [...IMMEDIATE_ORDER_TYPES]);
+    else if (cycleId) query = query.eq('delivery_cycle_id', cycleId);
 
     const { count, error } = await query;
 
@@ -661,7 +691,9 @@ export const getOrdersPaginated = cache(
     if (filters?.boxType) {
       query = query.eq('box_type', filters.boxType);
     }
-    if (filters?.cycleId) {
+    if (filters?.cycleId === IMMEDIATE_SCOPE) {
+      query = query.in('order_type', [...IMMEDIATE_ORDER_TYPES]);
+    } else if (filters?.cycleId) {
       query = query.eq('delivery_cycle_id', filters.cycleId);
     }
     if (filters?.search) {

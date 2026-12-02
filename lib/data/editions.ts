@@ -195,6 +195,17 @@ export async function getEditionBySlug(slug: string): Promise<Edition | null> {
   return edition ?? null;
 }
 
+/** Names of the given editions by id, in one query. Editions that no longer exist are left out. */
+export async function getEditionNames(editionIds: string[]): Promise<Record<string, string>> {
+  const names: Record<string, string> = {};
+  for (const ids of chunk([...new Set(editionIds)], ID_BATCH_SIZE)) {
+    const { data, error } = await supabaseAdmin.from('editions').select('id, name').in('id', ids);
+    if (error) throw dbError('loading edition names', error);
+    for (const edition of data ?? []) names[edition.id] = edition.name;
+  }
+  return names;
+}
+
 // ============================================================================
 // Choices for the admin form
 // ============================================================================

@@ -5,6 +5,8 @@ import type { LabelFormat } from '@/lib/delivery/speedy/labels';
 
 interface DispatchActionsProps {
   cycleId: string;
+  /** Set in the immediate scope (no cycle): the listed orders, sent instead of `cycleId` */
+  orderIds?: string[];
   hasPendingOrders: boolean;
   hasWaybills: boolean;
   onBulkCreate: () => void;
@@ -19,6 +21,7 @@ interface DispatchActionsProps {
 
 export default function DispatchActions({
   cycleId,
+  orderIds,
   hasPendingOrders,
   hasWaybills,
   onBulkCreate,
@@ -40,7 +43,9 @@ export default function DispatchActions({
       const res = await fetch('/api/admin/speedy/labels', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cycleId, format: labelFormat, senderCopy }),
+        body: JSON.stringify(
+          orderIds ? { orderIds, format: labelFormat, senderCopy } : { cycleId, format: labelFormat, senderCopy },
+        ),
       });
 
       if (!res.ok) {
@@ -53,7 +58,7 @@ export default function DispatchActions({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `labels-${cycleId}.pdf`;
+      a.download = `labels-${orderIds ? 'special-boxes' : cycleId}.pdf`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
