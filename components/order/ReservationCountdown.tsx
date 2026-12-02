@@ -81,7 +81,7 @@ export default function ReservationCountdown({ onSoldOut, disabled }: Reservatio
 
   if (expired) {
     return (
-      <div className="mb-6 rounded-xl border-l-4 border-[var(--color-brand-orange)] bg-orange-50 p-4 text-sm text-[var(--color-brand-navy)] sm:text-base">
+      <div className="mb-6 rounded-xl border-l-4 border-[var(--edition-accent)] bg-[var(--edition-accent-soft)] p-4 text-sm text-[var(--edition-ink)] sm:text-base">
         <p className="font-semibold">
           Резервацията изтече. Ще проверим дали продуктите са още налични, когато потвърдиш поръчката.
         </p>
@@ -89,7 +89,7 @@ export default function ReservationCountdown({ onSoldOut, disabled }: Reservatio
           type="button"
           onClick={renew}
           disabled={renewing || disabled}
-          className="mt-3 rounded-full bg-[var(--color-brand-orange)] px-5 py-2 text-sm font-semibold text-white shadow transition-colors hover:bg-[var(--color-brand-orange-dark)] disabled:cursor-not-allowed disabled:bg-gray-300"
+          className="mt-3 rounded-full bg-[var(--edition-accent)] px-5 py-2 text-sm font-semibold text-white shadow transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:bg-gray-300"
         >
           Запази отново
         </button>
@@ -99,7 +99,7 @@ export default function ReservationCountdown({ onSoldOut, disabled }: Reservatio
   }
 
   return (
-    <div className="mb-6 rounded-xl bg-orange-50 p-3 text-center text-sm font-semibold text-[var(--color-brand-navy)] sm:text-base">
+    <div className="mb-6 rounded-xl bg-[var(--edition-accent-soft)] p-3 text-center text-sm font-semibold text-[var(--edition-ink)] sm:text-base">
       Продуктите са запазени за теб още {formatRemaining(expiresMs - now)}.
     </div>
   );

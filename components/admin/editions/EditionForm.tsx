@@ -11,7 +11,7 @@ import {
   EDITION_TIERS,
   EDITION_TIER_LABELS,
 } from '@/lib/editions/tiers';
-import { EDITION_PRESET_IDS, EDITION_PRESET_LABELS } from '@/lib/editions/presets';
+import { EDITION_PRESETS, EDITION_PRESET_IDS, EDITION_PRESET_LABELS } from '@/lib/editions/presets';
 import {
   INPUT_CLASS,
   LABEL_CLASS,
@@ -458,6 +458,23 @@ export default function EditionForm({ edition, categories, products, prices }: E
             </option>
           ))}
         </select>
+        <ul className="mt-2 flex flex-wrap gap-3">
+          {EDITION_PRESET_IDS.map((presetId) => (
+            <li
+              key={presetId}
+              className={`flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs ${
+                presetId === preset ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="inline-block h-3.5 w-3.5 rounded-full border border-gray-300"
+                style={{ backgroundColor: EDITION_PRESETS[presetId].vars['--edition-accent'] }}
+              />
+              {EDITION_PRESET_LABELS[presetId]}
+            </li>
+          ))}
+        </ul>
       </div>
 
       <div className="max-w-[14rem]">
