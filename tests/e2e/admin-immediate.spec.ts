@@ -539,6 +539,17 @@ test.describe('special boxes in the admin panel', () => {
         }),
     );
 
+    // The special boxes queue is answered empty here, so the test needs no other test's orders
+    await page.route(
+      (url) => url.pathname === '/api/admin/speedy/dispatch' && url.searchParams.get('scope') === 'immediate',
+      (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ orders: [], senderMode: 'pickup', visitFeeEur: null }),
+        }),
+    );
+
     // The first price request is held until released
     let calcRequests = 0;
     let releaseCalc!: () => void;
@@ -575,7 +586,7 @@ test.describe('special boxes in the admin panel', () => {
 
     // Leave the cycle and come back to it
     await scope.selectOption({ label: IMMEDIATE_OPTION });
-    await expect(page.getByRole('columnheader', { name: 'Изпрати до' })).toBeVisible();
+    await expect(page.getByText('Няма специални кутии за изпращане.')).toBeVisible();
     await scope.selectOption(cycleValue);
     await expect(row).toHaveCount(1);
 
@@ -592,9 +603,9 @@ test.describe('special boxes in the admin panel', () => {
     expect(calcRequests).toBe(1);
   });
 
-  test('the special boxes queue warns when only the first 500 orders are shown', async ({ page }) => {
+  test('the special boxes queue warns when only the first 100 orders are shown', async ({ page }) => {
     await login(page, staff.email);
-    // Answered here: 501 real orders would be needed to see the real limit
+    // Answered here: 101 real orders would be needed to see the real limit
     await page.route('**/api/admin/speedy/dispatch?scope=immediate', (route) =>
       route.fulfill({
         status: 200,
@@ -603,11 +614,11 @@ test.describe('special boxes in the admin panel', () => {
       }),
     );
     await page.goto('/admin/dispatch');
-    await expect(page.getByText(/Показани са първите 500 поръчки/)).toHaveCount(0);
+    await expect(page.getByText(/Показани са първите 100 поръчки/)).toHaveCount(0);
     await page.locator('select').first().selectOption({ label: IMMEDIATE_OPTION });
     await expect(
       page.getByText(
-        'Показани са първите 500 поръчки (най-ранна дата за изпращане). Изпратете ги и презаредете, за да видите останалите.',
+        'Показани са първите 100 поръчки (най-ранна дата за изпращане). Останалите ще се появят, когато по-ранните бъдат доставени или отказани.',
       ),
     ).toBeVisible();
   });
