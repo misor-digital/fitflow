@@ -677,6 +677,107 @@ test.describe('"Остави избора на нас": the customer side', () =
     expect(used!.status).toBe('consumed');
   });
 
+  test('a release answered after the customer left the page does not touch the stored checkout', async ({ page }) => {
+    const shop = await createShop({ modes: ['staff_pick'] });
+    const email = `gost.zakasnyal.${uniqueSuffix()}@fitflow.test`;
+    const storedOrder = () =>
+      page.evaluate(() => {
+        const raw = sessionStorage.getItem('fitflow-order-storage');
+        const state = raw ? JSON.parse(raw).state : {};
+        return {
+          orderType: state.orderType,
+          editionTier: state.editionTier,
+          editionItems: state.editionItems,
+          boxType: state.boxType,
+        };
+      });
+
+    // A working staff-pick checkout (the page settles first, then Continue is enabled)
+    await openEdition(page, shop);
+    await tierCard(page, 'Стандартна').click();
+    await expect(page.getByRole('button', { name: CONTINUE })).toBeEnabled();
+    await page.getByRole('button', { name: CONTINUE }).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+    const before = await storedOrder();
+    expect(before).toMatchObject({ orderType: 'immediate-staff-pick', editionTier: 'standard', editionItems: [] });
+
+    // Hold the release the edition page sends when it opens again
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let seen!: () => void;
+    const requested = new Promise<void>((resolve) => {
+      seen = resolve;
+    });
+    await page.route('**/api/editions/*/reservation', async (route) => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      seen();
+      await gate;
+      return route.continue();
+    });
+
+    // Back to the edition page (client-side), then forward to the checkout before the answer comes
+    await page.goBack();
+    await requested;
+    await page.goForward();
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+
+    const answered = page.waitForResponse(
+      (response) => response.request().method() === 'DELETE' && response.url().includes(`/api/editions/${shop.slug}/reservation`),
+    );
+    open();
+    expect((await answered).status()).toBe(204);
+    await page.waitForTimeout(1000);
+
+    // Nothing changed: the order type, box, tier and items are as they were, and the checkout still works
+    expect(await storedOrder()).toEqual(before);
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+    await fillDetailsStep(page, { guestEmail: email, open: async () => {} });
+    const orderNumber = await confirmOrder(page);
+    const { data: order } = await db.from('orders').select('order_type').eq('order_number', orderNumber).single();
+    expect(order!.order_type).toBe('immediate-staff-pick');
+  });
+
+  test('a release for an edition the visitor holds nothing in answers 204 and does not use the quota', async ({ playwright, baseURL }) => {
+    const shopA = await createShop();
+    const shopB = await createShop({ modes: ['staff_pick'] });
+    const ip = `10.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
+    const guest = await playwright.request.newContext({
+      baseURL,
+      extraHTTPHeaders: { 'x-forwarded-for': ip, origin: new URL(baseURL!).origin },
+    });
+    const key = `edition_reserve:${ip}`;
+    const usedQuota = async () => {
+      const { data } = await db.from('rate_limits').select('count').eq('key', key);
+      return data!.length === 0 ? 0 : (data![0].count as number);
+    };
+    try {
+      // An unrelated hold: a self-pick box of edition A (one request against the quota)
+      const reserved = await guest.post(`/api/editions/${shopA.slug}/reservation`, {
+        data: { tier: 'standard', items: standardItems(shopA) },
+      });
+      expect(reserved.status(), await reserved.text()).toBe(201);
+      const before = await usedQuota();
+      expect(before).toBe(1);
+
+      // The visitor holds nothing in B, and B's slug may even be unknown: 204, quota untouched
+      expect((await guest.delete(`/api/editions/${shopB.slug}/reservation`)).status()).toBe(204);
+      expect((await guest.delete('/api/editions/ne-sashtestvuva/reservation')).status()).toBe(204);
+      expect(await usedQuota()).toBe(before);
+      const { data: held } = await db.from('inventory_reservations').select('status').eq('edition_id', shopA.editionId);
+      expect(held![0].status).toBe('active');
+
+      // An actual release is counted
+      expect((await guest.delete(`/api/editions/${shopA.slug}/reservation`)).status()).toBe(204);
+      expect(await usedQuota()).toBe(before + 1);
+      const { data: released } = await db.from('inventory_reservations').select('status').eq('edition_id', shopA.editionId);
+      expect(released![0].status).toBe('released');
+    } finally {
+      await guest.dispose();
+    }
+  });
+
   test('with no garment in the customer\'s size the order is refused with the capacity message and nothing is written', async ({ page }) => {
     const shop = await createShop();
     const email = `gost.xs.${uniqueSuffix()}@fitflow.test`;

@@ -653,18 +653,21 @@ test.describe('reservations', () => {
     const box = await createBox();
     const guest = await visitor();
     try {
-      // A visitor with no cookie has nothing to release and is never limited, so first
-      // get a cookie with one reservation (request 1 of 300)
-      const first = await reserve(guest, box, { tier: 'standard', items: [[box.a2, 2]] });
-      expect(first.status()).toBe(201);
-
+      // Only an actual reservation or release counts against the quota (a release with
+      // nothing to do answers 204 before it), so alternate: 149 x (reserve, release) = 298
+      // requests, then two reservations make 300
       let lastStatus = 0;
-      for (let i = 0; i < 299; i += 1) {
-        lastStatus = (await guest.delete(`/api/editions/${box.slug}/reservation`)).status();
+      for (let i = 0; i < 149; i += 1) {
+        const made = await reserve(guest, box, { tier: 'standard', items: [[box.a2, 2]] });
+        const released = await guest.delete(`/api/editions/${box.slug}/reservation`);
+        lastStatus = made.status() === 201 ? released.status() : made.status();
         if (lastStatus !== 204) break;
       }
       expect(lastStatus).toBe(204);
+      expect((await reserve(guest, box, { tier: 'standard', items: [[box.a2, 2]] })).status()).toBe(201);
+      expect((await reserve(guest, box, { tier: 'standard', items: [[box.a2, 2]] })).status()).toBe(201);
 
+      // The visitor holds a box, so this release is real and is limited
       const limited = await guest.delete(`/api/editions/${box.slug}/reservation`);
       expect(limited.status()).toBe(429);
       expect((await limited.json()).error).toBe('Твърде много заявки. Моля, опитайте по-късно.');

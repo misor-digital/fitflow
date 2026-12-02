@@ -283,30 +283,36 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     }
   }
 
+  /** Whether this page instance is still the open one (it was not left or opened anew since). */
+  const isPageLive = () => visitRef.current !== null && activeWizardVisit === visitRef.current;
+
   /**
    * Give the visitor's own hold back on the server (it does nothing when there is none: the
    * local reservation fields may have been cleared by an edit while the hold lives on), drop
-   * the stale local reservation and read the availability again, because the old figures
-   * counted that hold. Shows the error and returns false when a step fails.
+   * the stale local reservation metadata and read the availability again, because the old
+   * figures counted that hold. 'failed' shows its error; 'stale' means the visitor left the
+   * page (or opened it anew) while a request was out: the answer is dropped silently and
+   * nothing is written to the shared order store, which may have moved on to a checkout.
    */
-  async function releaseAndRefresh(): Promise<boolean> {
-    if (!(await releaseReservation(edition.slug))) {
+  async function releaseAndRefresh(): Promise<'ok' | 'failed' | 'stale'> {
+    const released = await releaseReservation(edition.slug);
+    if (!isPageLive()) return 'stale';
+    if (!released) {
       setError(RELEASE_FAILED_MESSAGE);
-      return false;
+      return 'failed';
     }
-    useOrderStore.getState().updateEditionDraft({ items: useOrderStore.getState().editionItems });
-    if (!(await reloadStorefront())) {
+    // Only the reservation metadata: the box itself (items, tier, sizes, comment, order type) is untouched
+    useOrderStore.getState().clearEditionReservation();
+    const refreshed = await reloadStorefront();
+    if (!isPageLive()) return 'stale';
+    if (!refreshed) {
       setError(REFRESH_FAILED_MESSAGE);
-      return false;
+      return 'failed';
     }
-    return true;
+    return 'ok';
   }
 
-  /**
-   * Choose "Избери сам" or "Остави избора на нас"; the tier and sizes are kept. Going to
-   * "Остави избора на нас" releases the hold and refreshes the availability first (see
-   * releaseAndRefresh). Both Continue buttons stay disabled until all of that is done.
-   */
+  /** Choose "Избери сам" or "Остави избора на нас"; see releaseAndRefresh for the way to staff-pick. */
   async function selectMode(next: EditionMode) {
     if (next === mode || switching || reserving) return;
     const state = useOrderStore.getState();
@@ -318,7 +324,8 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
 
       setSwitching(true);
       try {
-        if (!(await releaseAndRefresh())) return;
+        const result = await releaseAndRefresh();
+        if (result !== 'ok') return;
         staffPickSettled.current = true;
         setSettleFailed(false);
         useOrderStore.getState().setEditionMode(next);
@@ -340,9 +347,10 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     setSwitching(true);
     setError(null);
     try {
-      const ok = await releaseAndRefresh();
-      staffPickSettled.current = ok;
-      setSettleFailed(!ok);
+      const result = await releaseAndRefresh();
+      if (result === 'stale') return;
+      staffPickSettled.current = result === 'ok';
+      setSettleFailed(result === 'failed');
     } finally {
       setSwitching(false);
     }
