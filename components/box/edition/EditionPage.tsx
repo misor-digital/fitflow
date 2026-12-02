@@ -29,6 +29,7 @@ interface EditionPageProps {
 const COMMENT_MAX_LENGTH = 2000;
 const CLEAR_SELECTION_PROMPT = 'Избраните продукти ще бъдат изчистени. Продължаваш ли?';
 const RELEASE_FAILED_MESSAGE = 'Не успяхме да освободим избраните продукти. Моля, опитай отново.';
+const REFRESH_FAILED_MESSAGE = 'Не успяхме да обновим наличностите. Моля, опитай отново.';
 
 /**
  * The page visit that is currently open (null when the edition page is not shown). A
@@ -265,37 +266,52 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     setQuantity(variantId, quantity + 1);
   }
 
-  async function reloadStorefront() {
+  /** Fetch the storefront again; false when it could not be read (the page keeps what it has). */
+  async function reloadStorefront(): Promise<boolean> {
     try {
       const response = await fetch(`/api/editions/${encodeURIComponent(edition.slug)}`, { cache: 'no-store' });
-      if (response.ok) setStorefront(await response.json());
+      if (!response.ok) return false;
+      setStorefront(await response.json());
+      return true;
     } catch {
       // the page keeps what it has; the next try will say again
+      return false;
     }
   }
 
-  /** Choose "Избери сам" or "Остави избора на нас"; the tier and sizes are kept. */
+  /**
+   * Choose "Избери сам" or "Остави избора на нас"; the tier and sizes are kept. Going to
+   * "Остави избора на нас" always releases the visitor's own hold on the server (it does
+   * nothing when there is none: the local reservation fields may have been cleared by an
+   * edit while the hold lives on), and reads the availability again, because the old figures
+   * counted that hold. Both Continue buttons stay disabled until all of that is done.
+   */
   async function selectMode(next: EditionMode) {
     if (next === mode || switching || reserving) return;
     const state = useOrderStore.getState();
     setError(null);
     setNotice(null);
 
-    if (next === 'staff_pick' && mode === 'self_pick') {
-      const hasSelection = state.editionItems.length > 0;
-      if (hasSelection && !confirm(CLEAR_SELECTION_PROMPT)) return;
+    if (next === 'staff_pick') {
+      if (mode === 'self_pick' && state.editionItems.length > 0 && !confirm(CLEAR_SELECTION_PROMPT)) return;
 
-      // The customer's own hold must not count against the staff-pick capacity check:
-      // release it before the choice changes
-      if (state.reservationId || state.reservationExpiresAt) {
-        setSwitching(true);
-        const released = await releaseReservation(edition.slug);
-        setSwitching(false);
-        if (!released) {
+      setSwitching(true);
+      try {
+        if (!(await releaseReservation(edition.slug))) {
           setError(RELEASE_FAILED_MESSAGE);
           return;
         }
+        // The hold is gone: the stored one (if any) is stale, whatever else changes
+        useOrderStore.getState().updateEditionDraft({ items: useOrderStore.getState().editionItems });
+        if (!(await reloadStorefront())) {
+          setError(REFRESH_FAILED_MESSAGE);
+          return;
+        }
+        useOrderStore.getState().setEditionMode(next);
+      } finally {
+        setSwitching(false);
       }
+      return;
     }
 
     useOrderStore.getState().setEditionMode(next);
@@ -318,7 +334,7 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   }
 
   async function handleContinue() {
-    if (!complete || !tierData || reserving) return;
+    if (!complete || !tierData || reserving || switching) return;
     // What is typed in the comment box is what is ordered, even if its last change event was missed
     const typedComment = commentRef.current?.value;
     if (typedComment !== undefined && typedComment !== useOrderStore.getState().editionComment) {
@@ -472,7 +488,7 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
             </ul>
             <button
               type="button"
-              disabled={staffPick ? !staffPickComplete : !complete || reserving}
+              disabled={staffPick ? !staffPickComplete || switching : !complete || reserving || switching}
               onClick={staffPick ? handleContinueStaffPick : handleContinue}
               className="rounded-full bg-[var(--edition-accent)] px-6 py-3 text-sm font-semibold uppercase tracking-wide text-white shadow-lg transition-all hover:-translate-y-0.5 hover:shadow-xl disabled:cursor-not-allowed disabled:bg-gray-300 disabled:shadow-none disabled:hover:translate-y-0 sm:px-8"
             >

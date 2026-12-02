@@ -25,10 +25,11 @@ export const EDITION_TIER_LABELS: Record<EditionTier, string> = {
 };
 
 /**
- * The most items one self-pick box can hold: a reservation takes at most this
- * many items, so an edition that offers self_pick cannot have a larger tier.
+ * The most units one tier of any edition can hold. A self-pick reservation takes at
+ * most this many items and the assignment of a staff-pick box takes at most this
+ * many item lines, so no tier of an edition (whatever its modes) can be larger.
  */
-export const MAX_SELF_PICK_BOX_ITEMS = 30;
+export const MAX_BOX_ITEMS = 30;
 
 /** URL prefix of the customer page of an edition */
 export const EDITION_PAGE_PATH = '/box/special';

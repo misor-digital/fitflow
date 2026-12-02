@@ -10,13 +10,14 @@ import {
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
 import { isUuid } from '@/lib/editions/selection';
 import { formatVariantName } from '@/lib/editions/wizard';
+import { MAX_BOX_ITEMS } from '@/lib/editions/tiers';
 
 const NOT_ASSIGNABLE_MESSAGE = 'Тази поръчка не може да бъде подредена.';
 const INCOMPLETE_MESSAGE = 'Попълнете всички места в кутията.';
 const INVALID_BODY_MESSAGE = 'Невалиден формат на заявката.';
 
-/** More than this in one request is never a real box. */
-const MAX_ITEMS = 100;
+/** A box holds at most MAX_BOX_ITEMS units, so it never takes more lines than that. */
+const MAX_ITEMS = MAX_BOX_ITEMS;
 const MAX_ITEM_QUANTITY = 1000;
 
 // ============================================================================

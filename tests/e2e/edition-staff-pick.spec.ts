@@ -262,7 +262,7 @@ const address = {
   isDefault: false,
 };
 
-function staffPickBody(shop: Shop, tier: 'standard' | 'premium', extra: Record<string, unknown> = {}) {
+function staffPickBody(shop: Pick<Shop, 'slug'>, tier: 'standard' | 'premium', extra: Record<string, unknown> = {}) {
   return {
     firstName: 'Гергана',
     lastName: 'Гостева',
@@ -281,7 +281,7 @@ function staffPickBody(shop: Shop, tier: 'standard' | 'premium', extra: Record<s
 
 function placeStaffPick(
   visitor: APIRequestContext,
-  shop: Shop,
+  shop: Pick<Shop, 'slug'>,
   tier: 'standard' | 'premium',
   extra: Record<string, unknown> = {},
 ): Promise<APIResponse> {
@@ -290,7 +290,7 @@ function placeStaffPick(
 
 async function orderStaffPick(
   visitor: APIRequestContext,
-  shop: Shop,
+  shop: Pick<Shop, 'slug'>,
   tier: 'standard' | 'premium',
   extra: Record<string, unknown> = {},
 ): Promise<{ orderId: string; orderNumber: string }> {
@@ -316,7 +316,7 @@ const modeCard = (page: Page, label: 'Избери сам' | 'Остави из�
   page.getByRole('button', { name: new RegExp(`^${label}`) });
 const MODE_HEADING = 'Как да подредим кутията?';
 
-async function openEdition(page: Page, shop: Shop) {
+async function openEdition(page: Page, shop: Pick<Shop, 'slug' | 'name'>) {
   await page.goto(`/box/special/${shop.slug}`);
   await expect(page.getByRole('heading', { level: 1, name: shop.name })).toBeVisible();
 }
@@ -485,6 +485,100 @@ test.describe('"Остави избора на нас": the customer side', () =
     await page.getByRole('region', { name: shop.accessories, exact: true }).getByRole('group', { name: shop.accessory, exact: true }).getByRole('button', { name: 'Избери', exact: true }).click();
     await page.getByRole('button', { name: CONTINUE }).click();
     await expect(page.getByRole('alert').filter({ hasText: 'Някои продукти току-що бяха изчерпани' })).toBeVisible();
+  });
+
+  test('one eligible and one ineligible unit are promised once: the second one-unit order is refused', async ({ page, visitor }) => {
+    // The edition takes only product E; product X is in the same category but not on its list
+    const unique = uniqueSuffix();
+    const categoryId = await createCategory(`Тест ограничение ${unique}`);
+    const eligible = await createProduct(categoryId, `Допустим ${unique}`);
+    const ineligible = await createProduct(categoryId, `Недопустим ${unique}`);
+    await createVariant(eligible, '', 1);
+    await createVariant(ineligible, '', 1);
+    const limited = { slug: `test-limit-${unique}`, name: `Тест ограничена ${unique}` };
+    const { data: edition, error } = await db
+      .from('editions')
+      .insert({
+        slug: limited.slug,
+        name: limited.name,
+        is_active: true,
+        modes: ['staff_pick'],
+        tiers: ['standard'],
+        delivery_working_days: 3,
+      })
+      .select('id')
+      .single();
+    expect(error).toBeNull();
+    created.editionIds.push(edition!.id);
+    const { error: slotError } = await db
+      .from('edition_slots')
+      .insert({ edition_id: edition!.id, tier: 'standard', category_id: categoryId, quantity: 1, sort_order: 0 });
+    expect(slotError).toBeNull();
+    const { error: productError } = await db
+      .from('edition_products')
+      .insert({ edition_id: edition!.id, product_id: eligible });
+    expect(productError).toBeNull();
+
+    // The page offers the tier while the one eligible unit is free ...
+    await openEdition(page, limited);
+    await expect(tierCard(page, 'Стандартна')).toBeEnabled();
+
+    await orderStaffPick(await visitor(), limited, 'standard');
+
+    // ... the category still holds two units in total, but the only eligible one is promised
+    const second = await placeStaffPick(await visitor(), limited, 'standard');
+    expect(second.status()).toBe(409);
+    expect((await second.json()).error).toBe(CAPACITY_MESSAGE);
+    const { data: orders } = await db.from('orders').select('id').eq('edition_id', edition!.id);
+    expect(orders).toHaveLength(1);
+
+    await openEdition(page, limited);
+    await expect(tierCard(page, 'Стандартна')).toBeDisabled();
+    await expect(tierCard(page, 'Стандартна')).toContainText('Изчерпано');
+  });
+
+  test('switching releases the hold even after an edit cleared it locally, and the tier is available again', async ({ page }) => {
+    // Exactly one box of snacks: while the customer holds it, "Остави избора на нас" is sold out
+    const shop = await createShop({ snackStock: [1, 1] });
+
+    await openEdition(page, shop);
+    await modeCard(page, 'Избери сам').click();
+    await tierCard(page, 'Стандартна').click();
+    const pick = (category: string, product: string) =>
+      section(page, category).getByRole('group', { name: product, exact: true }).getByRole('button', { name: 'Избери', exact: true }).click();
+    await pick(shop.snacks, shop.snackA);
+    await pick(shop.snacks, shop.snackB);
+    await pick(shop.accessories, shop.accessory);
+    await page.getByRole('button', { name: CONTINUE }).click();
+    await page.waitForURL((url) => url.pathname === '/order');
+
+    const { data: held } = await db.from('inventory_reservations').select('id, status').eq('edition_id', shop.editionId);
+    expect(held).toHaveLength(1);
+    expect(held![0].status).toBe('active');
+
+    // Back on the page an edit (another tier and back) clears the local reservation fields,
+    // but the hold on the server lives on
+    await openEdition(page, shop);
+    await tierCard(page, 'Премиум').click();
+    await tierCard(page, 'Стандартна').click();
+    await expect(tierCard(page, 'Стандартна')).toHaveAttribute('aria-pressed', 'true');
+    const { data: stillHeld } = await db.from('inventory_reservations').select('status').eq('id', held![0].id).single();
+    expect(stillHeld!.status).toBe('active');
+
+    page.once('dialog', (dialog) => dialog.accept());
+    await modeCard(page, 'Остави избора на нас').click();
+    await expect(modeCard(page, 'Остави избора на нас')).toHaveAttribute('aria-pressed', 'true');
+
+    await expect.poll(async () => {
+      const { data } = await db.from('inventory_reservations').select('status').eq('id', held![0].id).single();
+      return data!.status;
+    }).toBe('released');
+
+    // The availability was read again after the release: the tier is not shown as sold out
+    await expect(tierCard(page, 'Стандартна')).toBeEnabled();
+    await expect(tierCard(page, 'Стандартна')).not.toContainText('Изчерпано');
+    await expect(tierCard(page, 'Стандартна')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: CONTINUE })).toBeEnabled();
   });
 
   test('with no garment in the customer\'s size the order is refused with the capacity message and nothing is written', async ({ page }) => {
@@ -867,6 +961,10 @@ test.describe('"Остави избора на нас": the staff side', () => {
       data: { items: standardItems(shop) },
     });
     expect(assign.status(), await assign.text()).toBe(200);
+    // An assigned order is no longer held back by the guard (Speedy itself is blocked here)
+    const bulkAfter = await page.request.post('/api/admin/speedy/shipment/bulk', { data: { orderIds: [orderId] } });
+    expect(bulkAfter.status()).toBe(200);
+    expect((await bulkAfter.json()).results[0].error).not.toBe(NOT_ASSIGNED);
     expect((await patch('shipped')).status()).toBe(200);
   });
 

@@ -231,21 +231,26 @@ export async function getOrderItems(orderId: string): Promise<OrderItemRow[]> {
 
 /**
  * Which of the given orders have at least one item line. Used to keep a staff-pick
- * order whose items were not assigned yet away from the courier. Read in batches.
+ * order whose items were not assigned yet away from the courier. One row per order
+ * (the item count is embedded, like in the dispatch queue), so a batch never comes
+ * near the API's row cap, however many lines the orders have. Read in batches.
  */
 export async function getOrderIdsWithItems(orderIds: string[]): Promise<Set<string>> {
   const withItems = new Set<string>();
-  const BATCH = 50;
+  const BATCH = 100;
   for (let i = 0; i < orderIds.length; i += BATCH) {
     const { data, error } = await supabaseAdmin
-      .from('order_items')
-      .select('order_id')
-      .in('order_id', orderIds.slice(i, i + BATCH));
+      .from('orders')
+      .select('id, order_items(count)')
+      .in('id', orderIds.slice(i, i + BATCH));
     if (error) {
       console.error('Error checking order items:', error);
       throw new Error('Failed to fetch order items.');
     }
-    for (const row of data ?? []) withItems.add(row.order_id);
+    for (const row of data ?? []) {
+      const count = (row as { order_items?: Array<{ count: number }> }).order_items?.[0]?.count ?? 0;
+      if (count > 0) withItems.add(row.id);
+    }
   }
   return withItems;
 }
