@@ -24,7 +24,22 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    {
+      name: 'chromium',
+      use: { ...devices['Desktop Chrome'] },
+      // Runs on its own, after everything else (see below)
+      testIgnore: /edition-discovery\.spec\.ts/,
+    },
+    {
+      // Whether the navigation shows one special box or a list depends on how many editions
+      // are active in the whole database, and other tests create active editions while they
+      // run in parallel. So this file starts only when the main project is done, and it
+      // switches every other edition off while it runs.
+      name: 'edition-discovery',
+      use: { ...devices['Desktop Chrome'] },
+      testMatch: /edition-discovery\.spec\.ts/,
+      dependencies: ['chromium'],
+    },
   ],
   webServer: {
     command: `pnpm exec next dev --port ${APP_PORT}`,

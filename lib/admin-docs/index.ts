@@ -16,7 +16,8 @@ export type AdminDocSlug =
   | 'emails-and-campaigns'
   | 'staff-management'
   | 'feedback-forms'
-  | 'settings';
+  | 'settings'
+  | 'special-boxes';
 
 interface AdminDocMeta {
   file: string;
@@ -37,6 +38,7 @@ const DOCS: Record<AdminDocSlug, AdminDocMeta> = {
   'staff-management': { file: 'staff-management.md', title: 'Управление на служители', icon: '👤' },
   'feedback-forms': { file: 'feedback-forms.md', title: 'Форми за обратна връзка', icon: '💬' },
   settings: { file: 'settings.md', title: 'Настройки', icon: '⚙️' },
+  'special-boxes': { file: 'special-boxes.md', title: 'Склад и специални кутии', icon: '🗃️' },
 };
 
 export interface AdminDoc {

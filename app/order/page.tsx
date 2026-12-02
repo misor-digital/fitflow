@@ -34,11 +34,16 @@ export default async function OrderPage({ searchParams }: OrderPageProps) {
 
   // Special box: the details and confirmation steps for an edition. A switched-off edition
   // still opens: a customer holding a reservation can finish.
-  let edition: { slug: string; name: string; deliveryWorkingDays: number } | undefined;
+  let edition: { slug: string; name: string; deliveryWorkingDays: number; preset: string } | undefined;
   if (params.edition !== undefined) {
     const found = params.edition ? await getEditionBySlug(params.edition) : null;
     if (!found) redirect('/');
-    edition = { slug: found.slug, name: found.name, deliveryWorkingDays: found.delivery_working_days };
+    edition = {
+      slug: found.slug,
+      name: found.name,
+      deliveryWorkingDays: found.delivery_working_days,
+      preset: found.preset,
+    };
   }
 
   // Fetch all catalog data in parallel (server-side, no waterfall)

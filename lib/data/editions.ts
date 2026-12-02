@@ -185,6 +185,11 @@ export async function listEditions(): Promise<Edition[]> {
   return readEditions({});
 }
 
+/** Active editions only, in the order staff set (display order, then name). */
+export async function listActiveEditions(): Promise<Edition[]> {
+  return (await readEditions({})).filter((edition) => edition.is_active);
+}
+
 export async function getEditionById(id: string): Promise<Edition | null> {
   const [edition] = await readEditions({ id });
   return edition ?? null;

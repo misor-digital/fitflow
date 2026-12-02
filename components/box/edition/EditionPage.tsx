@@ -16,6 +16,7 @@ import {
   soldOutMessage,
   toEditionItem,
 } from '@/lib/editions/wizard';
+import { editionPresetStyle, getEditionPreset, resolveEditionPresetId } from '@/lib/editions/presets';
 import ModePicker from './ModePicker';
 import TierPicker from './TierPicker';
 import SizePicker from './SizePicker';
@@ -427,10 +428,18 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     }
   }
 
+  const preset = getEditionPreset(edition.preset);
+  const Decoration = preset.Decoration;
+
   return (
-    <div data-edition-preset={edition.preset} className="bg-white text-[var(--edition-ink)]">
-      <section className="bg-[var(--edition-ink)] px-4 pb-12 pt-28 sm:px-5 sm:pb-16 sm:pt-32">
-        <div className="mx-auto max-w-3xl text-center">
+    <div
+      data-edition-preset={resolveEditionPresetId(edition.preset)}
+      style={editionPresetStyle(edition.preset)}
+      className="bg-white text-[var(--edition-ink)]"
+    >
+      <section className="relative overflow-hidden bg-[var(--edition-ink)] px-4 pb-12 pt-28 sm:px-5 sm:pb-16 sm:pt-32">
+        {Decoration && <Decoration />}
+        <div className="relative mx-auto max-w-3xl text-center">
           <h1 className="mb-4 text-3xl font-bold tracking-wide text-white sm:text-4xl md:text-5xl">{edition.name}</h1>
           {edition.intro && <p className="mx-auto max-w-xl text-base text-white/80 sm:text-lg">{edition.intro}</p>}
         </div>
