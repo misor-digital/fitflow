@@ -200,6 +200,31 @@ async function setShipBy(orderId: string, ymd: string) {
   expect(error).toBeNull();
 }
 
+/** A made-up cycle order for the dispatch table (it exists only in the browser, answered by a route). */
+function fakeCycleOrder() {
+  const fakeId = '00000000-0000-4000-8000-000000000abc';
+  const fakeNumber = `FF-ЦИКЪЛ-${uniqueSuffix()}`;
+  const fakeOrder = {
+    id: fakeId,
+    order_number: fakeNumber,
+    user_id: fakeId,
+    customer_first_name: 'Цикъл',
+    customer_last_name: 'Поръчка',
+    delivery_method: 'address',
+    shipping_address: { city: 'София' },
+    speedy_waybill_id: null,
+    speedy_parcel_ids: null,
+    speedy_status: null,
+    delivery_fee_eur: 5,
+    delivery_fee_actual_eur: null,
+    speedy_sender_mode: null,
+    speedy_pickup_request_id: null,
+    speedy_pickup_requested_at: null,
+    speedy_pickup_requests: null,
+  };
+  return { fakeId, fakeNumber, fakeOrder };
+}
+
 async function showOrder(page: Page, query: string, orderNumber: string) {
   await page.goto(`/admin/orders?${query}&search=${encodeURIComponent(orderNumber)}`);
   await expect(page.getByRole('heading', { level: 1, name: 'Поръчки' })).toBeVisible();
@@ -433,26 +458,7 @@ test.describe('special boxes in the admin panel', () => {
       const mine = await placeImmediateOrder(await visitor(), box);
 
       // A made-up cycle order (only in the browser), so the cycle has something to create a waybill for
-      const fakeId = '00000000-0000-4000-8000-000000000abc';
-      const fakeNumber = `FF-ЦИКЪЛ-${uniqueSuffix()}`;
-      const fakeOrder = {
-        id: fakeId,
-        order_number: fakeNumber,
-        user_id: fakeId,
-        customer_first_name: 'Цикъл',
-        customer_last_name: 'Поръчка',
-        delivery_method: 'address',
-        shipping_address: { city: 'София' },
-        speedy_waybill_id: null,
-        speedy_parcel_ids: null,
-        speedy_status: null,
-        delivery_fee_eur: 5,
-        delivery_fee_actual_eur: null,
-        speedy_sender_mode: null,
-        speedy_pickup_request_id: null,
-        speedy_pickup_requested_at: null,
-        speedy_pickup_requests: null,
-      };
+      const { fakeId, fakeNumber, fakeOrder } = fakeCycleOrder();
       const dispatchRequests: string[] = [];
       await page.route(
         (url) => url.pathname === '/api/admin/speedy/dispatch',
@@ -518,6 +524,92 @@ test.describe('special boxes in the admin panel', () => {
     } finally {
       await cleanUp(box);
     }
+  });
+
+  test('price results started before leaving a cycle and coming back are not applied to the list that is shown again', async ({ page }) => {
+    const { fakeId, fakeNumber, fakeOrder } = fakeCycleOrder();
+    // Every load of the cycle answers with the made-up order
+    await page.route(
+      (url) => url.pathname === '/api/admin/speedy/dispatch' && url.searchParams.has('cycleId'),
+      (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ orders: [fakeOrder], senderMode: 'pickup', visitFeeEur: null }),
+        }),
+    );
+
+    // The first price request is held until released
+    let calcRequests = 0;
+    let releaseCalc!: () => void;
+    const calcHeld = new Promise<void>((resolve) => (releaseCalc = resolve));
+    await page.route('**/api/admin/speedy/calculate/bulk', async (route) => {
+      calcRequests++;
+      await calcHeld;
+      // Pick up is far better: if these prices were applied, the order would flip to Pick up
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          results: {
+            [fakeId]: {
+              pickup: { ok: true, costEur: 1, marginEur: 9 },
+              dropoff: { ok: true, costEur: 8, marginEur: 1 },
+            },
+          },
+          visitFeeEur: null,
+        }),
+      });
+    });
+
+    await login(page, staff.email);
+    await page.goto('/admin/dispatch');
+    const scope = page.locator('select').first();
+    const cycleValue = await scope.inputValue();
+    expect(cycleValue).not.toBe('immediate');
+    const row = page.getByRole('row').filter({ hasText: fakeNumber });
+    await expect(row).toHaveCount(1);
+
+    await page.getByRole('button', { name: /Изчисли цени/ }).click();
+    await expect.poll(() => calcRequests).toBe(1);
+
+    // Leave the cycle and come back to it
+    await scope.selectOption({ label: IMMEDIATE_OPTION });
+    await expect(page.getByRole('columnheader', { name: 'Изпрати до' })).toBeVisible();
+    await scope.selectOption(cycleValue);
+    await expect(row).toHaveCount(1);
+
+    // Staff choose Drop off for the order in the list they are looking at now
+    await row.getByRole('radio', { name: 'Drop off' }).click();
+    await expect(row.getByRole('radio', { name: 'Drop off' })).toHaveAttribute('aria-checked', 'true');
+
+    // The old price answer arrives: nothing of it is applied
+    releaseCalc();
+    await expect(page.getByRole('button', { name: /Изчисли цени/ })).toBeEnabled();
+    await expect(row.getByRole('radio', { name: 'Drop off' })).toHaveAttribute('aria-checked', 'true');
+    await expect(row.getByRole('radio', { name: 'Pick up' })).toHaveAttribute('aria-checked', 'false');
+    await expect(row).not.toContainText('≈');
+    expect(calcRequests).toBe(1);
+  });
+
+  test('the special boxes queue warns when only the first 500 orders are shown', async ({ page }) => {
+    await login(page, staff.email);
+    // Answered here: 501 real orders would be needed to see the real limit
+    await page.route('**/api/admin/speedy/dispatch?scope=immediate', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ orders: [], truncated: true, senderMode: 'pickup', visitFeeEur: null }),
+      }),
+    );
+    await page.goto('/admin/dispatch');
+    await expect(page.getByText(/Показани са първите 500 поръчки/)).toHaveCount(0);
+    await page.locator('select').first().selectOption({ label: IMMEDIATE_OPTION });
+    await expect(
+      page.getByText(
+        'Показани са първите 500 поръчки (най-ранна дата за изпращане). Изпратете ги и презаредете, за да видите останалите.',
+      ),
+    ).toBeVisible();
   });
 
   test('the special boxes queue says so when there is nothing to send', async ({ page }) => {

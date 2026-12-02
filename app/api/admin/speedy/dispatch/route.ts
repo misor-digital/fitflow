@@ -14,38 +14,23 @@ const IMMEDIATE_DISPATCH_COLUMNS = `${DISPATCH_COLUMNS}, ship_by_date, order_typ
 /** Immediate orders that are still to be sent: not cancelled, delivered or refunded */
 const IMMEDIATE_FINISHED_STATUSES = '(cancelled,delivered,refunded)';
 
-/** The API returns at most 1,000 rows per request, so the queue is read in pages */
-const IMMEDIATE_PAGE_SIZE = 500;
+/** The special boxes queue shows at most this many orders; bulk actions act on exactly those */
+const IMMEDIATE_QUEUE_LIMIT = 500;
 
 /**
- * Every immediate order still to be sent, oldest ship-by date first. Read in
- * pages with a stable order (`id` breaks ties), so a long backlog is never cut off.
+ * The first IMMEDIATE_QUEUE_LIMIT + 1 immediate orders still to be sent, oldest
+ * ship-by date first (`id` breaks ties). The extra row only tells that more exist.
  */
-async function fetchImmediateOrders() {
-  const rows: unknown[] = [];
-  const seen = new Set<string>();
-  for (let from = 0; ; from += IMMEDIATE_PAGE_SIZE) {
-    const { data, error } = await supabaseAdmin
-      .from('orders')
-      .select(IMMEDIATE_DISPATCH_COLUMNS)
-      .in('order_type', [...IMMEDIATE_ORDER_TYPES])
-      .not('status', 'in', IMMEDIATE_FINISHED_STATUSES)
-      .order('ship_by_date', { ascending: true })
-      .order('created_at', { ascending: true })
-      .order('id', { ascending: true })
-      .range(from, from + IMMEDIATE_PAGE_SIZE - 1);
-    if (error) return { data: null, error };
-
-    const page = (data ?? []) as unknown as Array<{ id: string }>;
-    for (const row of page) {
-      // An order that changed while the pages were read can show up twice
-      if (!seen.has(row.id)) {
-        seen.add(row.id);
-        rows.push(row);
-      }
-    }
-    if (page.length < IMMEDIATE_PAGE_SIZE) return { data: rows, error: null };
-  }
+function fetchImmediateOrders() {
+  return supabaseAdmin
+    .from('orders')
+    .select(IMMEDIATE_DISPATCH_COLUMNS)
+    .in('order_type', [...IMMEDIATE_ORDER_TYPES])
+    .not('status', 'in', IMMEDIATE_FINISHED_STATUSES)
+    .order('ship_by_date', { ascending: true })
+    .order('created_at', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(IMMEDIATE_QUEUE_LIMIT + 1);
 }
 
 /**
@@ -102,13 +87,17 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     ]);
 
     // The item count comes back as `order_items: [{ count }]`; expose it as `items_count`
-    const rows = (data ?? []) as unknown as Array<Record<string, unknown> & { order_items?: { count: number }[] }>;
+    const allRows = (data ?? []) as unknown as Array<Record<string, unknown> & { order_items?: { count: number }[] }>;
+    // More than the limit exist: only the first rows (earliest ship-by date) are returned
+    const truncated = !!scope && allRows.length > IMMEDIATE_QUEUE_LIMIT;
+    const rows = truncated ? allRows.slice(0, IMMEDIATE_QUEUE_LIMIT) : allRows;
     const orders = scope
       ? rows.map(({ order_items, ...row }) => ({ ...row, items_count: order_items?.[0]?.count ?? 0 }))
       : rows;
 
     return NextResponse.json({
       orders,
+      ...(scope ? { truncated } : {}),
       senderMode,
       visitFeeEur: pickupDefaults.visitFeeEur,
     });

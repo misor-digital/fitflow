@@ -42,8 +42,14 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
   );
   // The loaded rows are tagged with the scope (cycle id or 'immediate') they were loaded for;
   // rows of another scope are never shown or acted on
-  const [loaded, setLoaded] = useState<{ scope: string; orders: DispatchOrder[] }>({ scope: '', orders: NO_ORDERS });
+  const [loaded, setLoaded] = useState<{ scope: string; orders: DispatchOrder[]; truncated: boolean }>({
+    scope: '',
+    orders: NO_ORDERS,
+    truncated: false,
+  });
   const orders = loaded.scope === selectedCycleId ? loaded.orders : NO_ORDERS;
+  // More special boxes exist than the queue shows (only the earliest ship-by dates are listed)
+  const queueTruncated = loaded.scope === selectedCycleId && loaded.truncated;
   const [loading, setLoading] = useState(false);
   const [isBulkCreating, setIsBulkCreating] = useState(false);
   const [bulkResult, setBulkResult] = useState<{ created: number; failed: number } | null>(null);
@@ -64,6 +70,8 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
   const [loadError, setLoadError] = useState<string | null>(null);
   // The scope on screen right now, readable from callbacks that finish later (never a stale closure)
   const currentScope = useRef(selectedCycleId);
+  // Bumped on every scope switch (A → B → A counts twice): actions started earlier must stop and apply nothing
+  const scopeGeneration = useRef(0);
   // Counts every load and every scope change: only the answer to the newest load may fill the list
   const loadGeneration = useRef(0);
 
@@ -88,20 +96,20 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
       if (!res.ok) {
         const json = await res.json().catch(() => null);
         if (!isCurrent()) return;
-        setLoaded({ scope, orders: NO_ORDERS });
+        setLoaded({ scope, orders: NO_ORDERS, truncated: false });
         setLoadError(json?.error ?? `Грешка при зареждане на поръчките (${res.status}).`);
         return;
       }
       const data = await res.json();
       if (!isCurrent()) return;
-      setLoaded({ scope, orders: data.orders ?? [] });
+      setLoaded({ scope, orders: data.orders ?? [], truncated: data.truncated === true });
       if (data.senderMode === 'pickup' || data.senderMode === 'dropoff') {
         setDefaultSenderMode(data.senderMode);
       }
       setVisitFeeEur(typeof data.visitFeeEur === 'number' ? data.visitFeeEur : null);
     } catch {
       if (!isCurrent()) return;
-      setLoaded({ scope, orders: NO_ORDERS });
+      setLoaded({ scope, orders: NO_ORDERS, truncated: false });
       setLoadError('Мрежова грешка при зареждане на поръчките.');
     } finally {
       if (isCurrent()) setLoading(false);
@@ -116,8 +124,9 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
     if (cycleId === currentScope.current) return;
     // Synchronously: everything started in the old scope is now out of date and its rows are gone
     currentScope.current = cycleId;
+    scopeGeneration.current++;
     loadGeneration.current++;
-    setLoaded({ scope: '', orders: NO_ORDERS });
+    setLoaded({ scope: '', orders: NO_ORDERS, truncated: false });
     setLoading(true);
     setLoadError(null);
     setSelectedCycleId(cycleId);
@@ -136,7 +145,9 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
   }
 
   async function handleCalculatePrices() {
-    const scope = currentScope.current;
+    // Stale once the scope is switched, even if staff switch back to the same scope later
+    const generation = scopeGeneration.current;
+    const isStale = () => generation !== scopeGeneration.current;
     const ids = orders.filter((o) => !o.speedy_waybill_id).map((o) => o.id);
     if (ids.length === 0) return;
 
@@ -147,6 +158,7 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
 
     try {
       for (let i = 0; i < ids.length; i += BULK_CALCULATE_MAX) {
+        if (isStale()) return;
         const chunk = ids.slice(i, i + BULK_CALCULATE_MAX);
         const res = await fetch('/api/admin/speedy/calculate/bulk', {
           method: 'POST',
@@ -155,7 +167,7 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
         });
         const json = await res.json().catch(() => null);
         // The scope was changed while waiting: these prices belong to a list that is gone
-        if (scope !== currentScope.current) return;
+        if (isStale()) return;
         if (!res.ok) {
           setCalcError(json?.error ?? `Грешка при изчисляване (${res.status}).`);
           break;
@@ -184,7 +196,7 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
         setCalcError(`Нито една цена не беше изчислена. ${failed[0].error}`);
       }
     } catch {
-      if (scope === currentScope.current) setCalcError('Мрежова грешка при изчисляване на цените.');
+      if (!isStale()) setCalcError('Мрежова грешка при изчисляване на цените.');
     } finally {
       setIsCalculating(false);
       setCalcProgress(null);
@@ -194,6 +206,8 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
   /** Create waybills for the given orders, or for every pending order in the cycle. */
   async function handleBulkCreate(orderIds?: string[]) {
     const scope = currentScope.current;
+    const generation = scopeGeneration.current;
+    const isStale = () => generation !== scopeGeneration.current;
     const pendingIds = orderIds ?? orders.filter((o) => !o.speedy_waybill_id).map((o) => o.id);
     if (pendingIds.length === 0) return;
     const senderModes = Object.fromEntries(pendingIds.map((id) => [id, modeFor(id)]));
@@ -227,7 +241,7 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
       if (res.ok) {
         const data = await res.json();
         // Show the result only on the scope it was for; the list is refreshed for the scope on screen
-        if (scope === currentScope.current) setBulkResult({ created: data.created, failed: data.failed });
+        if (!isStale()) setBulkResult({ created: data.created, failed: data.failed });
         fetchOrders();
       }
     } finally {
@@ -315,6 +329,10 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
       <DispatchActions
         cycleId={selectedCycleId}
         orderIds={isImmediate ? orders.map((o) => o.id) : undefined}
+        startRequest={() => {
+          const generation = scopeGeneration.current;
+          return () => generation !== scopeGeneration.current;
+        }}
         hasPendingOrders={pending > 0}
         hasWaybills={withWaybill > 0}
         onBulkCreate={() => handleBulkCreate()}
@@ -368,6 +386,11 @@ export default function DispatchDashboard({ cycles, defaultCycleId }: DispatchDa
       )}
 
       {/* Table */}
+      {queueTruncated && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-lg text-sm">
+          Показани са първите 500 поръчки (най-ранна дата за изпращане). Изпратете ги и презаредете, за да видите останалите.
+        </div>
+      )}
       {loading ? (
         <div className="text-center py-8 text-gray-500">Зареждане...</div>
       ) : loadError ? (
