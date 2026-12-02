@@ -82,6 +82,12 @@ interface OrderStore extends OrderUserInput {
    */
   setEditionMode: (mode: EditionMode) => void;
   /**
+   * The visitor's hold was given back on the server: forget the stored reservation (id and
+   * expiry) and nothing else. Not an edit of the box: items, tier, sizes, comment and the
+   * order type stay as they are.
+   */
+  clearEditionReservation: () => void;
+  /**
    * "Остави избора на нас": the customer continues with the chosen tier and sizes. From now on
    * the store describes an immediate staff-pick order, at the details step. No items, no reservation.
    */
@@ -295,6 +301,12 @@ export const useOrderStore = create<OrderStore>()(
             ...(isImmediateOrderType(state.orderType) ? { orderType: null } : {}),
           };
         }),
+      clearEditionReservation: () =>
+        set((state) =>
+          state.reservationId || state.reservationExpiresAt
+            ? { reservationId: null, reservationExpiresAt: null }
+            : {},
+        ),
       applyStaffPickChoice: (choice) =>
         set({
           boxType: TIER_BOX_TYPE[choice.tier] as BoxTypeId,

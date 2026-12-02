@@ -95,6 +95,22 @@ export async function reserveInventory(input: ReserveInventoryInput): Promise<In
 }
 
 /**
+ * Whether the token holds an active reservation made for this edition (a cheap read, used to
+ * tell a release that has something to do from one that is a no-op).
+ */
+export async function holdsActiveReservation(token: string, editionId: string): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
+    .from('inventory_reservations')
+    .select('id')
+    .eq('token', token)
+    .eq('edition_id', editionId)
+    .eq('status', 'active')
+    .limit(1);
+  if (error) throw toReservationError('reading the hold', error);
+  return (data ?? []).length > 0;
+}
+
+/**
  * Release the token's active reservation, but only if it was made for this edition
  * (nothing happens otherwise, so a hold for another box is never touched).
  * Returns whether one was released.

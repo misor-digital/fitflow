@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { getEditionBySlug } from '@/lib/data/editions';
-import { ReservationError, releaseInventoryReservation, reserveInventory } from '@/lib/data/inventory-reservations';
+import { ReservationError, holdsActiveReservation, releaseInventoryReservation, reserveInventory } from '@/lib/data/inventory-reservations';
 import {
   INVALID_REQUEST_MESSAGE,
   MAX_SELECTION_ITEMS,
@@ -152,14 +152,19 @@ export async function DELETE(
     const token = await readReservationToken();
     if (!token) return new NextResponse(null, { status: 204, headers: NO_STORE });
 
+    // A release that has nothing to do (unknown slug, or the cookie's hold belongs to another
+    // edition) answers 204 before the quota: only an actual release counts against it. The
+    // release itself stays the atomic, edition-scoped database function.
+    const { slug } = await params;
+    const edition = await getEditionBySlug(slug);
+    if (!edition || !(await holdsActiveReservation(token, edition.id))) {
+      return new NextResponse(null, { status: 204, headers: NO_STORE });
+    }
+
     const limited = await rateLimitReservations();
     if (limited) return limited;
 
-    // Only a hold made for this edition is released: opening one box's page must never
-    // cancel the visitor's checkout for another
-    const { slug } = await params;
-    const edition = await getEditionBySlug(slug);
-    if (edition) await releaseInventoryReservation(token, edition.id);
+    await releaseInventoryReservation(token, edition.id);
 
     return new NextResponse(null, { status: 204, headers: NO_STORE });
   } catch (err) {
