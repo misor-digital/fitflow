@@ -16,6 +16,8 @@ import ChristmasDecoration from '@/components/box/edition/decorations/ChristmasD
 
 export interface EditionPresetVars {
   '--edition-accent': string;
+  /** Accent-coloured TEXT on a light surface (filled buttons with white text use `--edition-accent`) */
+  '--edition-accent-text': string;
   '--edition-accent-soft': string;
   '--edition-ink': string;
   '--edition-surface': string;
@@ -34,6 +36,7 @@ export const EDITION_PRESETS = {
     label: 'Стандартен',
     vars: {
       '--edition-accent': 'var(--color-brand-orange)',
+      '--edition-accent-text': '#B45309',
       '--edition-accent-soft': '#fff3e6',
       '--edition-ink': 'var(--color-brand-navy)',
       '--edition-surface': '#ffffff',
@@ -46,6 +49,7 @@ export const EDITION_PRESETS = {
     label: 'Коледен',
     vars: {
       '--edition-accent': '#b3261e',
+      '--edition-accent-text': '#b3261e',
       '--edition-accent-soft': '#fbeaea',
       '--edition-ink': '#0f3d2e',
       '--edition-surface': '#fffdf8',

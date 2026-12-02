@@ -9,7 +9,7 @@ import Footer from '@/components/Footer';
 import HowItWorks from '@/components/HowItWorks';
 import { useOrderStore } from '@/store/orderStore';
 import { useDeliveryStore } from '@/store/deliveryStore';
-import { useEditionsStore } from '@/store/editionsStore';
+import { useActiveEditions } from '@/store/editionsStore';
 import EditionCard from '@/components/box/edition/EditionCard';
 import { trackCTAClick, trackPromoCode } from '@/lib/analytics';
 import { useScrollDepth } from '@/lib/analytics/useScrollDepth';
@@ -109,11 +109,8 @@ function HomeContent() {
     fetchRevealedBox();
   }, [fetchRevealedBox]);
 
-  // Active special boxes via shared store (deduped with Navigation)
-  const { editions: specialEditions, fetchEditions } = useEditionsStore();
-  useEffect(() => {
-    fetchEditions();
-  }, [fetchEditions]);
+  // Special boxes on offer via shared store (deduped with Navigation, revalidated while the page is open)
+  const specialEditions = useActiveEditions();
 
   return (
     <>

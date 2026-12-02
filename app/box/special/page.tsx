@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { listActiveEditions } from '@/lib/data/editions';
+import { listDiscoverableEditions } from '@/lib/data/edition-storefront';
 import { toActiveEditionCard } from '@/lib/editions/discovery';
 import EditionCard from '@/components/box/edition/EditionCard';
 
@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 };
 
 export default async function SpecialBoxesPage() {
-  const editions = (await listActiveEditions()).map(toActiveEditionCard);
+  const editions = (await listDiscoverableEditions()).map(toActiveEditionCard);
 
   return (
     <div className="bg-white px-4 pb-16 pt-28 sm:px-5 sm:pt-32">

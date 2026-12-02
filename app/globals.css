@@ -36,6 +36,8 @@ body {
 /* Special box page: accents of the edition. Presets override these per [data-edition-preset]. */
 [data-edition-preset] {
   --edition-accent: var(--color-brand-orange);
+  /* Text drawn in the accent colour on a light surface: darker than the brand orange (contrast >= 4.5:1) */
+  --edition-accent-text: #b45309;
   --edition-accent-soft: #fff3e6;
   --edition-ink: var(--color-brand-navy);
   --edition-surface: #ffffff;

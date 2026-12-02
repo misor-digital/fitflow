@@ -18,7 +18,7 @@ import type {
   InventoryProductRow,
   InventoryVariantRow,
 } from '@/lib/supabase';
-import { getEditionBySlug, type Edition, type EditionSlot } from '@/lib/data/editions';
+import { getEditionBySlug, listEditions, type Edition, type EditionSlot } from '@/lib/data/editions';
 import { getOptions } from '@/lib/data/catalog';
 import { listCategoryProperties, listInventoryProducts } from '@/lib/data/inventory';
 import { EDITION_TIERS, TIER_BOX_TYPE } from '@/lib/editions/tiers';
@@ -126,6 +126,16 @@ export function fillableTiers(edition: Edition): EditionTier[] {
 /** The slots of a tier of an edition. */
 export function tierSlots(edition: Edition, tier: EditionTier): EditionSlot[] {
   return edition.slots.filter((s) => s.tier === tier);
+}
+
+/**
+ * The editions the navigation, the homepage and the list page offer: active and
+ * with at least one fillable tier, the same structural rule as the edition page
+ * (which otherwise answers 404). Temporarily sold-out stock does not hide an
+ * edition: its page still opens. In the order staff set (display order, then name).
+ */
+export async function listDiscoverableEditions(): Promise<Edition[]> {
+  return (await listEditions()).filter((edition) => edition.is_active && fillableTiers(edition).length > 0);
 }
 
 /** Display properties from the category's definitions; empty values are left out. */
