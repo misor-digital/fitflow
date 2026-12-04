@@ -21,6 +21,13 @@ interface OrderStore extends OrderUserInput {
   // Navigation
   currentStep: OrderStep;
 
+  // True only while the details the review page shows were confirmed with
+  // "Напред" on /order. Any later change to the box, the answers or the
+  // delivery details clears it, so /order/confirm is reachable only with
+  // details the customer confirmed (see OrderConfirmClient).
+  detailsConfirmed: boolean;
+  setDetailsConfirmed: (confirmed: boolean) => void;
+
   // Step 1
   setBoxType: (boxType: BoxTypeId | null) => void;
   setFrequency: (frequency: string) => void;
@@ -78,9 +85,13 @@ export const useOrderStore = create<OrderStore>()(
       // Initial state
       ...INITIAL_ORDER_INPUT,
       currentStep: 1 as OrderStep,
+      detailsConfirmed: false,
+      setDetailsConfirmed: (confirmed) => set({ detailsConfirmed: confirmed }),
 
       // Step 1: Box Selection
-      setBoxType: (boxType) => set({ boxType }),
+      // (Setters of the box, the answers and the delivery details also clear
+      // `detailsConfirmed`: what they change has to be confirmed again.)
+      setBoxType: (boxType) => set({ boxType, detailsConfirmed: false }),
       setFrequency: (frequency) => set({ frequency }),
 
       // Step 2: Personalization
@@ -90,30 +101,33 @@ export const useOrderStore = create<OrderStore>()(
       setColors: (colors) => set({ colors }),
       setFlavors: (flavors) => set({ flavors }),
       setFlavorOther: (other) => set({ flavorOther: other }),
-      setSizes: (upper, lower) => set({ sizeUpper: upper, sizeLower: lower }),
-      setDietary: (dietary) => set({ dietary }),
-      setDietaryOther: (other) => set({ dietaryOther: other }),
+      setSizes: (upper, lower) =>
+        set({ sizeUpper: upper, sizeLower: lower, detailsConfirmed: false }),
+      setDietary: (dietary) => set({ dietary, detailsConfirmed: false }),
+      setDietaryOther: (other) => set({ dietaryOther: other, detailsConfirmed: false }),
       setAdditionalNotes: (notes) => set({ additionalNotes: notes }),
 
       // Step 3: Identity & Address
-      setGuestMode: (isGuest) => set({ isGuest }),
+      setGuestMode: (isGuest) => set({ isGuest, detailsConfirmed: false }),
       setContactInfo: (firstName, lastName, email, phone) =>
-        set({ firstName, lastName, email, phone }),
+        set({ firstName, lastName, email, phone, detailsConfirmed: false }),
+      // Not clearing the flag: also used while submitting, after confirming.
       setSelectedAddressId: (id) => set({ selectedAddressId: id }),
       setAddress: (partial) =>
         set((state) => ({
           address: { ...state.address, ...partial },
+          detailsConfirmed: false,
         })),
 
       // Delivery method
       setDeliveryMethod: (method) => {
         if (method === 'address') {
-          set({ deliveryMethod: method, speedyOffice: null });
+          set({ deliveryMethod: method, speedyOffice: null, detailsConfirmed: false });
         } else {
-          set({ deliveryMethod: method, selectedAddressId: null });
+          set({ deliveryMethod: method, selectedAddressId: null, detailsConfirmed: false });
         }
       },
-      setSpeedyOffice: (office) => set({ speedyOffice: office }),
+      setSpeedyOffice: (office) => set({ speedyOffice: office, detailsConfirmed: false }),
 
       // Promo
       setPromoCode: (code) => set({ promoCode: code }),
@@ -137,6 +151,7 @@ export const useOrderStore = create<OrderStore>()(
           dietaryOther: source.dietaryOther,
           additionalNotes: source.additionalNotes,
           promoCode: source.promoCode,
+          detailsConfirmed: false,
         }),
 
       // Delivery cycle
@@ -148,7 +163,7 @@ export const useOrderStore = create<OrderStore>()(
       }),
 
       // Admin: on-behalf ordering
-      setOnBehalfOfUserId: (id) => set({ onBehalfOfUserId: id }),
+      setOnBehalfOfUserId: (id) => set({ onBehalfOfUserId: id, detailsConfirmed: false }),
 
       // Navigation
       setStep: (step) => set({ currentStep: step }),
@@ -166,7 +181,8 @@ export const useOrderStore = create<OrderStore>()(
       },
 
       // Reset
-      reset: () => set({ ...INITIAL_ORDER_INPUT, currentStep: 1 as OrderStep }),
+      reset: () =>
+        set({ ...INITIAL_ORDER_INPUT, currentStep: 1 as OrderStep, detailsConfirmed: false }),
     }),
     {
       name: 'fitflow-order-storage',

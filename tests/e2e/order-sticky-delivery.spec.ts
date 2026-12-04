@@ -157,7 +157,8 @@ test('a guest recipient is not mistaken for a different person because of a trai
   expect(data?.shipping_address).toMatchObject({ first_name: 'Мария', last_name: defaultRecipient.lastName });
 });
 
-test('editing a new address after going back from review is what the review shows and what is ordered', async ({ page }) => {
+/** Creates a signed-up customer with two saved addresses (the first is the default). */
+async function createCustomerWithAddresses() {
   const email = `sticky.customer.${randomUUID()}@fitflow.test`;
   const { data: created, error: createError } = await testDb().auth.admin.createUser({
     email, password: PASSWORD, email_confirm: true, user_metadata: { full_name: 'Тестова Клиентка' },
@@ -177,8 +178,12 @@ test('editing a new address after going back from review is what the review show
     },
   ]);
   expect(addressError).toBeNull();
-  await login(page, email);
+  return email;
+}
 
+/** Signed-in customer: standard box, "Не", "Напред" with the default saved address, review is open. */
+async function reviewDefaultSavedAddress(page: Page, email: string) {
+  await login(page, email);
   await page.goto('/order');
   await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
   await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
@@ -190,12 +195,22 @@ test('editing a new address after going back from review is what the review show
   await page.getByRole('button', { name: 'Напред' }).click();
   await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
   await expect(page.locator('main')).toContainText('ул. Първа 1');
+}
+
+test('a new address edited after going back from review is confirmed with "Напред" before it is shown or ordered', async ({ page }) => {
+  await reviewDefaultSavedAddress(page, await createCustomerWithAddresses());
 
   await page.goBack();
   await page.getByRole('button', { name: '+ Добави нов адрес' }).click();
   await field(page, 'Адрес (улица, номер)').fill('ул. Нова 5');
   await page.goForward();
 
+  // The edit was not confirmed yet, so Forward does not reach the review.
+  await expect(page).toHaveURL(/\/order$/);
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeHidden();
+  await expect(field(page, 'Адрес (улица, номер)')).toHaveValue('ул. Нова 5');
+
+  await page.getByRole('button', { name: 'Напред' }).click();
   await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
   await expect(page.locator('main')).toContainText('ул. Нова 5');
   await expect(page.locator('main')).not.toContainText('ул. Първа 1');
@@ -203,4 +218,50 @@ test('editing a new address after going back from review is what the review show
   const number = await confirmOrder(page);
   const { data } = await testDb().from('orders').select('shipping_address').eq('order_number', number).single();
   expect(data?.shipping_address).toMatchObject({ street_address: 'ул. Нова 5' });
+});
+
+test('leaving the new-address form restores the saved address, and Forward waits for "Напред"', async ({ page }) => {
+  await reviewDefaultSavedAddress(page, await createCustomerWithAddresses());
+
+  await page.goBack();
+  await page.getByRole('button', { name: '+ Добави нов адрес' }).click();
+  await field(page, 'Адрес (улица, номер)').fill('ул. Изоставена 9');
+  await page.getByRole('button', { name: '← Назад към запазените адреси' }).click();
+  await expect(page.getByRole('button', { name: '+ Добави нов адрес' })).toBeVisible();
+  await page.goForward();
+
+  await expect(page).toHaveURL(/\/order$/);
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeHidden();
+  // The abandoned draft is not what the list (or a reload) comes back to.
+  await expect(page.getByRole('button', { name: '+ Добави нов адрес' })).toBeVisible();
+  await expect(page.getByText('ул. Първа 1')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Напред' }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+  await expect(page.locator('main')).toContainText('ул. Първа 1');
+  await expect(page.locator('main')).not.toContainText('ул. Изоставена 9');
+
+  const number = await confirmOrder(page);
+  const { data } = await testDb().from('orders').select('shipping_address').eq('order_number', number).single();
+  expect(data?.shipping_address).toMatchObject({ street_address: 'ул. Първа 1' });
+});
+
+test('switching a guest to login after going back from review does not leave a review that cannot be submitted', async ({ page }) => {
+  const orderRequests: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/order' && request.method() === 'POST') orderRequests.push(request.url());
+  });
+  await startStandardOrder(page);
+  await fillGuestDelivery(page, `login.switch.${randomUUID()}@fitflow.test`);
+  await page.getByRole('button', { name: 'Напред' }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+
+  await page.goBack();
+  await page.getByRole('button', { name: 'Вход в акаунт' }).click();
+  await page.goForward();
+
+  await expect(page).toHaveURL(/\/order$/);
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeHidden();
+  expect(orderRequests).toEqual([]);
 });

@@ -305,6 +305,63 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
     s.setSelectedAddressId(null);
   }, []);
 
+  // Write a saved address's delivery (method, id, recipient and office) to the
+  // store. Used when confirming a saved address and when going back to the
+  // list from the new-address form. Method first: it clears what it makes
+  // obsolete (the saved id for Speedy, the office for an address).
+  const writeSavedAddressToStore = useCallback((saved: SavedAddress) => {
+    const s = useOrderStore.getState();
+    s.setDeliveryMethod(saved.delivery_method);
+    s.setSelectedAddressId(saved.id);
+    s.setAddress({
+      firstName: saved.first_name,
+      lastName: saved.last_name,
+      phone: saved.phone ?? '',
+      city: saved.city ?? '',
+      postalCode: saved.postal_code ?? '',
+      streetAddress: saved.street_address ?? '',
+      buildingEntrance: saved.building_entrance ?? '',
+      floor: saved.floor ?? '',
+      apartment: saved.apartment ?? '',
+      deliveryNotes: saved.delivery_notes ?? '',
+    });
+    s.setSpeedyOffice(saved.delivery_method === 'address' ? null : {
+      id: saved.speedy_office_id ?? '',
+      name: saved.speedy_office_name ?? '',
+      address: saved.speedy_office_address ?? '',
+    });
+  }, []);
+
+  // Choosing a saved card only changes the local selection until "Напред",
+  // but the delivery the customer confirmed earlier is no longer what is shown.
+  const handleSavedAddressSelect = useCallback((id: string) => {
+    setSelectedAddressId(id);
+    useOrderStore.getState().setDetailsConfirmed(false);
+  }, []);
+
+  // Open the new-address form: the store now describes the draft the form
+  // shows (not the saved address), so a reload reopens the same form.
+  const openNewAddressForm = () => {
+    const s = useOrderStore.getState();
+    s.setDeliveryMethod(deliveryMethod);
+    s.setSpeedyOffice(deliveryMethod === 'address' ? null : speedyOffice);
+    s.setSelectedAddressId(null);
+    s.setAddress(address);
+    s.setDetailsConfirmed(false);
+    setShowNewAddressForm(true);
+  };
+
+  // Leave the new-address form for the saved list: the saved address that the
+  // list highlights becomes the stored delivery again, so the abandoned draft
+  // is neither submitted nor restored. Confirmation is cleared either way.
+  const closeNewAddressForm = () => {
+    const saved = savedAddresses.find((a) => a.id === selectedAddressId);
+    if (saved) writeSavedAddressToStore(saved);
+    useOrderStore.getState().setDetailsConfirmed(false);
+    setShowNewAddressForm(false);
+    setExpandSingleAddress(false);
+  };
+
   // Guest / login toggle (saved to the store as the customer switches)
   const handleGuestToggle = useCallback((guest: boolean) => {
     setIsGuest(guest);
@@ -423,8 +480,12 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
     };
 
     // Fire Lead event once when user completes Step 3 (mid-funnel intent signal)
+    // The details are confirmed only here: after the questions and this
+    // section both passed. Every earlier write cleared the flag.
     const advanceToNext = () => {
-      if (outsideOk) onNext();
+      if (!outsideOk) return;
+      useOrderStore.getState().setDetailsConfirmed(true);
+      onNext();
     };
 
     if (isAuthenticated && !isAdminGuestConversion && !onBehalfOfUserId && selectedAddressId && !showNewAddressForm) {
@@ -435,25 +496,7 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
       }
       store.setGuestMode(false);
       store.setContactInfo(...resolveContact());
-      store.setDeliveryMethod(selectedAddr.delivery_method);
-      store.setSelectedAddressId(selectedAddr.id);
-      store.setAddress({
-        firstName: selectedAddr.first_name,
-        lastName: selectedAddr.last_name,
-        phone: selectedAddr.phone ?? '',
-        city: selectedAddr.city ?? '',
-        postalCode: selectedAddr.postal_code ?? '',
-        streetAddress: selectedAddr.street_address ?? '',
-        buildingEntrance: selectedAddr.building_entrance ?? '',
-        floor: selectedAddr.floor ?? '',
-        apartment: selectedAddr.apartment ?? '',
-        deliveryNotes: selectedAddr.delivery_notes ?? '',
-      });
-      store.setSpeedyOffice(selectedAddr.delivery_method === 'address' ? null : {
-        id: selectedAddr.speedy_office_id ?? '',
-        name: selectedAddr.speedy_office_name ?? '',
-        address: selectedAddr.speedy_office_address ?? '',
-      });
+      writeSavedAddressToStore(selectedAddr);
       advanceToNext();
       return;
     }
@@ -895,7 +938,7 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
     return (
       <div
         key={addr.id}
-        onClick={() => setSelectedAddressId(addr.id)}
+        onClick={() => handleSavedAddressSelect(addr.id)}
         className={`rounded-xl p-4 cursor-pointer transition-all border-3 ${
           selectedAddressId === addr.id
             ? 'border-[var(--color-brand-orange)] bg-gradient-to-br from-[var(--color-brand-orange)]/5 to-[var(--color-brand-orange)]/2'
@@ -1032,7 +1075,7 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
               )}
 
               <button
-                onClick={() => setShowNewAddressForm(true)}
+                onClick={openNewAddressForm}
                 className="w-full py-3 border-2 border-dashed border-gray-300 rounded-xl text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] hover:border-[var(--color-brand-orange)] hover:text-[var(--color-brand-orange)] transition-all"
               >
                 + Добави нов адрес
@@ -1048,7 +1091,7 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
         <div className="space-y-6 sm:space-y-8">
           {hasSavedAddresses && showNewAddressForm && (
             <button
-              onClick={() => { setShowNewAddressForm(false); setExpandSingleAddress(false); }}
+              onClick={closeNewAddressForm}
               className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
             >
               ← Назад към запазените адреси

@@ -103,6 +103,12 @@ Additional checks:
 - [ ] Reload `/order` after typing guest contact and address (also the
   guest/login choice, delivery method and a picked Speedy office): the same
   values are still in the form.
+- [ ] The review page opens only for details confirmed with "Напред". On review,
+  go back with the browser, change anything (an address field, `+ Добави нов
+  адрес`, a saved card, the guest/login choice, the box or an answer) and then
+  use the browser's Forward: you land on `/order` instead of review. Leaving
+  `+ Добави нов адрес` with `← Назад към запазените адреси` restores the saved
+  address; "Напред" then shows it on review.
 - [ ] Enter invalid or missing required contact/address fields: inline errors
   appear and the order is not submitted. Correct them and retry.
 - [ ] On review, edit delivery details and return: the changed values appear

@@ -53,7 +53,11 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
       (!input.dietary.includes('other') || !!input.dietaryOther.trim()) &&
       (!isPremiumBox(input.boxType) || (!!input.sizeUpper && !!input.sizeLower))
     );
-    if (!derived.isStep3Valid || !questionsValid) {
+    // Details must have been confirmed with "Напред" on /order: the form saves
+    // while typing, so valid-looking details alone do not mean they were
+    // confirmed (e.g. after browser Back, a change, then Forward).
+    const detailsConfirmed = useOrderStore.getState().detailsConfirmed;
+    if (!derived.isStep3Valid || !questionsValid || !detailsConfirmed) {
       router.replace('/order');
     }
   }, [hydrated, boxType, router]);
