@@ -135,15 +135,17 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(store.selectedAddressId);
   // The new-address form opens on mount when it was open (even if empty or
   // partly filled), or when there is no chosen saved address but the stored
-  // draft already holds a typed address field or a Speedy office: a guest's
+  // draft already holds a typed location field or a Speedy office: a guest's
   // typed delivery is kept through an in-page sign-in, and a reload or coming
-  // back from the review reopens the draft, not the saved list.
+  // back from the review reopens the draft, not the saved list. Recipient
+  // name/phone and notes alone do not count (the guest's contact is mirrored
+  // into the recipient fields).
   const [showNewAddressForm, setShowNewAddressForm] = useState(
     !store.selectedAddressId && (
       store.newAddressFormOpen
       || !!store.speedyOffice
-      || (Object.entries(store.address) as [keyof AddressInput, unknown][]).some(
-        ([key, value]) => key !== 'isDefault' && typeof value === 'string' && !!value.trim(),
+      || (['city', 'postalCode', 'streetAddress', 'buildingEntrance', 'floor', 'apartment'] as const).some(
+        (key) => !!store.address[key]?.trim(),
       )
     ),
   );
