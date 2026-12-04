@@ -26,12 +26,14 @@ This was found by reading the code during review of phase 4. It was not reproduc
 
 ### Steps to reproduce
 
-Not run. To check:
+Not run. To check, authenticated customer first (a signed-in customer cannot fill the guest form):
 
-1. Log in as customer A, open `/order`, choose a box and answer the questions.
-2. Choose a new address (or fill the guest form) and type a street, city and phone, but do not press "Напред".
-3. Sign out (or open the same tab as a different customer) and go to `/order` again.
-4. See whether the typed street, city and phone are in the form. Repeat after pressing "Напред" once, which is the case that predates run 1.
+1. Log in as customer A (with or without saved addresses), open `/order`, choose a box and answer the questions.
+2. If A has saved addresses, click `+ Добави нов адрес`. Choose `До адрес` and fill every required field (recipient name, phone, city, postal code, street), but do not press `Напред`.
+3. Sign out and go to `/order` again in the same tab (or sign in as customer B in that tab).
+4. See whether the typed recipient, phone, city and street are in the form. Repeat after pressing `Напред` once, with the same complete address. This is the case that predates run 1: before phase 4 nothing reached the store without a complete, valid address.
+
+Guest case, checked separately: on `/order` choose `Продължи като гост`, fill contact, recipient and address, do not press `Напред`, then sign in as a customer in the same tab and open `/order`. Check whether the guest's name, phone and address show in that customer's form. Since phase 4 these details are saved while typing; before it they reached the store only with `Напред` and a valid form.
 
 ### Expected behavior
 
