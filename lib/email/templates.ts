@@ -226,17 +226,29 @@ export function generateConfirmationEmail(
   const flavorsDisplay = data.flavors?.length ? mapToDisplayNames(data.flavors, flavorLabels) : [];
   const dietaryDisplay = data.dietary?.length ? mapToDisplayNames(data.dietary, dietaryLabels) : [];
 
-  const personalizationSection = data.wantsPersonalization
+  // Sports, colours and flavours are shown only when the customer asked for personalization.
+  // Dietary, sizes and notes are order data and are always shown when present.
+  const preferenceLines = [
+    data.wantsPersonalization && sportsDisplay.length
+      ? `<p><strong>Спортове:</strong> ${sportsDisplay.join(', ')}  ${printOtherOption(data.sports, data.sportOther)}</p>`
+      : '',
+    data.wantsPersonalization && data.colors?.length ? generateColorSwatchesHtml(data.colors, colorLabels) : '',
+    data.wantsPersonalization && flavorsDisplay.length
+      ? `<p><strong>Вкусове:</strong> ${flavorsDisplay.join(', ')}  ${printOtherOption(data.flavors, data.flavorOther)}</p>`
+      : '',
+    data.sizeUpper ? `<p><strong>Размер (горна част):</strong> ${labels?.sizes?.[data.sizeUpper] ?? data.sizeUpper}</p>` : '',
+    data.sizeLower ? `<p><strong>Размер (долна част):</strong> ${labels?.sizes?.[data.sizeLower] ?? data.sizeLower}</p>` : '',
+    dietaryDisplay.length
+      ? `<p><strong>Диетични предпочитания:</strong> ${dietaryDisplay.join(', ')}  ${printOtherOption(data.dietary, data.dietaryOther)}</p>`
+      : '',
+    data.additionalNotes ? `<p><strong>Допълнителни бележки:</strong> ${escapeHtml(data.additionalNotes)}</p>` : '',
+  ].filter(Boolean);
+
+  const personalizationSection = preferenceLines.length
     ? `
       <div style="background-color: ${EMAIL.sections.personalization}; padding: 20px; border-radius: 8px; margin: 20px 0;">
         <h3 style="color: ${EMAIL.colors.textHeading}; margin-top: 0;">🎯 Твоите предпочитания</h3>
-        ${sportsDisplay.length ? `<p><strong>Спортове:</strong> ${sportsDisplay.join(', ')}  ${printOtherOption(data.sports, data.sportOther)}</p>` : ''}
-        ${data.colors?.length ? generateColorSwatchesHtml(data.colors, colorLabels) : ''}
-        ${flavorsDisplay.length ? `<p><strong>Вкусове:</strong> ${flavorsDisplay.join(', ')}  ${printOtherOption(data.flavors, data.flavorOther)}</p>` : ''}
-        ${data.sizeUpper ? `<p><strong>Размер (горна част):</strong> ${labels?.sizes?.[data.sizeUpper] ?? data.sizeUpper}</p>` : ''}
-        ${data.sizeLower ? `<p><strong>Размер (долна част):</strong> ${labels?.sizes?.[data.sizeLower] ?? data.sizeLower}</p>` : ''}
-        ${dietaryDisplay.length ? `<p><strong>Диетични предпочитания:</strong> ${dietaryDisplay.join(', ')}  ${printOtherOption(data.dietary, data.dietaryOther)}</p>` : ''}
-        ${data.additionalNotes ? `<p><strong>Допълнителни бележки:</strong> ${escapeHtml(data.additionalNotes)}</p>` : ''}
+        ${preferenceLines.join('\n        ')}
       </div>
     `
     : '';

@@ -40,7 +40,9 @@ export const STATUS_LABELS: Record<string, string> = {
 
 /**
  * Build a human-readable list of personalization lines suitable for email templates.
- * Returns an empty array when personalization is not wanted.
+ * Sports, colours and flavours are included only when personalization is wanted.
+ * Sizes, dietary preferences and notes are always included when present.
+ * Returns an empty array when there is nothing to show.
  */
 export function buildPersonalizationLines(
   prefs: {
@@ -58,20 +60,21 @@ export function buildPersonalizationLines(
   },
   labels: EmailLabelMaps,
 ): string[] {
-  if (!prefs.wants_personalization) return [];
   const lines: string[] = [];
-  if (prefs.sports?.length) {
-    const names = prefs.sports.map((s) => labels.sports[s] ?? s);
-    if (prefs.sport_other) names.push(prefs.sport_other);
-    lines.push(`Спортове: ${names.join(', ')}`);
-  }
-  if (prefs.colors?.length) {
-    lines.push(`Цветове: ${prefs.colors.map((c) => labels.colors[c] ?? c).join(', ')}`);
-  }
-  if (prefs.flavors?.length) {
-    const names = prefs.flavors.map((f) => labels.flavors[f] ?? f);
-    if (prefs.flavor_other) names.push(prefs.flavor_other);
-    lines.push(`Вкусове: ${names.join(', ')}`);
+  if (prefs.wants_personalization) {
+    if (prefs.sports?.length) {
+      const names = prefs.sports.map((s) => labels.sports[s] ?? s);
+      if (prefs.sport_other) names.push(prefs.sport_other);
+      lines.push(`Спортове: ${names.join(', ')}`);
+    }
+    if (prefs.colors?.length) {
+      lines.push(`Цветове: ${prefs.colors.map((c) => labels.colors[c] ?? c).join(', ')}`);
+    }
+    if (prefs.flavors?.length) {
+      const names = prefs.flavors.map((f) => labels.flavors[f] ?? f);
+      if (prefs.flavor_other) names.push(prefs.flavor_other);
+      lines.push(`Вкусове: ${names.join(', ')}`);
+    }
   }
   if (prefs.size_upper) lines.push(`Размер (горна): ${labels.sizes[prefs.size_upper] ?? prefs.size_upper}`);
   if (prefs.size_lower) lines.push(`Размер (долна): ${labels.sizes[prefs.size_lower] ?? prefs.size_lower}`);

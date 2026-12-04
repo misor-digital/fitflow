@@ -693,13 +693,19 @@ function OrderRowDetail({
     return ids.map(id => labelMap[id] ?? id).join(', ');
   }
 
-  // Personalization fields - values are mapped through DB label maps
+  // Dietary, sizes and notes are order data: always shown when present.
+  // Sports, colours and flavours are shown only when the customer wants personalization.
+  const optionalEntries: [string, string | null | undefined][] = order.wants_personalization
+    ? [
+        ['sports', mapLabels(order.sports, optionLabels.sports)],
+        ['sport_other', order.sport_other ?? null],
+        ['colors', mapLabels(order.colors, optionLabels.colors)],
+        ['flavors', mapLabels(order.flavors, optionLabels.flavors)],
+        ['flavor_other', order.flavor_other ?? null],
+      ]
+    : [];
   const personalizationEntries: [string, string | null | undefined][] = [
-    ['sports', mapLabels(order.sports, optionLabels.sports)],
-    ['sport_other', order.sport_other ?? null],
-    ['colors', mapLabels(order.colors, optionLabels.colors)],
-    ['flavors', mapLabels(order.flavors, optionLabels.flavors)],
-    ['flavor_other', order.flavor_other ?? null],
+    ...optionalEntries,
     ['size_upper', order.size_upper ? (optionLabels.sizes[order.size_upper] ?? order.size_upper) : null],
     ['size_lower', order.size_lower ? (optionLabels.sizes[order.size_lower] ?? order.size_lower) : null],
     ['dietary', mapLabels(order.dietary, optionLabels.dietary)],
@@ -716,11 +722,7 @@ function OrderRowDetail({
       {/* Column 1: Personalization */}
       <div>
         <h4 className="font-semibold text-[var(--color-brand-navy)] mb-2">Персонализация</h4>
-        {!order.wants_personalization ? (
-          <p className="text-gray-500 italic">Без персонализация</p>
-        ) : !hasPersonalization ? (
-          <p className="text-gray-500 italic">Не са посочени предпочитания</p>
-        ) : (
+        {hasPersonalization && (
           <dl className="space-y-1">
             {personalizationEntries.map(([key, value]) => {
               if (value == null || value === '') return null;
@@ -733,6 +735,11 @@ function OrderRowDetail({
             })}
           </dl>
         )}
+        {!order.wants_personalization ? (
+          <p className={`text-gray-500 italic ${hasPersonalization ? 'mt-2 text-xs' : ''}`}>Без персонализация</p>
+        ) : !hasPersonalization ? (
+          <p className="text-gray-500 italic">Не са посочени предпочитания</p>
+        ) : null}
       </div>
 
       {/* Column 2: Shipping + Promo */}

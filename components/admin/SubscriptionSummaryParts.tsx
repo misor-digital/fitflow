@@ -181,27 +181,48 @@ export function SubscriptionCoreInfo({
   );
 }
 
-/** Personalization tags section; renders nothing when personalization is off. */
+/**
+ * Personalization tags section. Dietary, sizes and notes are always shown when present;
+ * sports, colours and flavours only when personalization is on. Renders nothing when empty.
+ */
 export function SubscriptionPersonalization({ subscription }: { subscription: SubscriptionRow }) {
-  if (!subscription.wants_personalization) return null;
+  const showOptional = subscription.wants_personalization;
+  const hasContent =
+    (showOptional &&
+      !!(
+        subscription.sports?.length ||
+        subscription.sport_other ||
+        subscription.colors?.length ||
+        subscription.flavors?.length ||
+        subscription.flavor_other
+      )) ||
+    !!(
+      subscription.dietary?.length ||
+      subscription.dietary_other ||
+      subscription.size_upper ||
+      subscription.size_lower ||
+      subscription.additional_notes
+    );
+
+  if (!hasContent) return null;
 
   return (
     <div className="border-t border-gray-100 pt-4">
       <h3 className="text-sm font-semibold text-gray-600 mb-3">Персонализация</h3>
       <div className="flex flex-wrap gap-2">
-        {subscription.sports?.map((s) => (
+        {showOptional && subscription.sports?.map((s) => (
           <Tag key={s} label={s} color="bg-blue-100 text-blue-800" />
         ))}
-        {subscription.sport_other && (
+        {showOptional && subscription.sport_other && (
           <Tag label={`Друг: ${subscription.sport_other}`} color="bg-blue-50 text-blue-700" />
         )}
-        {subscription.colors?.map((c) => (
+        {showOptional && subscription.colors?.map((c) => (
           <Tag key={c} label={c} color="bg-pink-100 text-pink-800" />
         ))}
-        {subscription.flavors?.map((f) => (
+        {showOptional && subscription.flavors?.map((f) => (
           <Tag key={f} label={f} color="bg-amber-100 text-amber-800" />
         ))}
-        {subscription.flavor_other && (
+        {showOptional && subscription.flavor_other && (
           <Tag label={`Друг: ${subscription.flavor_other}`} color="bg-amber-50 text-amber-700" />
         )}
         {subscription.dietary?.map((d) => (
