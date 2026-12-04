@@ -91,6 +91,38 @@ test('conversion of a notes-only order keeps the notes in the subscription when 
   expect(subscription.additional_notes).toBe('Бележка от поръчката');
 });
 
+test('conversion of a notes-only premium order lets the customer review and edit dietary and sizes', async ({ page }) => {
+  const source = await sourceOrder(true, null, true);
+  await page.goto(`/subscription/convert?token=${source.token}`);
+  await page.getByRole('button', { name: /Месечна/ }).click();
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await page.getByRole('button', { name: /До адрес/ }).click();
+  await expect(page.getByRole('button', { name: 'Промени предпочитания', exact: true })).toBeHidden();
+  await expect(page.getByText('Хранителни предпочитания', { exact: true })).toBeVisible();
+  const [upper, lower] = [page.locator('select').nth(0), page.locator('select').nth(1)];
+  await expect(upper).toHaveValue('S');
+  await expect(lower).toHaveValue('XL');
+  await page.getByText('Не', { exact: true }).click();
+  await page.getByText('Други', { exact: true }).click();
+  await page.getByPlaceholder('Уточнете хранителни предпочитания...').fill('Без ядки');
+  await upper.selectOption('M');
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await expect(page.locator('main')).toContainText('Без ядки');
+  await expect(page.locator('main')).toContainText('Размери:');
+  await expect(page.locator('main')).toContainText('Бележка от поръчката');
+  const submitted = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/subscription' && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Потвърди абонамент', exact: true }).click();
+  const response = await submitted;
+  expect(response.status()).toBe(201);
+  const { subscription } = await response.json();
+  expect(subscription.dietary).toEqual(['other']);
+  expect(subscription.dietary_other).toBe('Без ядки');
+  expect(subscription.size_upper).toBe('M');
+  expect(subscription.size_lower).toBe('XL');
+  expect(subscription.additional_notes).toBe('Бележка от поръчката');
+});
+
 for (const path of ['/order/convert', '/subscription/convert'] as const) {
   for (const kind of ['missing', 'malformed', 'unknown'] as const) {
     test(`${path} rejects a ${kind} conversion token`, async ({ page }) => {

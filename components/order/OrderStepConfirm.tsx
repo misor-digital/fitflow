@@ -102,7 +102,8 @@ export default function OrderStepConfirm({
             <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Кутия</h3>
             <button
               onClick={handleEdit}
-              className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
+                          disabled={isSubmitting}
+                          className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
             >
               Редактирай
             </button>
@@ -184,7 +185,8 @@ export default function OrderStepConfirm({
             <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">            {isPremium ? 'Хранителни ограничения и размери' : 'Хранителни ограничения'}</h3>
             <button
               onClick={handleEdit}
-              className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
+                          disabled={isSubmitting}
+                          className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
             >
               Редактирай
             </button>
@@ -232,7 +234,8 @@ export default function OrderStepConfirm({
             <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Данни за доставка</h3>
             <button
               onClick={handleEdit}
-              className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
+                          disabled={isSubmitting}
+                          className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
             >
               Редактирай
             </button>

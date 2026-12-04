@@ -164,6 +164,8 @@ export default function SubscriptionConversionFlow({
 
   // ── Derived ─────────────────────────────────────────────────────────────
   const boxLabel = boxTypeNames[source.boxType] ?? source.boxType;
+  // Same rule as isPremiumBox in lib/catalog (the source box type is a plain string here).
+  const isPremiumSource = source.boxType.includes('premium');
   const appliedPromoCode = promoRemoved ? null : source.campaignPromoCode ?? initialPriceInfo.promoCode;
   const priceInfo = promoRemoved
     ? { ...initialPriceInfo, finalPriceEur: initialPriceInfo.originalPriceEur, discountPercent: 0, discountAmountEur: 0, promoCode: null }
@@ -683,6 +685,46 @@ export default function SubscriptionConversionFlow({
       </div>
     );
 
+    const dietaryEditor = (
+      <>
+        {dietaryOpts.length > 0 && renderCheckboxGroup('Хранителни предпочитания', dietaryOpts, dietary, setDietary)}
+        {dietary.includes('other') && (
+          <input
+            type="text"
+            value={dietaryOther}
+            onChange={(e) => setDietaryOther(e.target.value)}
+            placeholder="Уточнете хранителни предпочитания..."
+            className="w-full p-3 border-2 border-gray-300 rounded-lg text-sm text-[var(--color-brand-navy)] focus:border-[var(--color-brand-orange)] focus:outline-none"
+          />
+        )}
+      </>
+    );
+
+    const sizesEditor = (
+      <div className="grid grid-cols-2 gap-4">
+        {renderSizeSelect('Размер горе', sizeUpper, setSizeUpper)}
+        {renderSizeSelect('Размер долу', sizeLower, setSizeLower)}
+      </div>
+    );
+
+    // Dietary, premium sizes and notes are always editable; sports, colours
+    // and flavours only exist for orders that asked for personalization.
+    if (!source.wantsPersonalization) {
+      const showSizes = isPremiumSource;
+      return (
+        <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
+          <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)] mb-4 border-b pb-2">
+            {showSizes ? 'Хранителни ограничения и размери' : 'Хранителни ограничения'}
+          </h3>
+          <div className="space-y-4">
+            {dietaryEditor}
+            {showSizes && sizesEditor}
+            <div>{renderNotesField()}</div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
         <button
@@ -726,20 +768,8 @@ export default function SubscriptionConversionFlow({
                 className="w-full p-3 border-2 border-gray-300 rounded-lg text-sm text-[var(--color-brand-navy)] focus:border-[var(--color-brand-orange)] focus:outline-none"
               />
             )}
-            {dietaryOpts.length > 0 && renderCheckboxGroup('Хранителни предпочитания', dietaryOpts, dietary, setDietary)}
-            {dietary.includes('other') && (
-              <input
-                type="text"
-                value={dietaryOther}
-                onChange={(e) => setDietaryOther(e.target.value)}
-                placeholder="Уточнете хранителни предпочитания..."
-                className="w-full p-3 border-2 border-gray-300 rounded-lg text-sm text-[var(--color-brand-navy)] focus:border-[var(--color-brand-orange)] focus:outline-none"
-              />
-            )}
-            <div className="grid grid-cols-2 gap-4">
-              {renderSizeSelect('Размер горе', sizeUpper, setSizeUpper)}
-              {renderSizeSelect('Размер долу', sizeLower, setSizeLower)}
-            </div>
+            {dietaryEditor}
+            {sizesEditor}
             <div>
               {renderNotesField()}
             </div>
@@ -1126,13 +1156,7 @@ export default function SubscriptionConversionFlow({
               )}
 
               {/* Personalization overrides */}
-              {source.wantsPersonalization ? (
-                renderPersonalizationOverrides()
-              ) : (
-                <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
-                  {renderNotesField()}
-                </div>
-              )}
+              {renderPersonalizationOverrides()}
             </>
           )}
         </div>
@@ -1308,11 +1332,11 @@ export default function SubscriptionConversionFlow({
           </div>
         )}
 
-        {/* Notes of a source order without personalization */}
-        {!source.wantsPersonalization && additionalNotes.trim() && (
+        {/* Dietary, sizes and notes of a source order without personalization */}
+        {!source.wantsPersonalization && (dietary.length > 0 || (isPremiumSource && (sizeUpper || sizeLower)) || additionalNotes.trim()) && (
           <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
             <div className="flex justify-between items-start mb-3 border-b pb-2">
-              <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Бележки</h3>
+              <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Предпочитания</h3>
               <button
                 onClick={() => setStep('details')}
                 className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
@@ -1320,7 +1344,32 @@ export default function SubscriptionConversionFlow({
                 Редактирай
               </button>
             </div>
-            <p className="text-sm text-gray-700 whitespace-pre-wrap">{additionalNotes}</p>
+            <div className="space-y-2 text-sm text-gray-700">
+              {dietary.length > 0 && (
+                <p>
+                  <span className="font-medium">Диетични:</span>{' '}
+                  {dietary.map((v) => catalogData.labels.dietary[v] ?? v).join(', ')}
+                  {dietary.includes('other') && dietaryOther && ` (${dietaryOther})`}
+                </p>
+              )}
+              {isPremiumSource && (sizeUpper || sizeLower) && (
+                <p>
+                  <span className="font-medium">Размери:</span>{' '}
+                  {[
+                    sizeUpper && `Горе: ${catalogData.labels.sizes[sizeUpper] ?? sizeUpper}`,
+                    sizeLower && `Долу: ${catalogData.labels.sizes[sizeLower] ?? sizeLower}`,
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
+                </p>
+              )}
+              {additionalNotes.trim() && (
+                <p className="whitespace-pre-wrap">
+                  <span className="font-medium">Бележки:</span>{' '}
+                  {additionalNotes}
+                </p>
+              )}
+            </div>
           </div>
         )}
       </div>
