@@ -157,7 +157,10 @@ Additional checks:
   sizes, and the order notes; sports, colours and flavours appear only when
   personalization was chosen. The delivery note appears as "Бележки за
   доставка". An order with none of these saved has no "Предпочитания" card.
-
+  - [ ] Track the same order again with the email in different letter case and
+    with spaces around it (e.g. `  Name@Example.COM `); the order is found.
+    Then try `%@%.%` and `*@*.*` as the email with a real order number; both
+    must show "not found" and never reveal an order.
 ## B. Customer and saved addresses
 
 Register and confirm an invented customer through local Auth, then sign in.
@@ -236,6 +239,8 @@ this case blocked.
 - [ ] Apply the seeded `TEST10` promo through `/?promocode=TEST10`; review a
   qualifying order. Check the discount and total on review and on the saved
   record. Use current local catalog prices rather than assuming fixed prices.
+- [ ] Wildcard-like promo inputs `%` and `T%` (e.g. `/?promocode=T%25`) must
+  be rejected as invalid and must not apply `TEST10`.
 - [ ] With a local staff account, disable a test promo **after** it appears on
   review but before confirmation. Submission should be rejected, with no
   order or subscription created at the undiscounted price. Remove the promo

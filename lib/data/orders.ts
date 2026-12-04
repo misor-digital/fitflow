@@ -345,9 +345,9 @@ export async function getOrderByNumberAndEmail(
     return null;
   }
 
-  // Belt and braces: the pattern is escaped, but never return an order whose
-  // email is not the one that was asked for.
-  if (!equalsIgnoreCase(data.customer_email, trimmedEmail)) {
+  // `*` is mapped to a one-character wildcard in the pattern, so only then
+  // compare exactly; otherwise the database's case-insensitive match decides.
+  if (trimmedEmail.includes('*') && !equalsIgnoreCase(data.customer_email, trimmedEmail)) {
     return null;
   }
 

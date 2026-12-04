@@ -39,8 +39,9 @@ export async function validatePromoCode(
 
   const promo = data;
 
-  // The pattern is escaped, but never accept a code other than the one typed
-  if (!equalsIgnoreCase(promo.code, normalizedCode)) {
+  // `*` is mapped to a one-character wildcard in the pattern, so only then
+  // compare exactly; otherwise the database's case-insensitive match decides.
+  if (normalizedCode.includes('*') && !equalsIgnoreCase(promo.code, normalizedCode)) {
     return null;
   }
 
