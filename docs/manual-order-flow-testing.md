@@ -77,7 +77,9 @@ automat**. Mark the Speedy cases blocked if the widget cannot be used safely.
 2. Continue as guest. Enter invented purchaser details and a *different*
    recipient name and phone. Enter a delivery note and the selected address or
    pickup point.
-3. Continue to review. Check box, sizes, dietary choice, purchaser, actual
+3. Continue to review. Check box, the "Хранителни ограничения" card (premium:
+   "Хранителни ограничения и размери", with sizes; standard: no sizes row),
+   purchaser, actual
    recipient, delivery destination, notes, delivery fee and total. Confirm.
 4. Expect a thank-you page with an order number. Check the local order record:
    it is a one-time order, has no customer account, and matches the reviewed

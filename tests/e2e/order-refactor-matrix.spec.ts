@@ -15,6 +15,38 @@ test('mobile checkout displays review without horizontal overflow', async ({ pag
   await confirmOrder(page);
 });
 
+test('review shows dietary and sizes in a plain section for premium boxes', async ({ page }) => {
+  await chooseBox(page, 'onetime-premium', false, 'Без ядки');
+  await fillDetails(page, 'address', `review.${randomUUID()}@fitflow.test`);
+  const card = page.locator('div.shadow-lg').filter({ has: page.getByRole('heading', { name: 'Хранителни ограничения и размери', exact: true }) }).last();
+  await expect(card).toContainText('Други (Без ядки)');
+  await expect(card).toContainText('Горна: M / Долна: L');
+  await expectNoPersonalizationCopy(page);
+});
+
+test('review shows only dietary for standard boxes, even after premium sizes were picked', async ({ page }) => {
+  await page.goto('/order');
+  await page.getByRole('heading', { level: 4, name: 'Премиум', exact: true }).nth(1).click();
+  await page.getByRole('button', { name: 'M', exact: true }).nth(0).click();
+  await page.getByRole('button', { name: 'L', exact: true }).nth(1).click();
+  await page.getByRole('heading', { level: 4, name: 'Стандартна', exact: true }).nth(1).click();
+  await page.getByText('Не', { exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Данни за доставка' })).toBeVisible();
+  await fillDetails(page, 'address', `review.${randomUUID()}@fitflow.test`);
+  const card = page.locator('div.shadow-lg').filter({ has: page.getByRole('heading', { name: 'Хранителни ограничения', exact: true }) }).last();
+  await expect(card).toContainText('Хранителни ограничения:');
+  await expect(page.getByText('Размери:')).toHaveCount(0);
+  await expectNoPersonalizationCopy(page);
+  await page.getByRole('button', { name: 'Редактирай', exact: true }).nth(1).click();
+  await expect(page).toHaveURL(/\/order$/);
+});
+
+async function expectNoPersonalizationCopy(page: Page) {
+  for (const text of ['Персонализация', 'не гарантират', 'Оставям избора на вас']) {
+    await expect(page.getByText(text)).toHaveCount(0);
+  }
+}
+
 test('a different customer cannot edit subscription preferences', async ({ page, secondPage }) => {
   const owner = await newCustomer(page);
   const { data: address, error: addressError } = await testDb().from('addresses').insert({
@@ -76,7 +108,7 @@ async function newCustomer(page: Page) {
   return { email, id: data.user!.id };
 }
 
-async function chooseBox(page: Page, box: Box, authenticated: boolean) {
+async function chooseBox(page: Page, box: Box, authenticated: boolean, dietaryOther?: string) {
   await page.goto('/order');
   if (box === 'monthly-premium-seasonal') {
     await page.getByRole('button', { name: 'Всеки 3 месеца', exact: true }).click();
@@ -93,7 +125,8 @@ async function chooseBox(page: Page, box: Box, authenticated: boolean) {
     ? page.waitForResponse((response) =>
         new URL(response.url()).pathname === '/api/address' && response.request().method() === 'GET')
     : null;
-  await page.getByText('Не', { exact: true }).click();
+  await page.getByText(dietaryOther ? 'Други' : 'Не', { exact: true }).click();
+  if (dietaryOther) await page.getByPlaceholder('Какво ограничение?').fill(dietaryOther);
   await expect(page.getByRole('heading', { name: 'Данни за доставка' })).toBeVisible();
   await loaded;
 }

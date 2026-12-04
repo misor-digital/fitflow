@@ -181,7 +181,7 @@ export default function OrderStepConfirm({
         ) : (
         <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg">
           <div className="flex justify-between items-start mb-3 sm:mb-4 border-b pb-2">
-            <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Персонализация</h3>
+            <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">            {isPremium ? 'Хранителни ограничения и размери' : 'Хранителни ограничения'}</h3>
             <button
               onClick={handleEdit}
               className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
@@ -190,9 +190,8 @@ export default function OrderStepConfirm({
             </button>
           </div>
 
-          {store.dietary.length > 0 || store.sizeUpper || store.sizeLower ? (
             <div className="space-y-3 sm:space-y-4">
-              {(store.sizeUpper || store.sizeLower) && (
+                          {isPremium && (store.sizeUpper || store.sizeLower) && (
                 <div>
                   <div className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-0.5 sm:mb-1">Размери:</div>
                   <div className="text-sm sm:text-base text-gray-600">
@@ -211,13 +210,7 @@ export default function OrderStepConfirm({
                   </div>
                 </div>
               )}
-              <p className="text-xs text-gray-400 mt-4 pt-3 border-t border-gray-100">
-                Предпочитанията ти ни помагат да разберем какво харесваш, но не гарантират 100% съвпадение.
-              </p>
             </div>
-          ) : (
-            <p className="text-sm sm:text-base text-gray-600">Оставям избора на вас</p>
-          )}
         </div>
         )}
 
