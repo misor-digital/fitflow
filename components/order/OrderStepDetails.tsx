@@ -23,6 +23,13 @@ import InlineAuth from './InlineAuth';
 interface OrderStepDetailsProps {
   onNext: () => void;
   onBack: () => void;
+  /**
+   * Optional extra check run on every "Напред" click, before this section's own
+   * validation. Returns false when something outside this section is invalid
+   * (the caller shows its own messages); `onNext` is then not called, but this
+   * section still validates and shows its own errors.
+   */
+  onCheck?: () => boolean;
 }
 
 /** Saved address shape from API */
@@ -69,7 +76,7 @@ function addressMethodLabel(method: SavedAddress['delivery_method']): string {
   return 'До адрес';
 }
 
-export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsProps) {
+export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepDetailsProps) {
   const store = useOrderStore();
   const { user } = useAuthStore();
   const isAuthenticated = !!user;
@@ -143,11 +150,14 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
   const addressNameTouched = useRef(
     // A recipient that already differs from the contact (restored from the
     // store after a reload or coming back from the review page) is kept.
+    // Compared trimmed: "Напред" saves the contact trimmed but the recipient
+    // as typed, so a stray space alone is not a different recipient.
     !!(store.address.firstName.trim() || store.address.lastName.trim())
-      && (store.address.firstName !== store.firstName || store.address.lastName !== store.lastName),
+      && (store.address.firstName.trim() !== store.firstName.trim()
+        || store.address.lastName.trim() !== store.lastName.trim()),
   );
   const addressPhoneTouched = useRef(
-    !!store.address.phone.trim() && store.address.phone !== store.phone,
+    !!store.address.phone.trim() && store.address.phone.trim() !== store.phone.trim(),
   );
 
   // Validation state
@@ -236,8 +246,14 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
     if (field === 'firstName' || field === 'lastName') addressNameTouched.current = true;
     if (field === 'phone') addressPhoneTouched.current = true;
     setAddressLocal(prev => ({ ...prev, [field]: value }));
-    // Save while typing so the value survives unmounts and reloads.
-    useOrderStore.getState().setAddress({ [field]: value });
+    // Save while typing so the value survives unmounts and reloads. A draft
+    // edit means the delivery is no longer the saved address that was chosen
+    // earlier, so drop that selection: the review page and the submitted
+    // order must describe the same destination. Choosing a saved card and
+    // pressing "Напред" selects it again.
+    const s = useOrderStore.getState();
+    s.setSelectedAddressId(null);
+    s.setAddress({ [field]: value });
 
     // Clear error on change
     if (hasAttemptedSubmit) {
@@ -265,6 +281,7 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
     const s = useOrderStore.getState();
     s.setDeliveryMethod(method);
     s.setSpeedyOffice(null);
+    s.setSelectedAddressId(null);
     // Clear address errors when switching
     setAddressErrors({});
     setHasAttemptedSubmit(false);
@@ -274,14 +291,18 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
   const handleOfficeSelect = useCallback((office: SpeedyOfficeSelection) => {
     setSpeedyOfficeLocal(office);
     setOfficeError(null);
-    useOrderStore.getState().setSpeedyOffice(office);
+    const s = useOrderStore.getState();
+    s.setSelectedAddressId(null);
+    s.setSpeedyOffice(office);
   }, []);
 
   // Auto-detect delivery method from widget selection (office vs automat).
   // Runs right after handleOfficeSelect; Speedy methods never clear the office.
   const handleDeliveryMethodDetected = useCallback((method: DeliveryMethod) => {
     setDeliveryMethodLocal(method);
-    useOrderStore.getState().setDeliveryMethod(method);
+    const s = useOrderStore.getState();
+    s.setDeliveryMethod(method);
+    s.setSelectedAddressId(null);
   }, []);
 
   // Guest / login toggle (saved to the store as the customer switches)
@@ -369,6 +390,10 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
   const handleContinue = () => {
     setHasAttemptedSubmit(true);
 
+    // Check what lives outside this section (the questions above it) on the
+    // same click, so its messages show together with this section's errors.
+    const outsideOk = onCheck ? onCheck() : true;
+
     // Branch A: Subscription + not authenticated → block
     if (isSubscription && !isAuthenticated) {
       return;
@@ -399,7 +424,7 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
 
     // Fire Lead event once when user completes Step 3 (mid-funnel intent signal)
     const advanceToNext = () => {
-      onNext();
+      if (outsideOk) onNext();
     };
 
     if (isAuthenticated && !isAdminGuestConversion && !onBehalfOfUserId && selectedAddressId && !showNewAddressForm) {

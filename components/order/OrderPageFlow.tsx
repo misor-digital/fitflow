@@ -202,27 +202,35 @@ export default function OrderPageFlow({
       ? 'Опиши какво е ограничението.'
       : undefined;
 
-  // Called by the delivery section after its own validation passed.
+  // Called by the delivery section on every "Напред" click, before it
+  // validates itself. Returns whether the questions are valid; when they are
+  // not, shows their messages and scrolls to the first one (the questions are
+  // above the delivery form, so they come first on the page). The delivery
+  // section shows its own errors on the same click.
+  const checkQuestions = useCallback((): boolean => {
+    if (isRevealedBox) return true;
+    const s = useOrderStore.getState();
+    const sizesOk = !isPremiumBox(s.boxType) || (!!s.sizeUpper && !!s.sizeLower);
+    const dietaryOk = s.dietary.length > 0;
+    const otherOk = !s.dietary.includes('other') || !!s.dietaryOther.trim();
+    if (sizesOk && dietaryOk && otherOk) return true;
+
+    setQuestionsAttempted(true);
+    // Wait for the messages to render, then scroll to the first one
+    // (document order: size, then dietary).
+    requestAnimationFrame(() => {
+      containerRef.current
+        ?.querySelector('[data-question-error]')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    return false;
+  }, [isRevealedBox]);
+
+  // Called by the delivery section once both its own validation and
+  // checkQuestions passed.
   const handleNext = useCallback(() => {
-    if (!isRevealedBox) {
-      const s = useOrderStore.getState();
-      const sizesOk = !isPremiumBox(s.boxType) || (!!s.sizeUpper && !!s.sizeLower);
-      const dietaryOk = s.dietary.length > 0;
-      const otherOk = !s.dietary.includes('other') || !!s.dietaryOther.trim();
-      if (!sizesOk || !dietaryOk || !otherOk) {
-        setQuestionsAttempted(true);
-        // Wait for the messages to render, then scroll to the first one
-        // (document order: size, then dietary).
-        requestAnimationFrame(() => {
-          containerRef.current
-            ?.querySelector('[data-question-error]')
-            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        });
-        return;
-      }
-    }
     router.push('/order/confirm');
-  }, [isRevealedBox, router]);
+  }, [router]);
 
   const goToConfirm = useCallback(() => router.push('/order/confirm'), [router]);
 
@@ -282,6 +290,7 @@ export default function OrderPageFlow({
         <section ref={deliveryRef} className="scroll-mt-24 mt-12 sm:mt-16">
           <OrderStepDetails
             onNext={handleNext}
+            onCheck={checkQuestions}
             onBack={() => scrollTo(topRef)}
           />
         </section>
