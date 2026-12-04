@@ -35,6 +35,7 @@ test('review shows only dietary for standard boxes, even after premium sizes wer
   await fillDetails(page, 'address', `review.${randomUUID()}@fitflow.test`);
   const card = page.locator('div.shadow-lg').filter({ has: page.getByRole('heading', { name: 'Хранителни ограничения', exact: true }) }).last();
   await expect(card).toContainText('Хранителни ограничения:');
+  await expect(card.getByText('Хранителни ограничения:', { exact: true }).locator('xpath=following-sibling::div')).toHaveText('Не');
   await expect(page.getByText('Размери:')).toHaveCount(0);
   await expectNoPersonalizationCopy(page);
   await page.getByRole('button', { name: 'Редактирай', exact: true }).nth(1).click();

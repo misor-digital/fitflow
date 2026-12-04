@@ -140,8 +140,15 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
 
   // Track whether the guest has directly edited the address name/phone fields.
   // When untouched, these are auto-synced from the contact section above.
-  const addressNameTouched = useRef(false);
-  const addressPhoneTouched = useRef(false);
+  const addressNameTouched = useRef(
+    // A recipient that already differs from the contact (restored from the
+    // store after a reload or coming back from the review page) is kept.
+    !!(store.address.firstName.trim() || store.address.lastName.trim())
+      && (store.address.firstName !== store.firstName || store.address.lastName !== store.lastName),
+  );
+  const addressPhoneTouched = useRef(
+    !!store.address.phone.trim() && store.address.phone !== store.phone,
+  );
 
   // Validation state
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
@@ -229,6 +236,8 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
     if (field === 'firstName' || field === 'lastName') addressNameTouched.current = true;
     if (field === 'phone') addressPhoneTouched.current = true;
     setAddressLocal(prev => ({ ...prev, [field]: value }));
+    // Save while typing so the value survives unmounts and reloads.
+    useOrderStore.getState().setAddress({ [field]: value });
 
     // Clear error on change
     if (hasAttemptedSubmit) {
@@ -251,6 +260,11 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
     setOfficeError(null);
     // Clear selected office/locker when switching between office and automat
     setSpeedyOfficeLocal(null);
+    // Save while typing: method first (it clears the office / saved address id
+    // it makes obsolete), then the cleared office to match the local state.
+    const s = useOrderStore.getState();
+    s.setDeliveryMethod(method);
+    s.setSpeedyOffice(null);
     // Clear address errors when switching
     setAddressErrors({});
     setHasAttemptedSubmit(false);
@@ -260,12 +274,50 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
   const handleOfficeSelect = useCallback((office: SpeedyOfficeSelection) => {
     setSpeedyOfficeLocal(office);
     setOfficeError(null);
+    useOrderStore.getState().setSpeedyOffice(office);
   }, []);
 
-  // Auto-detect delivery method from widget selection (office vs automat)
+  // Auto-detect delivery method from widget selection (office vs automat).
+  // Runs right after handleOfficeSelect; Speedy methods never clear the office.
   const handleDeliveryMethodDetected = useCallback((method: DeliveryMethod) => {
     setDeliveryMethodLocal(method);
+    useOrderStore.getState().setDeliveryMethod(method);
   }, []);
+
+  // Guest / login toggle (saved to the store as the customer switches)
+  const handleGuestToggle = useCallback((guest: boolean) => {
+    setIsGuest(guest);
+    useOrderStore.getState().setGuestMode(guest);
+  }, []);
+
+  // Guest contact field change handler (saved to the store while typing).
+  // Other contact fields are read from the store, not from local state, so a
+  // value set elsewhere (e.g. a conversion prefill) is never overwritten.
+  const handleContactChange = useCallback((field: 'firstName' | 'lastName' | 'email' | 'phone', value: string) => {
+    if (field === 'firstName') setFirstName(value);
+    else if (field === 'lastName') setLastName(value);
+    else if (field === 'email') setEmail(value);
+    else setPhone(value);
+
+    const s = useOrderStore.getState();
+    s.setContactInfo(
+      field === 'firstName' ? value : s.firstName,
+      field === 'lastName' ? value : s.lastName,
+      field === 'email' ? value : s.email,
+      field === 'phone' ? value : s.phone,
+    );
+
+    // Mirror the guest auto-sync of the recipient name/phone (the effect above
+    // only updates local state) so the stored address matches what is shown.
+    if (!isAuthenticated && isGuest) {
+      if ((field === 'firstName' || field === 'lastName') && !addressNameTouched.current) {
+        s.setAddress({ [field]: value });
+      }
+      if (field === 'phone' && !addressPhoneTouched.current) {
+        s.setAddress({ phone: value });
+      }
+    }
+  }, [isAuthenticated, isGuest]);
 
   // Validate contact info (guest only)
   const validateContactInfo = useCallback((): boolean => {
@@ -722,7 +774,7 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
         {/* Guest / Login toggle */}
         <div className="flex gap-2 sm:gap-3 mb-6 sm:mb-8">
           <button
-            onClick={() => setIsGuest(true)}
+            onClick={() => handleGuestToggle(true)}
             className={`flex-1 py-3 px-4 border-2 rounded-xl font-semibold text-sm sm:text-base transition-all ${
               isGuest
                 ? 'bg-[var(--color-brand-orange)] text-white border-[var(--color-brand-orange)]'
@@ -732,7 +784,7 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
             Продължи като гост
           </button>
           <button
-            onClick={() => setIsGuest(false)}
+            onClick={() => handleGuestToggle(false)}
             className={`flex-1 py-3 px-4 border-2 rounded-xl font-semibold text-sm sm:text-base transition-all text-center ${
               !isGuest
                 ? 'bg-[var(--color-brand-navy)] text-white border-[var(--color-brand-navy)]'
@@ -751,10 +803,10 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
                 Данни за контакт
               </h3>
               <div className="space-y-3 sm:space-y-4">
-                {renderField('Име', 'firstName', firstName, setFirstName, true, contactErrors)}
-                {renderField('Фамилия', 'lastName', lastName, setLastName, true, contactErrors)}
-                {renderField('Имейл', 'email', email, setEmail, true, contactErrors, 'email')}
-                {renderField('Телефон', 'phone', phone, setPhone, true, contactErrors, 'tel')}
+                {renderField('Име', 'firstName', firstName, (v) => handleContactChange('firstName', v), true, contactErrors)}
+                {renderField('Фамилия', 'lastName', lastName, (v) => handleContactChange('lastName', v), true, contactErrors)}
+                {renderField('Имейл', 'email', email, (v) => handleContactChange('email', v), true, contactErrors, 'email')}
+                {renderField('Телефон', 'phone', phone, (v) => handleContactChange('phone', v), true, contactErrors, 'tel')}
               </div>
             </div>
 

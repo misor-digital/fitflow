@@ -87,10 +87,22 @@ automat**. Mark the Speedy cases blocked if the widget cannot be used safely.
 
 Additional checks:
 
-- [ ] Leave the premium upper or lower size unselected: delivery details must
-  not become available until both are chosen.
-- [ ] Leave dietary selection empty, then select `Други` without detail:
-  delivery details must not become available until a valid choice is complete.
+- [ ] On a fresh visit, leave the premium upper or lower size unselected: delivery
+  details must not become available until both are chosen.
+- [ ] On a fresh visit, leave dietary selection empty, then select `Други`
+  without detail: delivery details must not become available until a valid
+  choice is complete.
+- [ ] Once the delivery details have appeared they stay on screen for the rest
+  of the visit. Fill the guest contact and address, then tick `Други` without
+  detail (or untick every dietary option, or switch from a standard to a premium
+  box): the delivery form and everything typed stay in place. Press "Напред":
+  the page stays on `/order`, scrolls to the problem and shows the inline
+  message ("Опиши какво е ограничението.", "Избери поне един отговор." or
+  "Избери размер за горна и долна част."); each message disappears as soon as
+  the answer is valid, and "Напред" then opens review.
+- [ ] Reload `/order` after typing guest contact and address (also the
+  guest/login choice, delivery method and a picked Speedy office): the same
+  values are still in the form.
 - [ ] Enter invalid or missing required contact/address fields: inline errors
   appear and the order is not submitted. Correct them and retry.
 - [ ] On review, edit delivery details and return: the changed values appear

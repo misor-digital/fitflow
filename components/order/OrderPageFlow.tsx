@@ -57,6 +57,7 @@ export default function OrderPageFlow({
   const dietaryRef = useRef<HTMLDivElement>(null);
   const deliveryRef = useRef<HTMLDivElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   const scrollTo = useCallback((ref: React.RefObject<HTMLDivElement | null>) => {
     // Defer to next frame so any newly-revealed section is mounted first.
@@ -169,9 +170,59 @@ export default function OrderPageFlow({
   const sizeAnswered = !isPremium || (!!sizeUpper && !!sizeLower);
   const dietaryAnswered = dietary.length > 0 && (!dietary.includes('other') || !!dietaryOther.trim());
   const showQuestions = boxSelected && !isRevealedBox;
-  const showDelivery = isRevealedBox
+  const deliveryUnlocked = isRevealedBox
     ? boxSelected
     : boxSelected && sizeAnswered && dietaryAnswered;
+
+  // Once the delivery section has been shown it stays mounted for the rest of
+  // the page visit, so typed delivery data is never thrown away when a
+  // question answer changes afterwards. Problems introduced later are caught
+  // on "Напред" (see handleNext).
+  const [deliveryShown, setDeliveryShown] = useState(false);
+  useEffect(() => {
+    if (deliveryUnlocked && !deliveryShown) {
+      // Defer to avoid a synchronous setState-in-effect (cascading render)
+      queueMicrotask(() => setDeliveryShown(true));
+    }
+  }, [deliveryUnlocked, deliveryShown]);
+  const showDelivery = deliveryUnlocked || (deliveryShown && boxSelected);
+
+  // Inline question errors. Only the "attempted" flag is state; the messages
+  // are derived from the current answers so each one disappears as soon as its
+  // answer becomes valid.
+  const [questionsAttempted, setQuestionsAttempted] = useState(false);
+  const sizeError =
+    questionsAttempted && showQuestions && isPremium && !sizeAnswered
+      ? 'Избери размер за горна и долна част.'
+      : undefined;
+  const dietaryError =
+    questionsAttempted && showQuestions && dietary.length === 0 ? 'Избери поне един отговор.' : undefined;
+  const dietaryOtherError =
+    questionsAttempted && showQuestions && dietary.includes('other') && !dietaryOther.trim()
+      ? 'Опиши какво е ограничението.'
+      : undefined;
+
+  // Called by the delivery section after its own validation passed.
+  const handleNext = useCallback(() => {
+    if (!isRevealedBox) {
+      const s = useOrderStore.getState();
+      const sizesOk = !isPremiumBox(s.boxType) || (!!s.sizeUpper && !!s.sizeLower);
+      const dietaryOk = s.dietary.length > 0;
+      const otherOk = !s.dietary.includes('other') || !!s.dietaryOther.trim();
+      if (!sizesOk || !dietaryOk || !otherOk) {
+        setQuestionsAttempted(true);
+        // Wait for the messages to render, then scroll to the first one
+        // (document order: size, then dietary).
+        requestAnimationFrame(() => {
+          containerRef.current
+            ?.querySelector('[data-question-error]')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+        return;
+      }
+    }
+    router.push('/order/confirm');
+  }, [isRevealedBox, router]);
 
   const goToConfirm = useCallback(() => router.push('/order/confirm'), [router]);
 
@@ -184,7 +235,7 @@ export default function OrderPageFlow({
   }
 
   return (
-    <div className="max-w-3xl mx-auto px-4 py-8">
+    <div ref={containerRef} className="max-w-3xl mx-auto px-4 py-8">
       <div ref={topRef} />
 
       {/* 1. Box selection (no nav button; scroll on select) */}
@@ -205,6 +256,7 @@ export default function OrderPageFlow({
             sizeLower={sizeLower}
             onSelectUpper={handleSelectUpper}
             onSelectLower={handleSelectLower}
+            error={sizeError}
           />
         </section>
       )}
@@ -218,6 +270,8 @@ export default function OrderPageFlow({
             dietaryOther={dietaryOther}
             onToggle={handleDietaryToggle}
             onChangeOther={(val) => useOrderStore.getState().setDietaryOther(val)}
+            error={dietaryError}
+            otherError={dietaryOtherError}
           />
         </section>
       )}
@@ -227,7 +281,7 @@ export default function OrderPageFlow({
       {showDelivery && (
         <section ref={deliveryRef} className="scroll-mt-24 mt-12 sm:mt-16">
           <OrderStepDetails
-            onNext={goToConfirm}
+            onNext={handleNext}
             onBack={() => scrollTo(topRef)}
           />
         </section>

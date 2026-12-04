@@ -8,6 +8,7 @@
  * page. Each block is stateless — the parent owns the values and handlers.
  */
 
+import type { ReactNode } from 'react';
 import type { CatalogOption, ColorOption } from '@/lib/catalog';
 
 const cardBase =
@@ -28,6 +29,15 @@ function Checkbox({ checked }: { checked: boolean }) {
     >
       {checked && <div className="text-white text-xs sm:text-sm font-bold">✓</div>}
     </div>
+  );
+}
+
+/** Inline validation message; `data-question-error` lets the page scroll to the first one. */
+function QuestionError({ children }: { children: ReactNode }) {
+  return (
+    <p data-question-error className="text-red-500 text-xs sm:text-sm mt-1">
+      {children}
+    </p>
   );
 }
 
@@ -68,9 +78,11 @@ interface SizeQuestionProps {
   sizeLower: string;
   onSelectUpper: (id: string) => void;
   onSelectLower: (id: string) => void;
+  /** Inline validation message shown under the question. */
+  error?: string;
 }
 
-export function SizeQuestion({ sizes, sizeUpper, sizeLower, onSelectUpper, onSelectLower }: SizeQuestionProps) {
+export function SizeQuestion({ sizes, sizeUpper, sizeLower, onSelectUpper, onSelectLower, error }: SizeQuestionProps) {
   if (sizes.length === 0) return null;
   const sizeButton = (active: boolean) =>
     `px-4 sm:px-5 md:px-6 py-2 sm:py-3 rounded-lg sm:rounded-xl font-semibold text-sm sm:text-base transition-all ${
@@ -103,6 +115,7 @@ export function SizeQuestion({ sizes, sizeUpper, sizeLower, onSelectUpper, onSel
           </div>
         </div>
       </div>
+      {error && <QuestionError>{error}</QuestionError>}
     </div>
   );
 }
@@ -116,9 +129,21 @@ interface DietaryQuestionProps {
   dietaryOther: string;
   onToggle: (id: string) => void;
   onChangeOther: (val: string) => void;
+  /** Inline validation message shown under the options (nothing chosen). */
+  error?: string;
+  /** Inline validation message shown under the "other" input. */
+  otherError?: string;
 }
 
-export function DietaryQuestion({ options, dietary, dietaryOther, onToggle, onChangeOther }: DietaryQuestionProps) {
+export function DietaryQuestion({
+  options,
+  dietary,
+  dietaryOther,
+  onToggle,
+  onChangeOther,
+  error,
+  otherError,
+}: DietaryQuestionProps) {
   if (options.length === 0) return null;
   return (
     <div>
@@ -137,9 +162,11 @@ export function DietaryQuestion({ options, dietary, dietaryOther, onToggle, onCh
           </div>
         ))}
       </div>
+      {error && <QuestionError>{error}</QuestionError>}
       {dietary.includes('other') && (
         <OtherInput value={dietaryOther} onChange={onChangeOther} placeholder="Какво ограничение?" invalid={!dietaryOther.trim()} />
       )}
+      {otherError && <QuestionError>{otherError}</QuestionError>}
     </div>
   );
 }
