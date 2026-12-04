@@ -76,7 +76,7 @@ export async function GET(request: NextRequest) {
           wantsPersonalization: true,
           orderId: SAMPLE_ORDER_NUMBER,
           sports: ['running', 'yoga'],
-          colors: ['blue', 'black'],
+          colors: ['#0A1A33', '#000000'],
           flavors: ['chocolate', 'vanilla'],
           sizeUpper: 'M',
           sizeLower: 'S',

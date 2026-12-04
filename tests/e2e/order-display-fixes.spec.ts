@@ -4,7 +4,11 @@ import { login, testDb } from './helpers';
 import { PASSWORD, staff } from './test-data';
 import { generateConfirmationEmail } from '../../lib/email/templates';
 
-async function seedOrderWithoutPersonalization(dietaryOther: string, dietary: string[] = ['other']) {
+async function seedOrderWithoutPersonalization(
+  dietaryOther: string,
+  dietary: string[] = ['other'],
+  sizes: { upper: string; lower: string } = { upper: 'M', lower: 'L' },
+) {
   const { data, error } = await testDb().from('orders').insert({
     customer_first_name: 'Тестова',
     customer_last_name: 'Клиентка',
@@ -19,8 +23,8 @@ async function seedOrderWithoutPersonalization(dietaryOther: string, dietary: st
     wants_personalization: false,
     dietary,
     dietary_other: dietaryOther,
-    size_upper: 'M',
-    size_lower: 'L',
+    size_upper: sizes.upper,
+    size_lower: sizes.lower,
     sports: ['yoga'],
   }).select('id, order_number').single();
   expect(error).toBeNull();
@@ -82,6 +86,36 @@ test.describe('order display fixes', () => {
     expect(html).toContain('<strong>Размер (долна част):</strong> __proto__');
     expect(html).toContain('<strong>Спортове:</strong> constructor');
     expect(html).toContain('<strong>Вкусове:</strong> hasOwnProperty');
+  });
+
+  test('the confirmation email skips non-string saved entries instead of failing', () => {
+    const html = generateConfirmationEmail(
+      {
+        firstName: 'Тест',
+        lastName: 'Клиент',
+        email: 'nulls@fitflow.test',
+        boxType: 'onetime-premium',
+        boxTypeDisplay: 'Премиум',
+        wantsPersonalization: true,
+        orderId: 'FF-000000-TEST',
+        dietary: [null, 'vegan'] as unknown as string[],
+        sports: [null, 'yoga'] as unknown as string[],
+        flavors: [null] as unknown as string[],
+        colors: [null, '#12ab34'] as unknown as string[],
+        sizeUpper: 5 as unknown as string,
+        additionalNotes: 7 as unknown as string,
+        hasPromoCode: false,
+      },
+      'order',
+      { sports: {}, flavors: {}, dietary: {}, colors: {}, sizes: {} },
+    );
+
+    expect(html).toContain('<strong>Диетични предпочитания:</strong> vegan');
+    expect(html).toContain('<strong>Спортове:</strong> yoga');
+    expect(html).toContain('background-color: #12ab34;');
+    expect(html).not.toContain('Вкусове');
+    expect(html).not.toContain('Размер (горна част)');
+    expect(html).not.toContain('Допълнителни бележки');
   });
 
   test('the confirmation email renders only #RRGGBB colours as swatches', () => {
@@ -179,6 +213,8 @@ test.describe('order display fixes', () => {
 
     expect(html).toContain('Спортове:');
     expect(html).toContain('Вкусове:');
+    expect(html).toContain('Любими цветове');
+    expect(html).toMatch(/background-color: #(0A1A33|000000);/);
     expect(html).toContain('Диетични предпочитания');
     expect(html).toContain('Размер (горна част)');
     expect(html).toContain('Допълнителни бележки');
@@ -202,10 +238,34 @@ test.describe('order display fixes', () => {
 
     const detail = page.locator('tbody tr').filter({ hasText: 'Без персонализация' });
     await expect(detail.getByText(dietaryOther)).toBeVisible();
-    await expect(detail.getByText('Размер горна част')).toBeVisible();
-    await expect(detail.getByText('Размер долна част')).toBeVisible();
+    await expect(detail.getByText('Размер горна част').locator('xpath=following-sibling::dd')).toHaveText('M');
+    await expect(detail.getByText('Размер долна част').locator('xpath=following-sibling::dd')).toHaveText('L');
     await expect(detail.getByText('Без персонализация')).toBeVisible();
     await expect(detail.getByText('Спортове', { exact: true })).toHaveCount(0);
+  });
+
+  test('the admin order row shows unknown saved option names as raw text without crashing', async ({ page }) => {
+    const dietaryOther = `Без ядки ${randomUUID().slice(0, 8)}`;
+    const order = await seedOrderWithoutPersonalization(dietaryOther, ['constructor', 'other'], {
+      upper: '__proto__',
+      lower: 'constructor',
+    });
+
+    await login(page, staff.email);
+    await page.goto('/admin/orders?cycleId=all');
+    await page.getByPlaceholder('Търси по номер, имейл, име...').fill(order.orderNumber);
+    await page.getByRole('button', { name: 'Търси' }).click();
+
+    const row = page.locator('tbody tr').filter({ hasText: order.orderNumber });
+    await expect(row).toHaveCount(1);
+    await page.waitForLoadState('networkidle');
+    await row.getByRole('button', { name: /Детайли/ }).click();
+    await expect(row.getByRole('button', { name: /Скрий/ })).toBeVisible();
+
+    const detail = page.locator('tbody tr').filter({ hasText: 'Без персонализация' });
+    await expect(detail.getByText('Размер горна част').locator('xpath=following-sibling::dd')).toHaveText('__proto__');
+    await expect(detail.getByText('Размер долна част').locator('xpath=following-sibling::dd')).toHaveText('constructor');
+    await expect(detail.getByText(dietaryOther)).toBeVisible();
   });
 
   test('the admin order row shows sports, flavours, sizes, dietary and notes when personalization is on', async ({ page }) => {
@@ -295,5 +355,33 @@ test.describe('order display fixes', () => {
     const detail = page.locator('tbody tr').filter({ hasText: 'Без персонализация' });
     await expect(detail.getByText('Размер горна част')).toBeVisible();
     await expect(detail.getByText(withdrawn)).toHaveCount(0);
+  });
+
+  test('POST /api/order rejects preference lists that are not arrays of strings', async ({ page }) => {
+    const email = `badprefs.${randomUUID()}@fitflow.test`;
+    const base = {
+      firstName: 'Тестова',
+      lastName: 'Клиентка',
+      email,
+      phone: '0888111222',
+      isGuest: true,
+      boxType: 'onetime-premium',
+      deliveryMethod: 'address',
+    };
+
+    for (const body of [
+      { ...base, preferences: { dietary: [null] } },
+      { ...base, preferences: { sports: 'yoga' } },
+      { ...base, sizes: { upper: 5 } },
+    ]) {
+      const response = await page.request.post('/api/order', { data: body });
+      expect(response.status()).toBe(400);
+      expect((await response.json()).error).toBe('Невалидни данни за предпочитания.');
+    }
+
+    const { count, error } = await testDb().from('orders').select('id', { head: true, count: 'exact' })
+      .eq('customer_email', email);
+    expect(error).toBeNull();
+    expect(count).toBe(0);
   });
 });

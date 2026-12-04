@@ -687,10 +687,27 @@ function OrderRowDetail({
   onRefresh: () => void;
   reminderCounts?: Record<string, { count: number; lastSentAt: string | null }>;
 }) {
-  /** Resolve an array of raw IDs to their DB labels */
-  function mapLabels(ids: string[] | null | undefined, labelMap: Record<string, string>): string | null {
-    if (!ids || ids.length === 0) return null;
-    return ids.map(id => labelMap[id] ?? id).join(', ');
+  /**
+   * Resolve a raw ID to its DB label. Saved values are not checked against the catalog,
+   * so only an own string entry is used; anything else (including inherited keys such as
+   * "__proto__") is shown as the raw text.
+   */
+  function labelOrRaw(labelMap: Record<string, string>, id: string): string {
+    if (Object.prototype.hasOwnProperty.call(labelMap, id)) {
+      const label = labelMap[id];
+      if (typeof label === 'string') return label;
+    }
+    return id;
+  }
+
+  /** Resolve an array of raw IDs to their DB labels, skipping non-string entries */
+  function mapLabels(ids: (string | null)[] | null | undefined, labelMap: Record<string, string>): string | null {
+    const strings = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+    if (strings.length === 0) return null;
+    return strings.map(id => labelOrRaw(labelMap, id)).join(', ');
+  }
+  function sizeLabel(size: unknown): string | null {
+    return typeof size === 'string' && size ? labelOrRaw(optionLabels.sizes, size) : null;
   }
 
   // Dietary, sizes and notes are order data: always shown when present.
@@ -706,8 +723,8 @@ function OrderRowDetail({
     : [];
   const personalizationEntries: [string, string | null | undefined][] = [
     ...optionalEntries,
-    ['size_upper', order.size_upper ? (optionLabels.sizes[order.size_upper] ?? order.size_upper) : null],
-    ['size_lower', order.size_lower ? (optionLabels.sizes[order.size_lower] ?? order.size_lower) : null],
+    ['size_upper', sizeLabel(order.size_upper)],
+    ['size_lower', sizeLabel(order.size_lower)],
     ['dietary', mapLabels(order.dietary, optionLabels.dietary)],
     ['dietary_other', order.dietary?.includes('other') ? (order.dietary_other ?? null) : null],
     ['additional_notes', order.additional_notes ?? null],

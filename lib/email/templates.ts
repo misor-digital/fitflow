@@ -236,30 +236,47 @@ export function generateConfirmationEmail(
   // Convert raw values to display names. Labels fall back to the raw value when the
   // catalog has no match, and the raw value can be browser-supplied, so every display
   // name is HTML-escaped here.
-  const toSafeDisplay = (items: string[] | undefined, labelMap: LabelMap): string[] =>
-    items?.length ? mapToDisplayNames(items, labelMap).map(escapeHtml) : [];
-  const sportsDisplay = toSafeDisplay(data.sports, sportLabels);
-  const flavorsDisplay = toSafeDisplay(data.flavors, flavorLabels);
-  const dietaryDisplay = toSafeDisplay(data.dietary, dietaryLabels);
-  const sizeUpperDisplay = data.sizeUpper ? escapeHtml(getLabelOrKey(labels?.sizes ?? {}, data.sizeUpper)) : '';
-  const sizeLowerDisplay = data.sizeLower ? escapeHtml(getLabelOrKey(labels?.sizes ?? {}, data.sizeLower)) : '';
+  // Saved rows can hold non-string entries (the database allows null array elements), so
+  // only string entries and non-empty string fields are used.
+  const stringsOnly = (items: unknown): string[] =>
+    Array.isArray(items) ? items.filter((item): item is string => typeof item === 'string') : [];
+  const textOrEmpty = (value: unknown): string =>
+    typeof value === 'string' ? value : '';
+  const sports = stringsOnly(data.sports);
+  const flavors = stringsOnly(data.flavors);
+  const colors = stringsOnly(data.colors);
+  const dietary = stringsOnly(data.dietary);
+  const sportOther = textOrEmpty(data.sportOther);
+  const flavorOther = textOrEmpty(data.flavorOther);
+  const dietaryOther = textOrEmpty(data.dietaryOther);
+  const sizeUpper = textOrEmpty(data.sizeUpper);
+  const sizeLower = textOrEmpty(data.sizeLower);
+  const additionalNotes = textOrEmpty(data.additionalNotes);
+
+  const toSafeDisplay = (items: string[], labelMap: LabelMap): string[] =>
+    mapToDisplayNames(items, labelMap).map(escapeHtml);
+  const sportsDisplay = toSafeDisplay(sports, sportLabels);
+  const flavorsDisplay = toSafeDisplay(flavors, flavorLabels);
+  const dietaryDisplay = toSafeDisplay(dietary, dietaryLabels);
+  const sizeUpperDisplay = sizeUpper ? escapeHtml(getLabelOrKey(labels?.sizes ?? {}, sizeUpper)) : '';
+  const sizeLowerDisplay = sizeLower ? escapeHtml(getLabelOrKey(labels?.sizes ?? {}, sizeLower)) : '';
 
   // Sports, colours and flavours are shown only when the customer asked for personalization.
   // Dietary, sizes and notes are order data and are always shown when present.
   const preferenceLines = [
     data.wantsPersonalization && sportsDisplay.length
-      ? `<p><strong>Спортове:</strong> ${sportsDisplay.join(', ')}  ${printOtherOption(data.sports, data.sportOther)}</p>`
+      ? `<p><strong>Спортове:</strong> ${sportsDisplay.join(', ')}  ${printOtherOption(sports, sportOther)}</p>`
       : '',
-    data.wantsPersonalization && data.colors?.length ? generateColorSwatchesHtml(data.colors, colorLabels) : '',
+    data.wantsPersonalization && colors.length ? generateColorSwatchesHtml(colors, colorLabels) : '',
     data.wantsPersonalization && flavorsDisplay.length
-      ? `<p><strong>Вкусове:</strong> ${flavorsDisplay.join(', ')}  ${printOtherOption(data.flavors, data.flavorOther)}</p>`
+      ? `<p><strong>Вкусове:</strong> ${flavorsDisplay.join(', ')}  ${printOtherOption(flavors, flavorOther)}</p>`
       : '',
-    data.sizeUpper ? `<p><strong>Размер (горна част):</strong> ${sizeUpperDisplay}</p>` : '',
-    data.sizeLower ? `<p><strong>Размер (долна част):</strong> ${sizeLowerDisplay}</p>` : '',
+    sizeUpper ? `<p><strong>Размер (горна част):</strong> ${sizeUpperDisplay}</p>` : '',
+    sizeLower ? `<p><strong>Размер (долна част):</strong> ${sizeLowerDisplay}</p>` : '',
     dietaryDisplay.length
-      ? `<p><strong>Диетични предпочитания:</strong> ${dietaryDisplay.join(', ')}  ${printOtherOption(data.dietary, data.dietaryOther)}</p>`
+      ? `<p><strong>Диетични предпочитания:</strong> ${dietaryDisplay.join(', ')}  ${printOtherOption(dietary, dietaryOther)}</p>`
       : '',
-    data.additionalNotes ? `<p><strong>Допълнителни бележки:</strong> ${escapeHtml(data.additionalNotes)}</p>` : '',
+    additionalNotes ? `<p><strong>Допълнителни бележки:</strong> ${escapeHtml(additionalNotes)}</p>` : '',
   ].filter(Boolean);
 
   const personalizationSection = preferenceLines.length

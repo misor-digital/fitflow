@@ -255,6 +255,27 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ error: 'Полето е прекалено дълго.' }, { status: 400 });
     }
 
+    // Preference lists must be arrays of strings and sizes must be strings. Option names
+    // are not checked against the catalog; only the shape is validated.
+    const isStringArray = (value: unknown): boolean =>
+      Array.isArray(value) && value.every(item => typeof item === 'string');
+    const preferenceLists: unknown[] = [
+      preferences?.sports,
+      preferences?.colors,
+      preferences?.flavors,
+      preferences?.dietary,
+    ];
+    const sizeValues: unknown[] = [sizes?.upper, sizes?.lower];
+    if (
+      preferenceLists.some(list => list != null && !isStringArray(list)) ||
+      sizeValues.some(size => size != null && typeof size !== 'string')
+    ) {
+      return NextResponse.json(
+        { error: 'Невалидни данни за предпочитания.' },
+        { status: 400 },
+      );
+    }
+
     // Subscription box types must go through POST /api/subscription
     // Exception: preorder conversions may carry a subscription box type
     if (isSubscriptionBox(validatedBoxType) && !conversionToken) {
