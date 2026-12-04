@@ -94,6 +94,14 @@ Additional checks:
 - [ ] On review, edit delivery details and return: the changed values appear
   in review and in the saved order.
 - [ ] Click confirmation twice rapidly: only one order is created.
+- [ ] Place an order with no sports, colours or flavours (personalization off)
+  but with a dietary choice (try `Други` with a detail) and, for premium,
+  sizes. In the staff email preview (`/api/admin/email-preview?template=order-confirmation-simple`)
+  the "Твоите предпочитания" block shows the dietary detail and sizes while
+  "Персонализация: Не" stays. In the admin order row (`/admin/orders`,
+  expand the order) the same dietary detail and sizes are listed together with
+  "Без персонализация". If you untick `Други` while another dietary option
+  stays selected, the detail text must not appear in the order row.
 - [ ] Reload review before submission: valid entered data remains reviewable;
   incomplete required selections return the customer to `/order`.
 

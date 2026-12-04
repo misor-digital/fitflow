@@ -114,9 +114,10 @@ function generateColorSwatchesHtml(colors: string[], colorLabels: LabelMap): str
   if (!colors || colors.length === 0) return '';
   
   const swatches = colors.map(color => {
-    const colorName = getLabelOrKey(colorLabels, color);
+    const colorName = escapeHtml(getLabelOrKey(colorLabels, color));
+    const safeColor = escapeHtml(color);
     const borderStyle = color === '#FFFFFF' ? 'border: 1px solid #e0e0e0;' : '';
-    return `<span title="${colorName}" style="display: inline-block; width: 24px; height: 24px; background-color: ${color}; border-radius: 4px; margin-right: 6px; ${borderStyle}"></span>`;
+    return `<span title="${colorName}" style="display: inline-block; width: 24px; height: 24px; background-color: ${safeColor}; border-radius: 4px; margin-right: 6px; ${borderStyle}"></span>`;
   }).join('');
   
   return `<p style="margin: 5px 0;"><strong>Любими цветове:</strong></p><p style="margin: 5px 0;">${swatches}</p>`;
@@ -221,10 +222,16 @@ export function generateConfirmationEmail(
   const dietaryLabels = labels?.dietary ?? {};
   const colorLabels = labels?.colors ?? {};
 
-  // Convert raw values to display names
-  const sportsDisplay = data.sports?.length ? mapToDisplayNames(data.sports, sportLabels) : [];
-  const flavorsDisplay = data.flavors?.length ? mapToDisplayNames(data.flavors, flavorLabels) : [];
-  const dietaryDisplay = data.dietary?.length ? mapToDisplayNames(data.dietary, dietaryLabels) : [];
+  // Convert raw values to display names. Labels fall back to the raw value when the
+  // catalog has no match, and the raw value can be browser-supplied, so every display
+  // name is HTML-escaped here.
+  const toSafeDisplay = (items: string[] | undefined, labelMap: LabelMap): string[] =>
+    items?.length ? mapToDisplayNames(items, labelMap).map(escapeHtml) : [];
+  const sportsDisplay = toSafeDisplay(data.sports, sportLabels);
+  const flavorsDisplay = toSafeDisplay(data.flavors, flavorLabels);
+  const dietaryDisplay = toSafeDisplay(data.dietary, dietaryLabels);
+  const sizeUpperDisplay = data.sizeUpper ? escapeHtml(getLabelOrKey(labels?.sizes ?? {}, data.sizeUpper)) : '';
+  const sizeLowerDisplay = data.sizeLower ? escapeHtml(getLabelOrKey(labels?.sizes ?? {}, data.sizeLower)) : '';
 
   // Sports, colours and flavours are shown only when the customer asked for personalization.
   // Dietary, sizes and notes are order data and are always shown when present.
@@ -236,8 +243,8 @@ export function generateConfirmationEmail(
     data.wantsPersonalization && flavorsDisplay.length
       ? `<p><strong>Вкусове:</strong> ${flavorsDisplay.join(', ')}  ${printOtherOption(data.flavors, data.flavorOther)}</p>`
       : '',
-    data.sizeUpper ? `<p><strong>Размер (горна част):</strong> ${labels?.sizes?.[data.sizeUpper] ?? data.sizeUpper}</p>` : '',
-    data.sizeLower ? `<p><strong>Размер (долна част):</strong> ${labels?.sizes?.[data.sizeLower] ?? data.sizeLower}</p>` : '',
+    data.sizeUpper ? `<p><strong>Размер (горна част):</strong> ${sizeUpperDisplay}</p>` : '',
+    data.sizeLower ? `<p><strong>Размер (долна част):</strong> ${sizeLowerDisplay}</p>` : '',
     dietaryDisplay.length
       ? `<p><strong>Диетични предпочитания:</strong> ${dietaryDisplay.join(', ')}  ${printOtherOption(data.dietary, data.dietaryOther)}</p>`
       : '',

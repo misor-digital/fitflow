@@ -187,18 +187,22 @@ export function SubscriptionCoreInfo({
  */
 export function SubscriptionPersonalization({ subscription }: { subscription: SubscriptionRow }) {
   const showOptional = subscription.wants_personalization;
+  // "Other" free text only counts while the matching list still includes 'other'
+  const sportOther = subscription.sports?.includes('other') ? subscription.sport_other : null;
+  const flavorOther = subscription.flavors?.includes('other') ? subscription.flavor_other : null;
+  const dietaryOther = subscription.dietary?.includes('other') ? subscription.dietary_other : null;
   const hasContent =
     (showOptional &&
       !!(
         subscription.sports?.length ||
-        subscription.sport_other ||
+        sportOther ||
         subscription.colors?.length ||
         subscription.flavors?.length ||
-        subscription.flavor_other
+        flavorOther
       )) ||
     !!(
       subscription.dietary?.length ||
-      subscription.dietary_other ||
+      dietaryOther ||
       subscription.size_upper ||
       subscription.size_lower ||
       subscription.additional_notes
@@ -213,8 +217,8 @@ export function SubscriptionPersonalization({ subscription }: { subscription: Su
         {showOptional && subscription.sports?.map((s) => (
           <Tag key={s} label={s} color="bg-blue-100 text-blue-800" />
         ))}
-        {showOptional && subscription.sport_other && (
-          <Tag label={`Друг: ${subscription.sport_other}`} color="bg-blue-50 text-blue-700" />
+        {showOptional && sportOther && (
+          <Tag label={`Друг: ${sportOther}`} color="bg-blue-50 text-blue-700" />
         )}
         {showOptional && subscription.colors?.map((c) => (
           <Tag key={c} label={c} color="bg-pink-100 text-pink-800" />
@@ -222,14 +226,14 @@ export function SubscriptionPersonalization({ subscription }: { subscription: Su
         {showOptional && subscription.flavors?.map((f) => (
           <Tag key={f} label={f} color="bg-amber-100 text-amber-800" />
         ))}
-        {showOptional && subscription.flavor_other && (
-          <Tag label={`Друг: ${subscription.flavor_other}`} color="bg-amber-50 text-amber-700" />
+        {showOptional && flavorOther && (
+          <Tag label={`Друг: ${flavorOther}`} color="bg-amber-50 text-amber-700" />
         )}
         {subscription.dietary?.map((d) => (
           <Tag key={d} label={d} color="bg-green-100 text-green-800" />
         ))}
-        {subscription.dietary_other && (
-          <Tag label={`Друго: ${subscription.dietary_other}`} color="bg-green-50 text-green-700" />
+        {dietaryOther && (
+          <Tag label={`Друго: ${dietaryOther}`} color="bg-green-50 text-green-700" />
         )}
         {subscription.size_upper && (
           <Tag label={`Горе: ${subscription.size_upper}`} color="bg-purple-100 text-purple-800" />

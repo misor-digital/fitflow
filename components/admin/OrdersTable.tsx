@@ -698,10 +698,10 @@ function OrderRowDetail({
   const optionalEntries: [string, string | null | undefined][] = order.wants_personalization
     ? [
         ['sports', mapLabels(order.sports, optionLabels.sports)],
-        ['sport_other', order.sport_other ?? null],
+        ['sport_other', order.sports?.includes('other') ? (order.sport_other ?? null) : null],
         ['colors', mapLabels(order.colors, optionLabels.colors)],
         ['flavors', mapLabels(order.flavors, optionLabels.flavors)],
-        ['flavor_other', order.flavor_other ?? null],
+        ['flavor_other', order.flavors?.includes('other') ? (order.flavor_other ?? null) : null],
       ]
     : [];
   const personalizationEntries: [string, string | null | undefined][] = [
@@ -709,7 +709,7 @@ function OrderRowDetail({
     ['size_upper', order.size_upper ? (optionLabels.sizes[order.size_upper] ?? order.size_upper) : null],
     ['size_lower', order.size_lower ? (optionLabels.sizes[order.size_lower] ?? order.size_lower) : null],
     ['dietary', mapLabels(order.dietary, optionLabels.dietary)],
-    ['dietary_other', order.dietary_other ?? null],
+    ['dietary_other', order.dietary?.includes('other') ? (order.dietary_other ?? null) : null],
     ['additional_notes', order.additional_notes ?? null],
   ];
 

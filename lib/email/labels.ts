@@ -64,7 +64,7 @@ export function buildPersonalizationLines(
   if (prefs.wants_personalization) {
     if (prefs.sports?.length) {
       const names = prefs.sports.map((s) => labels.sports[s] ?? s);
-      if (prefs.sport_other) names.push(prefs.sport_other);
+      if (prefs.sports.includes('other') && prefs.sport_other) names.push(prefs.sport_other);
       lines.push(`Спортове: ${names.join(', ')}`);
     }
     if (prefs.colors?.length) {
@@ -72,7 +72,7 @@ export function buildPersonalizationLines(
     }
     if (prefs.flavors?.length) {
       const names = prefs.flavors.map((f) => labels.flavors[f] ?? f);
-      if (prefs.flavor_other) names.push(prefs.flavor_other);
+      if (prefs.flavors.includes('other') && prefs.flavor_other) names.push(prefs.flavor_other);
       lines.push(`Вкусове: ${names.join(', ')}`);
     }
   }
@@ -80,7 +80,7 @@ export function buildPersonalizationLines(
   if (prefs.size_lower) lines.push(`Размер (долна): ${labels.sizes[prefs.size_lower] ?? prefs.size_lower}`);
   if (prefs.dietary?.length) {
     const names = prefs.dietary.map((d) => labels.dietary[d] ?? d);
-    if (prefs.dietary_other) names.push(prefs.dietary_other);
+    if (prefs.dietary.includes('other') && prefs.dietary_other) names.push(prefs.dietary_other);
     lines.push(`Диета: ${names.join(', ')}`);
   }
   if (prefs.additional_notes) lines.push(`Бележки: ${prefs.additional_notes}`);
