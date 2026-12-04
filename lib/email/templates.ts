@@ -70,7 +70,7 @@ export function formatOptionsWithOther(
   otherValue: string | undefined,
   labelMap: LabelMap
 ): string {
-  const labels = options.map(opt => labelMap[opt] ?? opt);
+  const labels = options.map(opt => getLabelOrKey(labelMap, opt));
   const result = labels.join(', ');
   
   if (options.includes('other') && otherValue?.trim()) {
@@ -89,7 +89,13 @@ export function formatOptionsWithOther(
  * Get display name from a label map, returning the key if not found
  */
 function getLabelOrKey(labelMap: LabelMap, key: string): string {
-  return labelMap[key] ?? key;
+  // The key can be browser-supplied: only use an own string entry, never an inherited
+  // property such as "constructor" or "toString".
+  if (Object.prototype.hasOwnProperty.call(labelMap, key)) {
+    const label = labelMap[key];
+    if (typeof label === 'string') return label;
+  }
+  return key;
 }
 
 /**
@@ -107,18 +113,23 @@ function printOtherOption(array: string[] | undefined, otherValue: string | unde
   return '';
 }
 
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+
 /**
  * Generate color swatches HTML for email
  */
 function generateColorSwatchesHtml(colors: string[], colorLabels: LabelMap): string {
   if (!colors || colors.length === 0) return '';
   
-  const swatches = colors.map(color => {
+  // Catalog colours are stored as #RRGGBB. The submitted value is not restricted, so
+  // anything else is skipped rather than written into the inline style.
+  const swatches = colors.filter(color => HEX_COLOR_PATTERN.test(color)).map(color => {
     const colorName = escapeHtml(getLabelOrKey(colorLabels, color));
-    const safeColor = escapeHtml(color);
-    const borderStyle = color === '#FFFFFF' ? 'border: 1px solid #e0e0e0;' : '';
-    return `<span title="${colorName}" style="display: inline-block; width: 24px; height: 24px; background-color: ${safeColor}; border-radius: 4px; margin-right: 6px; ${borderStyle}"></span>`;
+    const borderStyle = color.toUpperCase() === '#FFFFFF' ? 'border: 1px solid #e0e0e0;' : '';
+    return `<span title="${colorName}" style="display: inline-block; width: 24px; height: 24px; background-color: ${color}; border-radius: 4px; margin-right: 6px; ${borderStyle}"></span>`;
   }).join('');
+  
+  if (!swatches) return '';
   
   return `<p style="margin: 5px 0;"><strong>Любими цветове:</strong></p><p style="margin: 5px 0;">${swatches}</p>`;
 }

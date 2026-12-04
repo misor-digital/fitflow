@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { test, expect } from './fixtures';
 import { login, testDb } from './helpers';
-import { staff } from './test-data';
+import { PASSWORD, staff } from './test-data';
 import { generateConfirmationEmail } from '../../lib/email/templates';
 
 async function seedOrderWithoutPersonalization(dietaryOther: string, dietary: string[] = ['other']) {
@@ -27,7 +27,106 @@ async function seedOrderWithoutPersonalization(dietaryOther: string, dietary: st
   return { id: data!.id as string, orderNumber: data!.order_number as string };
 }
 
+async function seedOrderWithPersonalization(texts: { sport: string; flavor: string; dietary: string; notes: string }) {
+  const { data, error } = await testDb().from('orders').insert({
+    customer_first_name: 'Тестова',
+    customer_last_name: 'Клиентка',
+    customer_email: `display.${randomUUID()}@fitflow.test`,
+    customer_phone: '0888111222',
+    box_type: 'onetime-premium',
+    status: 'pending',
+    shipping_address: {
+      first_name: 'Тестова', last_name: 'Клиентка', phone: '0888111222',
+      city: 'София', postal_code: '1000', street_address: 'ул. Тестова 99',
+    },
+    wants_personalization: true,
+    sports: ['other'],
+    sport_other: texts.sport,
+    flavors: ['other'],
+    flavor_other: texts.flavor,
+    dietary: ['other'],
+    dietary_other: texts.dietary,
+    size_upper: 'M',
+    size_lower: 'L',
+    additional_notes: texts.notes,
+  }).select('id, order_number').single();
+  expect(error).toBeNull();
+  return { id: data!.id as string, orderNumber: data!.order_number as string };
+}
+
 test.describe('order display fixes', () => {
+  test('the confirmation email does not fail or trust inherited object properties as labels', () => {
+    const html = generateConfirmationEmail(
+      {
+        firstName: 'Тест',
+        lastName: 'Клиент',
+        email: 'inherited@fitflow.test',
+        boxType: 'onetime-premium',
+        boxTypeDisplay: 'Премиум',
+        wantsPersonalization: true,
+        orderId: 'FF-000000-TEST',
+        sports: ['constructor'],
+        flavors: ['hasOwnProperty'],
+        dietary: ['constructor', '__proto__'],
+        sizeUpper: 'toString',
+        sizeLower: '__proto__',
+        colors: ['constructor', '#12ab34'],
+        hasPromoCode: false,
+      },
+      'order',
+      { sports: {}, flavors: {}, dietary: {}, colors: {}, sizes: {} },
+    );
+
+    expect(html).toContain('<strong>Диетични предпочитания:</strong> constructor, __proto__');
+    expect(html).toContain('<strong>Размер (горна част):</strong> toString');
+    expect(html).toContain('<strong>Размер (долна част):</strong> __proto__');
+    expect(html).toContain('<strong>Спортове:</strong> constructor');
+    expect(html).toContain('<strong>Вкусове:</strong> hasOwnProperty');
+  });
+
+  test('the confirmation email renders only #RRGGBB colours as swatches', () => {
+    const html = generateConfirmationEmail(
+      {
+        firstName: 'Тест',
+        lastName: 'Клиент',
+        email: 'colors@fitflow.test',
+        boxType: 'onetime-premium',
+        boxTypeDisplay: 'Премиум',
+        wantsPersonalization: true,
+        orderId: 'FF-000000-TEST',
+        colors: ['#12ab34', 'red; background-image: url(https://example.test/x)', '#12ab34; color: red', '#fff', 'url(x)'],
+        hasPromoCode: false,
+      },
+      'order',
+      { colors: {} },
+    );
+
+    expect(html).toContain('width: 24px; height: 24px; background-color: #12ab34;');
+    expect(html.match(/width: 24px; height: 24px/g)).toHaveLength(1);
+    expect(html).not.toContain('background-image');
+    expect(html).not.toContain('example.test');
+    expect(html).not.toContain('color: red');
+    expect(html).not.toContain('url(');
+
+    const none = generateConfirmationEmail(
+      {
+        firstName: 'Тест',
+        lastName: 'Клиент',
+        email: 'colors@fitflow.test',
+        boxType: 'onetime-premium',
+        boxTypeDisplay: 'Премиум',
+        wantsPersonalization: true,
+        orderId: 'FF-000000-TEST',
+        colors: ['red; background-image: url(https://example.test/x)'],
+        hasPromoCode: false,
+      },
+      'order',
+      { colors: {} },
+    );
+    expect(none).not.toContain('Любими цветове');
+    expect(none).not.toContain('background-image');
+  });
+
   test('the confirmation email escapes unknown dietary and size values when personalization is off', () => {
     const html = generateConfirmationEmail(
       {
@@ -107,6 +206,75 @@ test.describe('order display fixes', () => {
     await expect(detail.getByText('Размер долна част')).toBeVisible();
     await expect(detail.getByText('Без персонализация')).toBeVisible();
     await expect(detail.getByText('Спортове', { exact: true })).toHaveCount(0);
+  });
+
+  test('the admin order row shows sports, flavours, sizes, dietary and notes when personalization is on', async ({ page }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const texts = {
+      sport: `Скално катерене ${suffix}`,
+      flavor: `Касис ${suffix}`,
+      dietary: `Без соя ${suffix}`,
+      notes: `Звънете на портиера ${suffix}`,
+    };
+    const order = await seedOrderWithPersonalization(texts);
+
+    await login(page, staff.email);
+    await page.goto('/admin/orders?cycleId=all');
+    await page.getByPlaceholder('Търси по номер, имейл, име...').fill(order.orderNumber);
+    await page.getByRole('button', { name: 'Търси' }).click();
+
+    const row = page.locator('tbody tr').filter({ hasText: order.orderNumber });
+    await expect(row).toHaveCount(1);
+    await page.waitForLoadState('networkidle');
+    await row.getByRole('button', { name: /Детайли/ }).click();
+    await expect(row.getByRole('button', { name: /Скрий/ })).toBeVisible();
+
+    const detail = page.locator('tbody tr').filter({ hasText: texts.sport });
+    await expect(detail).toHaveCount(1);
+    await expect(detail.getByText('Спортове', { exact: true })).toBeVisible();
+    await expect(detail.getByText(texts.sport)).toBeVisible();
+    await expect(detail.getByText(texts.flavor)).toBeVisible();
+    await expect(detail.getByText('Размер горна част')).toBeVisible();
+    await expect(detail.getByText('Размер долна част')).toBeVisible();
+    await expect(detail.getByText(texts.dietary)).toBeVisible();
+    await expect(detail.getByText(texts.notes)).toBeVisible();
+    await expect(detail.getByText('Без персонализация')).toHaveCount(0);
+  });
+
+  test('the admin subscription page shows dietary, sizes and notes but not sports when personalization is off', async ({ page }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const sportOther = `Скално катерене ${suffix}`;
+    const dietaryOther = `Без соя ${suffix}`;
+    const notes = `Звънете на портиера ${suffix}`;
+    const db = testDb();
+    const { data: user, error: userError } = await db.auth.admin.createUser({
+      email: `display.sub.${randomUUID()}@fitflow.test`, password: PASSWORD, email_confirm: true,
+      user_metadata: { full_name: 'Тестова Клиентка' },
+    });
+    expect(userError).toBeNull();
+    const { data: address, error: addressError } = await db.from('addresses').insert({
+      user_id: user.user!.id, first_name: 'Тестова', last_name: 'Клиентка', phone: '0888111222',
+      city: 'София', postal_code: '1000', street_address: 'ул. Тестова 99',
+    }).select('id').single();
+    expect(addressError).toBeNull();
+    const { data: sub, error: subError } = await db.from('subscriptions').insert({
+      user_id: user.user!.id, box_type: 'monthly-standard', frequency: 'monthly',
+      wants_personalization: false, default_address_id: address!.id,
+      base_price_eur: 24.9, current_price_eur: 24.9,
+      sports: ['other'], sport_other: sportOther,
+      dietary: ['other'], dietary_other: dietaryOther,
+      size_upper: 'M', size_lower: 'L', additional_notes: notes,
+    }).select('id').single();
+    expect(subError).toBeNull();
+
+    await login(page, staff.email);
+    await page.goto(`/admin/subscriptions/${sub!.id}`);
+    const section = page.locator('div').filter({ has: page.getByRole('heading', { name: 'Персонализация' }) }).last();
+    await expect(section.getByText(dietaryOther)).toBeVisible();
+    await expect(section.getByText('Горе: M')).toBeVisible();
+    await expect(section.getByText('Долу: L')).toBeVisible();
+    await expect(section.getByText(notes)).toBeVisible();
+    await expect(page.getByText(sportOther)).toHaveCount(0);
   });
 
   test('the admin order row hides dietary other text when "other" is no longer selected', async ({ page }) => {
