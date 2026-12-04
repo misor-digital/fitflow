@@ -11,7 +11,8 @@ import { getOrderByNumberAndEmail, getOrderStatusHistory, getBoxTypeNames } from
 import { getDeliveryCycleByIdDirect } from '@/lib/data/delivery-cycles';
 import { isValidEmail } from '@/lib/catalog';
 import { checkRateLimit } from '@/lib/utils/rateLimit';
-import { ORDER_STATUS_LABELS } from '@/lib/order';
+import { ORDER_STATUS_LABELS, buildOrderPreferenceRows } from '@/lib/order';
+import { resolveEmailLabels } from '@/lib/email/labels';
 import type { OrderTrackingData } from '@/lib/order';
 
 const ORDER_NUMBER_REGEX = /^FF-\d{6}-[A-Z0-9]{6}$/;
@@ -67,10 +68,11 @@ export async function GET(request: Request): Promise<NextResponse> {
     }
 
     // 4. Enrich data
-    const [statusHistory, boxTypeNames, deliveryCycle] = await Promise.all([
+    const [statusHistory, boxTypeNames, deliveryCycle, labels] = await Promise.all([
       getOrderStatusHistory(order.id),
       getBoxTypeNames(),
       order.delivery_cycle_id ? getDeliveryCycleByIdDirect(order.delivery_cycle_id) : null,
+      resolveEmailLabels(),
     ]);
 
     // 5. Build safe response - no internal IDs, no email
@@ -88,6 +90,7 @@ export async function GET(request: Request): Promise<NextResponse> {
       deliveryFeeEur: order.delivery_fee_eur ?? null,
       createdAt: order.created_at,
       deliveryCycleName: deliveryCycle?.title ?? null,
+      preferences: buildOrderPreferenceRows(order, labels),
       statusHistory: statusHistory.map((h) => ({
         fromStatus: h.from_status,
         toStatus: h.to_status,

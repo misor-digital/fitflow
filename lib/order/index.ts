@@ -124,6 +124,12 @@ export {
   // Address display label helper
   getAddressDisplayLabel,
 
+  // Preference rows
+  buildOrderPreferenceRows,
+  type OrderPreferenceRow,
+  type OrderPreferenceLabels,
+  type OrderPreferenceFields,
+
   // Name display helper
   displayName,
 } from './format';

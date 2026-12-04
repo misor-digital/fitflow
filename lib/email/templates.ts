@@ -12,6 +12,7 @@ import {
   formatSavings,
 } from '@/lib/catalog';
 import { escapeHtml } from '@/lib/utils/sanitize';
+import { getLabelOrKey } from '@/lib/utils/labels';
 import { formatDateShort, formatDateLong } from '@/lib/utils/date';
 import { EMAIL } from './constants';
 import { wrapInEmailLayout, emailCtaButton, emailContactLine } from './layout';
@@ -84,19 +85,6 @@ export function formatOptionsWithOther(
 // Label Lookup Functions
 // These require label maps to be passed in - no hardcoded fallbacks
 // ============================================================================
-
-/**
- * Get display name from a label map, returning the key if not found
- */
-function getLabelOrKey(labelMap: LabelMap, key: string): string {
-  // The key can be browser-supplied: only use an own string entry, never an inherited
-  // property such as "constructor" or "toString".
-  if (Object.prototype.hasOwnProperty.call(labelMap, key)) {
-    const label = labelMap[key];
-    if (typeof label === 'string') return label;
-  }
-  return key;
-}
 
 /**
  * Map an array of IDs to display names using a label map

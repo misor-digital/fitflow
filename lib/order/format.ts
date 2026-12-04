@@ -5,6 +5,7 @@
  */
 
 import type { AddressRow, OrderStatus, ShippingAddressSnapshot } from '@/lib/supabase/types';
+import { getLabelOrKey, stringEntries, nonEmptyString } from '@/lib/utils/labels';
 
 /** Compose a display name from first + last name parts. */
 export function displayName(firstName: string, lastName: string): string {
@@ -123,6 +124,86 @@ export function formatShippingAddressOneLine(address: ShippingAddressSnapshot): 
   if (address.apartment) parts.push(`ап. ${address.apartment}`);
   parts.push(`${address.postal_code} ${address.city}`);
   return parts.join(', ');
+}
+
+// ============================================================================
+// Preference Rows (tracking page / account order page)
+// ============================================================================
+
+/** Label maps needed to display an order's preferences. */
+export interface OrderPreferenceLabels {
+  sports: Record<string, string>;
+  flavors: Record<string, string>;
+  dietary: Record<string, string>;
+  colors: Record<string, string>;
+  sizes: Record<string, string>;
+}
+
+/** Snake_case order fields that describe the customer's preferences. */
+export interface OrderPreferenceFields {
+  wants_personalization?: boolean | null;
+  dietary?: string[] | null;
+  dietary_other?: string | null;
+  size_upper?: string | null;
+  size_lower?: string | null;
+  sports?: string[] | null;
+  sport_other?: string | null;
+  colors?: string[] | null;
+  flavors?: string[] | null;
+  flavor_other?: string | null;
+  additional_notes?: string | null;
+}
+
+export interface OrderPreferenceRow {
+  label: string;
+  value: string;
+}
+
+/** Labels of the string entries, with the "other" text in brackets after the "other" entry. */
+function joinLabelsWithOther(list: unknown, map: Record<string, string>, other: unknown): string {
+  const otherText = nonEmptyString(other);
+  return stringEntries(list)
+    .map((id) => {
+      const label = getLabelOrKey(map, id);
+      return id === 'other' && otherText ? `${label} (${otherText})` : label;
+    })
+    .join(', ');
+}
+
+/**
+ * Build the ordered label/value rows shown to the customer for an order's preferences.
+ * Dietary, sizes and notes are always shown when present; sports, colours and flavours
+ * only when `wants_personalization` is true. Empty rows are skipped.
+ */
+export function buildOrderPreferenceRows(
+  order: OrderPreferenceFields,
+  labels: OrderPreferenceLabels,
+): OrderPreferenceRow[] {
+  const rows: OrderPreferenceRow[] = [];
+  const add = (label: string, value: string) => {
+    if (value) rows.push({ label, value });
+  };
+
+  add('Хранителни ограничения', joinLabelsWithOther(order.dietary, labels.dietary, order.dietary_other));
+
+  const sizeUpper = nonEmptyString(order.size_upper);
+  const sizeLower = nonEmptyString(order.size_lower);
+  add(
+    'Размери',
+    [
+      sizeUpper && `Горна част: ${getLabelOrKey(labels.sizes, sizeUpper)}`,
+      sizeLower && `Долна част: ${getLabelOrKey(labels.sizes, sizeLower)}`,
+    ].filter(Boolean).join(' / '),
+  );
+
+  if (order.wants_personalization === true) {
+    add('Спорт', joinLabelsWithOther(order.sports, labels.sports, order.sport_other));
+    add('Цветове', stringEntries(order.colors).map((c) => getLabelOrKey(labels.colors, c)).join(', '));
+    add('Вкусове', joinLabelsWithOther(order.flavors, labels.flavors, order.flavor_other));
+  }
+
+  add('Бележки към поръчката', nonEmptyString(order.additional_notes));
+  return rows;
 }
 
 // ============================================================================

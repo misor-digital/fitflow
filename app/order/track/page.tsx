@@ -6,7 +6,8 @@ import { Suspense } from 'react';
 import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import Footer from '@/components/Footer';
-import { ORDER_STATUS_COLORS, STATUS_BG_COLORS, formatShippingAddress } from '@/lib/order';
+import { ORDER_STATUS_COLORS, STATUS_BG_COLORS, formatShippingAddress, type OrderPreferenceRow } from '@/lib/order';
+import { OrderPreferencesCard } from '@/components/account/OrderPreferencesCard';
 import type { OrderStatus, ShippingAddressSnapshot } from '@/lib/supabase/types';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateLong } from '@/lib/utils/date';
@@ -32,6 +33,7 @@ interface TrackingOrder {
   createdAt: string;
   deliveryCycleName: string | null;
   statusHistory: StatusHistoryEntry[];
+  preferences?: OrderPreferenceRow[];
 }
 
 // ============================================================================
@@ -200,6 +202,9 @@ function OrderTrackingContent() {
           </dl>
         </div>
 
+        {/* Preferences */}
+        <OrderPreferencesCard rows={order.preferences ?? []} />
+
         {/* Delivery Cycle Info */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">
           <p className="text-sm text-gray-700">
@@ -222,6 +227,9 @@ function OrderTrackingContent() {
             {addressLines.map((line, i) => (
               <p key={i}>{line}</p>
             ))}
+            {order.shippingAddress.delivery_notes && (
+              <p className="whitespace-pre-line break-words">Бележки за доставка: {order.shippingAddress.delivery_notes}</p>
+            )}
           </div>
         </div>
 

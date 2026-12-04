@@ -13,6 +13,7 @@ import {
 import { formatShippingAddressOneLine, ALLOWED_TRANSITIONS } from '@/lib/order';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateTimeShort } from '@/lib/utils/date';
+import { getLabelOrKey } from '@/lib/utils/labels';
 import OrderPromoAction from './OrderPromoAction';
 import OrderConversionAction from './OrderConversionAction';
 
@@ -689,16 +690,9 @@ function OrderRowDetail({
 }) {
   /**
    * Resolve a raw ID to its DB label. Saved values are not checked against the catalog,
-   * so only an own string entry is used; anything else (including inherited keys such as
-   * "__proto__") is shown as the raw text.
+   * so only an own string entry is used (see getLabelOrKey).
    */
-  function labelOrRaw(labelMap: Record<string, string>, id: string): string {
-    if (Object.prototype.hasOwnProperty.call(labelMap, id)) {
-      const label = labelMap[id];
-      if (typeof label === 'string') return label;
-    }
-    return id;
-  }
+  const labelOrRaw = getLabelOrKey;
 
   /** Resolve an array of raw IDs to their DB labels, skipping non-string entries */
   function mapLabels(ids: (string | null)[] | null | undefined, labelMap: Record<string, string>): string | null {

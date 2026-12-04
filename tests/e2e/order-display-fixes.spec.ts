@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { test, expect } from './fixtures';
 import { login, testDb } from './helpers';
-import { PASSWORD, staff } from './test-data';
+import { PASSWORD, customer, staff } from './test-data';
 import { generateConfirmationEmail } from '../../lib/email/templates';
+import { buildPersonalizationLines } from '../../lib/email/personalization-lines';
 
 async function seedOrderWithoutPersonalization(
   dietaryOther: string,
@@ -58,7 +59,166 @@ async function seedOrderWithPersonalization(texts: { sport: string; flavor: stri
   return { id: data!.id as string, orderNumber: data!.order_number as string };
 }
 
+async function seedCustomerFacingOrder(
+  overrides: Record<string, unknown>,
+  deliveryNotes?: string,
+) {
+  const email = `display.${randomUUID()}@fitflow.test`;
+  const { data, error } = await testDb().from('orders').insert({
+    customer_first_name: 'Тестова',
+    customer_last_name: 'Клиентка',
+    customer_email: email,
+    customer_phone: '0888111222',
+    box_type: 'onetime-premium',
+    status: 'pending',
+    shipping_address: {
+      first_name: 'Тестова', last_name: 'Клиентка', phone: '0888111222',
+      city: 'София', postal_code: '1000', street_address: 'ул. Тестова 99',
+      ...(deliveryNotes ? { delivery_notes: deliveryNotes } : {}),
+    },
+    ...overrides,
+  }).select('id, order_number').single();
+  expect(error).toBeNull();
+  return { email, orderNumber: data!.order_number as string };
+}
+
 test.describe('order display fixes', () => {
+  test('the tracking page shows preferences, order notes and courier notes', async ({ page }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const dietaryOther = `Без ядки ${suffix}`;
+    const notes = `Оставете при портиера ${suffix}`;
+    const courier = `Звънете два пъти ${suffix}`;
+    const order = await seedCustomerFacingOrder({
+      user_id: null,
+      wants_personalization: true,
+      dietary: ['vegan', 'other'],
+      dietary_other: dietaryOther,
+      size_upper: 'M',
+      size_lower: 'L',
+      sports: ['yoga'],
+      additional_notes: notes,
+    }, courier);
+
+    await page.goto('/order/track');
+    await page.locator('#orderNumber').fill(order.orderNumber);
+    await page.locator('#email').fill(order.email);
+    const response = page.waitForResponse((r) => r.url().includes('/api/order/track'));
+    await page.getByRole('button', { name: 'Проследи' }).click();
+    const body = await (await response).json();
+
+    const card = page.locator('div').filter({ has: page.getByRole('heading', { name: 'Предпочитания' }) }).last();
+    await expect(card).toBeVisible();
+    await expect(card.getByText('Хранителни ограничения')).toBeVisible();
+    await expect(card.getByText(`(${dietaryOther})`)).toBeVisible();
+    await expect(card.getByText('Горна част: M / Долна част: L')).toBeVisible();
+    await expect(card.getByText('Спорт', { exact: true })).toBeVisible();
+    await expect(card.getByText('Бележки към поръчката')).toBeVisible();
+    await expect(card.getByText(notes)).toBeVisible();
+    await expect(page.getByText(`Бележки за доставка: ${courier}`)).toBeVisible();
+
+    // The response gains the preferences and nothing identifying.
+    expect(Array.isArray(body.order.preferences)).toBe(true);
+    for (const key of ['customer_email', 'email', 'id', 'user_id', 'token']) {
+      expect(body.order).not.toHaveProperty(key);
+    }
+    expect(JSON.stringify(body)).not.toContain(order.email);
+  });
+
+  test('the tracking page shows dietary but not stored sports when personalization is off', async ({ page }) => {
+    const dietaryOther = `Без соя ${randomUUID().slice(0, 8)}`;
+    const order = await seedCustomerFacingOrder({
+      user_id: null,
+      wants_personalization: false,
+      dietary: ['other'],
+      dietary_other: dietaryOther,
+      size_upper: 'M',
+      size_lower: 'L',
+      sports: ['yoga'],
+    });
+
+    await page.goto('/order/track');
+    await page.locator('#orderNumber').fill(order.orderNumber);
+    await page.locator('#email').fill(order.email);
+    await page.getByRole('button', { name: 'Проследи' }).click();
+
+    const card = page.locator('div').filter({ has: page.getByRole('heading', { name: 'Предпочитания' }) }).last();
+    await expect(card.getByText(`(${dietaryOther})`)).toBeVisible();
+    await expect(card.getByText('Горна част: M / Долна част: L')).toBeVisible();
+    await expect(card.getByText('Спорт', { exact: true })).toHaveCount(0);
+    await expect(card.getByText('Цветове')).toHaveCount(0);
+    await expect(card.getByText('Вкусове')).toHaveCount(0);
+    await expect(page.getByText('Бележки за доставка')).toHaveCount(0);
+  });
+
+  test('the tracking page has no preferences card when nothing is saved', async ({ page }) => {
+    const order = await seedCustomerFacingOrder({
+      user_id: null,
+      box_type: 'onetime-revealed',
+      wants_personalization: false,
+    });
+
+    await page.goto('/order/track');
+    await page.locator('#orderNumber').fill(order.orderNumber);
+    await page.locator('#email').fill(order.email);
+    await page.getByRole('button', { name: 'Проследи' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Детайли на поръчката' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Предпочитания' })).toHaveCount(0);
+  });
+
+  test('the account order page shows preferences, order notes and courier notes', async ({ page }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const dietaryOther = `Без ядки ${suffix}`;
+    const notes = `Оставете при портиера ${suffix}`;
+    const courier = `Звънете два пъти ${suffix}`;
+    const { data: users, error: listError } = await testDb().auth.admin.listUsers({ perPage: 1000 });
+    expect(listError).toBeNull();
+    const owner = users.users.find((u) => u.email === customer.email);
+    expect(owner).toBeTruthy();
+    const order = await seedCustomerFacingOrder({
+      user_id: owner!.id,
+      wants_personalization: false,
+      dietary: ['other'],
+      dietary_other: dietaryOther,
+      size_upper: 'M',
+      size_lower: 'L',
+      sports: ['yoga'],
+      additional_notes: notes,
+    }, courier);
+
+    await login(page, customer.email);
+    await page.goto(`/account/orders/${order.orderNumber}`);
+
+    const card = page.locator('div').filter({ has: page.getByRole('heading', { name: 'Предпочитания' }) }).last();
+    await expect(card.getByText(`(${dietaryOther})`)).toBeVisible();
+    await expect(card.getByText('Горна част: M / Долна част: L')).toBeVisible();
+    await expect(card.getByText(notes)).toBeVisible();
+    await expect(card.getByText('Спорт', { exact: true })).toHaveCount(0);
+    await expect(page.getByText(`Бележки за доставка: ${courier}`)).toBeVisible();
+  });
+  test('buildPersonalizationLines ignores inherited keys and null entries', () => {
+    const lines = buildPersonalizationLines(
+      {
+        wants_personalization: false,
+        dietary: [null, 'vegan', '__proto__'] as unknown as string[],
+        size_upper: '__proto__',
+        sports: ['yoga'],
+      },
+      { sports: {}, flavors: {}, dietary: { vegan: 'Веган' }, colors: {}, contents: {}, boxTypes: {}, sizes: {} },
+    );
+
+    expect(lines.join('\n')).not.toContain('[object Object]');
+    expect(lines.every((line) => line.trim() !== '' && !/:\s*$/.test(line))).toBe(true);
+    expect(lines).toContain('Диета: Веган, __proto__');
+    expect(lines).toContain('Размер (горна): __proto__');
+    expect(lines.join('\n')).not.toContain('Спортове');
+
+    expect(buildPersonalizationLines(
+      { wants_personalization: true, dietary: [null] as unknown as string[], sports: [null] as unknown as string[], additional_notes: '  ' },
+      { sports: {}, flavors: {}, dietary: {}, colors: {}, contents: {}, boxTypes: {}, sizes: {} },
+    )).toEqual([]);
+  });
+
   test('the confirmation email does not fail or trust inherited object properties as labels', () => {
     const html = generateConfirmationEmail(
       {

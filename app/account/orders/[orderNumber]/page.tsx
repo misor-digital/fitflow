@@ -17,7 +17,10 @@ import {
   formatOrderNumber,
   formatShippingAddress,
   formatDeliveryMethodLabel,
+  buildOrderPreferenceRows,
 } from '@/lib/order';
+import { resolveEmailLabels } from '@/lib/email/labels';
+import { OrderPreferencesCard } from '@/components/account/OrderPreferencesCard';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateLong } from '@/lib/utils/date';
 import { StatusTimeline } from '@/components/account/StatusTimeline';
@@ -64,10 +67,12 @@ export default async function OrderDetailPage({
   }
 
   // Fetch related data in parallel
-  const [statusHistory, boxTypeNames] = await Promise.all([
+  const [statusHistory, boxTypeNames, emailLabels] = await Promise.all([
     getOrderStatusHistory(order.id),
     getBoxTypeNames(),
+    resolveEmailLabels(),
   ]);
+  const preferenceRows = buildOrderPreferenceRows(order, emailLabels);
 
   // Secondary parallel fetches (depend on order data)
   const [deliveryCycle, upcomingCycle] = await Promise.all([
@@ -217,6 +222,9 @@ export default async function OrderDetailPage({
         </dl>
       </div>
 
+      {/* Preferences */}
+      <OrderPreferencesCard rows={preferenceRows} />
+
       {/* Cancel request */}
       {canCancel && (
         <div className="mb-6">
@@ -238,6 +246,9 @@ export default async function OrderDetailPage({
           {addressLines.map((line, i) => (
             <p key={i}>{line}</p>
           ))}
+          {order.shipping_address.delivery_notes && (
+            <p className="whitespace-pre-line break-words">Бележки за доставка: {order.shipping_address.delivery_notes}</p>
+          )}
         </div>
         <div className="mt-3 text-xs text-gray-500">
           {formatDeliveryMethodLabel(order.delivery_method)}

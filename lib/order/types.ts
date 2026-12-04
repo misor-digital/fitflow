@@ -260,6 +260,7 @@ export interface OrderTrackingData {
   deliveryFeeEur: number | null;
   deliveryCycleName: string | null;
   createdAt: string;
+  preferences: Array<{ label: string; value: string }>;
   statusHistory: Array<{
     fromStatus: OrderStatus | null;
     toStatus: OrderStatus;
