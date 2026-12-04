@@ -3,7 +3,6 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useOrderStore, useOrderInput } from '@/store/orderStore';
-import { useAuthStore } from '@/store/authStore';
 import { computeOrderDerivedState } from '@/lib/order';
 import { isPremiumBox } from '@/lib/catalog';
 import type { CatalogData, PricesMap } from '@/lib/catalog';
@@ -22,9 +21,6 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
   const promoCode = useOrderStore((s) => s.promoCode);
   const orderType = useOrderStore((s) => s.orderType);
   const detailsConfirmed = useOrderStore((s) => s.detailsConfirmed);
-  // Nothing of the draft is shown (or judged) until the session is checked:
-  // AuthProvider may still drop a draft of someone who is no longer signed in.
-  const authLoading = useAuthStore((s) => s.isLoading);
   const input = useOrderInput();
   const [promoPrices, setPromoPrices] = useState<{ code: string; map: PricesMap } | null>(null);
   const [promoPriceErrorFor, setPromoPriceErrorFor] = useState<string | null>(null);
@@ -40,7 +36,7 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
   // typing, so valid-looking details alone do not mean they were confirmed,
   // e.g. after browser Back, a change, then Forward). Computed while rendering
   // so that the review and its submit button never show for a draft that fails.
-  const canReview = hydrated && !authLoading && !!boxType && detailsConfirmed
+  const canReview = hydrated && !!boxType && detailsConfirmed
     && computeOrderDerivedState(input).isStep3Valid
     && (input.orderType === 'onetime-revealed' || (
       input.dietary.length > 0 &&
@@ -60,8 +56,8 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
 
   // Guard: if the user lands here without a reviewable order, send them back.
   useEffect(() => {
-    if (hydrated && !authLoading && !canReview) router.replace('/order');
-  }, [hydrated, authLoading, canReview, router]);
+    if (hydrated && !canReview) router.replace('/order');
+  }, [hydrated, canReview, router]);
 
   useEffect(() => {
     if (!canReview || !promoCode || promoPrices?.code === promoCode) return;

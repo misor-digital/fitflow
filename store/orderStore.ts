@@ -13,7 +13,6 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import type { BoxTypeId, UserInput } from '@/lib/catalog';
 import type { OrderUserInput, OrderStep, AddressInput, DeliveryMethod, SpeedyOfficeSelection } from '@/lib/order';
 import { INITIAL_ORDER_INPUT } from '@/lib/order';
-import { useAuthStore } from './authStore';
 
 /** Same value, comparing plain objects and arrays one level deep. */
 function sameValue(a: unknown, b: unknown): boolean {
@@ -32,12 +31,6 @@ function sameValue(a: unknown, b: unknown): boolean {
 interface OrderStore extends OrderUserInput {
   // Navigation
   currentStep: OrderStep;
-
-  // The signed-in customer whose personal details are in the draft; null while
-  // the draft holds none or only a guest's. Compared with the signed-in
-  // account by AuthProvider so that one customer's draft is not shown to
-  // another one in the same tab.
-  draftOwnerId: string | null;
 
   // True while the new-address form is the one shown to a customer with saved
   // addresses, even if it is still empty or only partly filled.
@@ -114,29 +107,17 @@ export const useOrderStore = create<OrderStore>()(
        * - A change clears `detailsConfirmed`: it has to be confirmed again
        *   (unless `keepConfirmation`: also used while submitting, after
        *   confirming).
-       * - `personal` writes (contact, recipient, address, Speedy office,
-       *   on-behalf customer) stamp the signed-in customer as the owner of the
-       *   draft, so that another account in the same tab does not get to see
-       *   it (see AuthProvider). A guest write leaves the owner as it is: it is
-       *   cleared only by `reset`. A write of equal values still claims an
-       *   ownerless draft (a guest's draft the customer has just confirmed),
-       *   but never takes over a draft that has another owner.
        */
       const write = (
         patch: Partial<OrderStore> | ((state: OrderStore) => Partial<OrderStore>),
-        { personal = false, keepConfirmation = false } = {},
+        { keepConfirmation = false } = {},
       ) =>
         set((state) => {
           const values = typeof patch === 'function' ? patch(state) : patch;
           const unchanged = (Object.keys(values) as (keyof OrderStore)[])
             .every((key) => sameValue(state[key], values[key]));
-          const id = personal ? useAuthStore.getState().user?.id : undefined;
-          const claim: Partial<OrderStore> =
-            id && state.draftOwnerId !== id && (!unchanged || !state.draftOwnerId)
-              ? { draftOwnerId: id }
-              : {};
-          if (unchanged) return Object.keys(claim).length ? claim : state;
-          return { ...values, ...(keepConfirmation ? {} : { detailsConfirmed: false }), ...claim };
+          if (unchanged) return state;
+          return { ...values, ...(keepConfirmation ? {} : { detailsConfirmed: false }) };
         });
 
       return {
@@ -144,7 +125,6 @@ export const useOrderStore = create<OrderStore>()(
       ...INITIAL_ORDER_INPUT,
       currentStep: 1 as OrderStep,
       detailsConfirmed: false,
-      draftOwnerId: null,
       newAddressFormOpen: false,
       setNewAddressFormOpen: (open) => set({ newAddressFormOpen: open }),
       setDetailsConfirmed: (confirmed) => set({ detailsConfirmed: confirmed }),
@@ -171,12 +151,12 @@ export const useOrderStore = create<OrderStore>()(
       // Step 3: Identity & Address
       setGuestMode: (isGuest) => write({ isGuest }),
       setContactInfo: (firstName, lastName, email, phone) =>
-        write({ firstName, lastName, email, phone }, { personal: true }),
+        write({ firstName, lastName, email, phone }),
       // Not clearing the flag: also used while submitting, after confirming.
       setSelectedAddressId: (id) =>
-        write({ selectedAddressId: id }, { personal: true, keepConfirmation: true }),
+        write({ selectedAddressId: id }, { keepConfirmation: true }),
       setAddress: (partial) =>
-        write((state) => ({ address: { ...state.address, ...partial } }), { personal: true }),
+        write((state) => ({ address: { ...state.address, ...partial } })),
 
       // Delivery method
       setDeliveryMethod: (method) =>
@@ -184,9 +164,8 @@ export const useOrderStore = create<OrderStore>()(
           method === 'address'
             ? { deliveryMethod: method, speedyOffice: null }
             : { deliveryMethod: method, selectedAddressId: null },
-          { personal: true },
         ),
-      setSpeedyOffice: (office) => write({ speedyOffice: office }, { personal: true }),
+      setSpeedyOffice: (office) => write({ speedyOffice: office }),
 
       // Promo
       setPromoCode: (code) => set({ promoCode: code }),
@@ -222,7 +201,7 @@ export const useOrderStore = create<OrderStore>()(
       }),
 
       // Admin: on-behalf ordering
-      setOnBehalfOfUserId: (id) => write({ onBehalfOfUserId: id }, { personal: true }),
+      setOnBehalfOfUserId: (id) => write({ onBehalfOfUserId: id }),
 
       // Navigation
       setStep: (step) => set({ currentStep: step }),
@@ -245,7 +224,6 @@ export const useOrderStore = create<OrderStore>()(
           ...INITIAL_ORDER_INPUT,
           currentStep: 1 as OrderStep,
           detailsConfirmed: false,
-          draftOwnerId: null,
           newAddressFormOpen: false,
         }),
       };

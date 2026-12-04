@@ -67,7 +67,7 @@ export default function AdminCustomerPanel({
       }
     } catch {
       if (thisLookup !== lookups.current.latest) return;
-      setStatus('ready'); // Lookup failed, allow manual creation, allow manual creation
+      setStatus('ready'); // Lookup failed, allow manual creation
     }
 }, [firstName, lastName]);
 

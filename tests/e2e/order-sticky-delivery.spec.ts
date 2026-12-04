@@ -282,19 +282,6 @@ test('switching a guest to login after going back from review does not leave a r
   expect(orderRequests).toEqual([]);
 });
 
-/** Creates a customer without saved addresses, so the order form shows the address fields at once. */
-async function createCustomerWithoutAddresses() {
-  const email = `sticky.second.${randomUUID()}@fitflow.test`;
-  const { data: created, error } = await testDb().auth.admin.createUser({
-    email, password: PASSWORD, email_confirm: true, user_metadata: { full_name: 'Втори Клиент' },
-  });
-  expect(error).toBeNull();
-  const { error: profileError } = await testDb().from('user_profiles')
-    .update({ phone: '0888999000' }).eq('id', created.user!.id);
-  expect(profileError).toBeNull();
-  return email;
-}
-
 /**
  * Signed-in customer with saved addresses: standard box, "Не", then the new
  * address form with only a street, a recipient and a phone typed, no "Напред".
@@ -313,51 +300,6 @@ async function typeNewAddressWithoutConfirming(page: Page, email: string) {
   await field(page, 'Адрес (улица, номер)').fill('ул. Забравена 77');
 }
 
-/** What customer B must not see of what customer A typed. */
-async function expectNoDraftOfPreviousCustomer(page: Page) {
-  await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
-  await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
-  await page.getByText('Не', { exact: true }).click();
-  await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
-  await page.getByRole('button', { name: /До адрес/ }).click();
-  await expect(field(page, 'Адрес (улица, номер)')).toHaveValue('');
-  await expect(field(page, 'Град')).toHaveValue('');
-  await expect(page.locator('main')).not.toContainText('Забравена');
-  await expect(page.locator('main')).not.toContainText('ул. Забравена 77');
-  for (const input of await page.locator('main input').all()) {
-    const value = await input.inputValue();
-    expect(value).not.toContain('Забравена');
-    expect(value).not.toContain('0877000111');
-  }
-  const stored = await page.evaluate(() => sessionStorage.getItem('fitflow-order-storage') ?? '');
-  expect(stored).not.toContain('Забравена');
-  expect(stored).not.toContain('0877000111');
-}
-
-test('details typed but not confirmed by one customer are gone after signing out and signing in as another', async ({ page }) => {
-  await typeNewAddressWithoutConfirming(page, await createCustomerWithAddresses());
-
-  // Sign out through the account menu, then sign in as someone else in the same tab.
-  await page.getByRole('button', { name: /Тестова Клиентка/ }).click();
-  await page.getByRole('button', { name: 'Изход' }).click();
-  await page.waitForURL((url) => url.pathname === '/');
-  await expect(page.getByRole('link', { name: 'Вход' }).first()).toBeVisible();
-
-  await login(page, await createCustomerWithoutAddresses());
-  await page.goto('/order');
-  await expectNoDraftOfPreviousCustomer(page);
-});
-
-test('details typed by one customer are not shown to a different customer who signs in without a sign-out', async ({ page, context }) => {
-  await typeNewAddressWithoutConfirming(page, await createCustomerWithAddresses());
-
-  // The session ends without the sign-out button (as when it is replaced in another tab).
-  await context.clearCookies();
-  await login(page, await createCustomerWithoutAddresses());
-  await page.goto('/order');
-  await expectNoDraftOfPreviousCustomer(page);
-});
-
 test('a customer who reloads keeps a partly typed new address and the form it is in', async ({ page }) => {
   await typeNewAddressWithoutConfirming(page, await createCustomerWithAddresses());
 
@@ -369,23 +311,11 @@ test('a customer who reloads keeps a partly typed new address and the form it is
   await expect(field(page, 'Телефон')).toHaveValue('0877000111');
 });
 
-test('details typed by a customer are gone when the session ended without a sign-out reaching the page', async ({ page, context }) => {
-  await typeNewAddressWithoutConfirming(page, await createCustomerWithAddresses());
-
-  // The session ends elsewhere (another tab signed out): no SIGNED_OUT event
-  // reaches this tab, whose session storage still holds the draft.
-  await context.clearCookies();
-  await page.evaluate(() => localStorage.clear());
-  await page.reload();
-  await expectNoDraftOfPreviousCustomer(page);
-});
-
-test('a guest who fills the delivery form and signs in inline keeps what was typed', async ({ page }) => {
-  const email = `inline.guest.${randomUUID()}@fitflow.test`;
-  const { error } = await testDb().auth.admin.createUser({
-    email, email_confirm: true, user_metadata: { full_name: 'Тестова Клиентка' },
-  });
-  expect(error).toBeNull();
+/**
+ * Makes the inline sign-in code "123456" for the email (the mail is not sent),
+ * then signs in as that existing account from the guest form with "Вход в акаунт".
+ */
+async function signInInline(page: Page, email: string) {
   const otp = '123456';
   await page.route('**/api/auth/send-otp', async (route) => {
     const { error: otpError } = await testDb().from('email_otp_verifications').upsert({
@@ -395,13 +325,6 @@ test('a guest who fills the delivery form and signs in inline keeps what was typ
     expect(otpError).toBeNull();
     await route.fulfill({ json: { success: true, expiresInSeconds: 600 } });
   });
-
-  await startStandardOrder(page);
-  await fillGuestDelivery(page, `typed.${randomUUID()}@fitflow.test`);
-  // Reloaded, so the form is the one restored from the draft.
-  await page.reload();
-  await expect(field(page, 'Адрес (улица, номер)')).toHaveValue(defaultRecipient.street);
-
   await page.getByRole('button', { name: 'Вход в акаунт' }).click();
   await page.getByRole('button', { name: 'Вече имам акаунт', exact: true }).click();
   await page.locator('#inline-auth-email').fill(email);
@@ -410,12 +333,51 @@ test('a guest who fills the delivery form and signs in inline keeps what was typ
     await page.getByRole('textbox', { name: `Цифра ${i + 1} от 6`, exact: true }).fill(otp[i]);
   }
   await expect(page.getByText('Здравейте,', { exact: false })).toBeVisible();
+}
+
+test('a guest who fills the delivery form and signs in inline keeps what was typed', async ({ page }) => {
+  const email = `inline.guest.${randomUUID()}@fitflow.test`;
+  const { error } = await testDb().auth.admin.createUser({
+    email, email_confirm: true, user_metadata: { full_name: 'Тестова Клиентка' },
+  });
+  expect(error).toBeNull();
+
+  await startStandardOrder(page);
+  await fillGuestDelivery(page, `typed.${randomUUID()}@fitflow.test`);
+  // Reloaded, so the form is the one restored from the draft.
+  await page.reload();
+  await expect(field(page, 'Адрес (улица, номер)')).toHaveValue(defaultRecipient.street);
+
+  await signInInline(page, email);
   await expect(page.getByRole('button', { name: '+ Добави нов адрес' })).toBeHidden();
   await expect(field(page, 'Адрес (улица, номер)')).toHaveValue(defaultRecipient.street);
 
   await page.getByRole('button', { name: 'Напред', exact: true }).click();
   await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
   await expect(page.locator('main')).toContainText(defaultRecipient.street);
+});
+
+test('a guest who confirmed an address, went back and signs in to an account with saved addresses keeps the typed address', async ({ page }) => {
+  const email = await createCustomerWithAddresses();
+  await startStandardOrder(page);
+  await fillGuestDelivery(page, `typed.${randomUUID()}@fitflow.test`);
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+  await expect(page.locator('main')).toContainText(defaultRecipient.street);
+
+  await page.goBack();
+  await expect(field(page, 'Адрес (улица, номер)')).toHaveValue(defaultRecipient.street);
+  await signInInline(page, email);
+
+  // The saved list does not take over: the typed address is still the delivery.
+  await expect(page.getByRole('button', { name: '+ Добави нов адрес' })).toBeHidden();
+  await expect(field(page, 'Адрес (улица, номер)')).toHaveValue(defaultRecipient.street);
+  await expect(page.getByText('ул. Първа 1')).toBeHidden();
+
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+  await expect(page.locator('main')).toContainText(defaultRecipient.street);
+  await expect(page.locator('main')).not.toContainText('ул. Първа 1');
 });
 
 test('staff going back to an on-behalf subscription and forward to the review again are not sent back by a late customer lookup', async ({ page }) => {
