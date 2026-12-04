@@ -334,9 +334,10 @@ export async function PATCH(
         // Notes are only changed when the request carries the key (a string
         // sets them, an explicit null clears them). Without it the stored
         // notes stay, e.g. when the thank-you popup saves other preferences.
-        const additionalNotes = 'additional_notes' in prefs
-          ? (typeof prefs.additional_notes === 'string' ? prefs.additional_notes : null)
-          : sub.additional_notes;
+        const notesUpdate: { additional_notes?: string | null } =
+          'additional_notes' in prefs
+            ? { additional_notes: typeof prefs.additional_notes === 'string' ? prefs.additional_notes : null }
+            : {};
 
         const prefsUpdate: SubscriptionPreferencesUpdate = {
           wants_personalization: deriveWantsPersonalizationSnake({
@@ -355,7 +356,7 @@ export async function PATCH(
           dietary_other: typeof prefs.dietary_other === 'string' ? prefs.dietary_other : null,
           size_upper: typeof prefs.size_upper === 'string' ? prefs.size_upper : null,
           size_lower: typeof prefs.size_lower === 'string' ? prefs.size_lower : null,
-          additional_notes: additionalNotes,
+          ...notesUpdate,
         };
 
         const validation = validatePreferenceUpdate(prefsUpdate, sub.box_type);
@@ -366,7 +367,7 @@ export async function PATCH(
           );
         }
 
-        await updateSubscriptionPreferences(id, session.userId, prefsUpdate);
+        const saved = await updateSubscriptionPreferences(id, session.userId, prefsUpdate);
 
         // Fire-and-forget email
         if (session.email) {
@@ -375,7 +376,10 @@ export async function PATCH(
             dietary: sub.dietary, size_upper: sub.size_upper, size_lower: sub.size_lower,
             additional_notes: sub.additional_notes,
           };
-          sendSubscriptionPreferencesUpdatedEmail(session.email, sub, oldPrefs, prefsUpdate as unknown as Record<string, unknown>)
+          // New notes come from the stored row, so an omitted key never shows
+          // as a change (or restores an older value) in the email.
+          const newPrefs = { ...prefsUpdate, additional_notes: saved.additional_notes };
+          sendSubscriptionPreferencesUpdatedEmail(session.email, sub, oldPrefs, newPrefs as unknown as Record<string, unknown>)
             .catch(() => {});
         }
 

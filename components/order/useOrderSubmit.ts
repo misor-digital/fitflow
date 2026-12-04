@@ -10,7 +10,8 @@
  * Behaviour notes:
  * - Neither flow resets the order store here. The thank-you page's deferred
  *   personalization step needs the chosen size/dietary values from the store
- *   when saving preferences, so the reset is deferred to that page.
+ *   when saving preferences, so the reset is deferred to that page. Only the
+ *   order notes are cleared after a successful submit (not needed there).
  */
 
 import { useCallback, useRef, useState } from 'react';
@@ -135,6 +136,11 @@ export function useOrderSubmit() {
         // NOTE: store is intentionally NOT reset here — the thank-you page's
         // deferred personalization step needs the chosen size/dietary values.
       }
+
+      // The notes belong to the order that was just placed; the thank-you page
+      // does not need them, and a later order in this tab must not inherit
+      // them. Set directly: the setter would also clear `detailsConfirmed`.
+      useOrderStore.setState({ additionalNotes: '' });
 
       router.push('/order/thank-you');
     } catch (err) {

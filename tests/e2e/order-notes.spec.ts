@@ -50,6 +50,18 @@ test('a guest order keeps the typed notes without counting as personalization', 
   expect(after).toMatchObject({ additional_notes: NOTES, dietary: ['vegan'], wants_personalization: false });
 });
 
+test('notes of a placed order are not prefilled in the next order after following a thank-you link', async ({ page }) => {
+  await fillOneTimeOrder(page, { guestEmail: `next.${randomUUID()}@fitflow.test`, notes: NOTES });
+  const number = await confirmOrder(page);
+  expect(number).toBeTruthy();
+  await page.getByRole('link', { name: 'тук', exact: true }).click();
+  await expect(page).toHaveURL(/\/order\/track/);
+  await page.goto('/order');
+  await expect(field(page, NOTES_LABEL)).toBeVisible();
+  await expect(field(page, NOTES_LABEL)).toHaveValue('');
+  await expect(page.getByText('0/500', { exact: true })).toBeVisible();
+});
+
 test('an order without notes has no notes card on the review page', async ({ page }) => {
   await fillOneTimeOrder(page, { guestEmail: `nonotes.${randomUUID()}@fitflow.test` });
   await expect(reviewNotesHeading(page)).toHaveCount(0);

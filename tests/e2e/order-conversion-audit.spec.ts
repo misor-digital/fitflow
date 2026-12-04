@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { test, expect } from './fixtures';
 import { testDb } from './helpers';
 
-async function sourceOrder(premium = false, promoCode: string | null = null) {
+async function sourceOrder(premium = false, promoCode: string | null = null, notesOnly = false) {
   const token = randomUUID();
   const { data, error } = await testDb().from('orders').insert({
     customer_first_name: 'Тестова', customer_last_name: 'Клиентка',
     customer_email: `conversion.${randomUUID()}@fitflow.test`, customer_phone: '0888111222',
     box_type: premium ? 'onetime-premium' : 'onetime-standard', promo_code: promoCode,
-    wants_personalization: true, dietary: ['none'], sports: ['yoga'],
+    wants_personalization: !notesOnly, dietary: ['none'], sports: notesOnly ? null : ['yoga'],
     additional_notes: 'Бележка от поръчката',
     ...(premium ? { size_upper: 'S', size_lower: 'XL' } : {}),
     shipping_address: {
@@ -47,6 +47,49 @@ for (const premium of [false, true]) {
     await expect(page.getByRole('button', { name: 'Потвърди абонамент' })).toBeHidden();
   });
 }
+
+test('conversion of a notes-only order shows the notes and lets the customer clear them', async ({ page }) => {
+  const source = await sourceOrder(false, null, true);
+  await page.goto(`/subscription/convert?token=${source.token}`);
+  await page.getByRole('button', { name: /Месечна/ }).click();
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await page.getByRole('button', { name: /До адрес/ }).click();
+  const notes = page.getByPlaceholder('Напр. алергии, предпочитания, размери...');
+  await expect(notes).toHaveValue('Бележка от поръчката');
+  await expect(page.getByRole('button', { name: 'Промени предпочитания', exact: true })).toBeHidden();
+  await notes.fill('Променена бележка');
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await expect(page.locator('main')).toContainText('Променена бележка');
+  await page.getByRole('button', { name: 'Редактирай' }).last().click();
+  await expect(notes).toHaveValue('Променена бележка');
+  await notes.fill('');
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await expect(page.locator('main')).not.toContainText('Бележка от поръчката');
+  const submitted = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/subscription' && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Потвърди абонамент', exact: true }).click();
+  const response = await submitted;
+  expect(response.status()).toBe(201);
+  const { subscription } = await response.json();
+  expect(subscription.additional_notes).toBeNull();
+});
+
+test('conversion of a notes-only order keeps the notes in the subscription when untouched', async ({ page }) => {
+  const source = await sourceOrder(false, null, true);
+  await page.goto(`/subscription/convert?token=${source.token}`);
+  await page.getByRole('button', { name: /Месечна/ }).click();
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await page.getByRole('button', { name: /До адрес/ }).click();
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await expect(page.locator('main')).toContainText('Бележка от поръчката');
+  const submitted = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/subscription' && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Потвърди абонамент', exact: true }).click();
+  const response = await submitted;
+  expect(response.status()).toBe(201);
+  const { subscription } = await response.json();
+  expect(subscription.additional_notes).toBe('Бележка от поръчката');
+});
 
 for (const path of ['/order/convert', '/subscription/convert'] as const) {
   for (const kind of ['missing', 'malformed', 'unknown'] as const) {

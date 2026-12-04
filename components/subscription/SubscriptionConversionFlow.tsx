@@ -741,22 +741,31 @@ export default function SubscriptionConversionFlow({
               {renderSizeSelect('Размер долу', sizeLower, setSizeLower)}
             </div>
             <div>
-              <label className="block text-sm font-semibold text-[var(--color-brand-navy)] mb-2">
-                Има ли нещо, което забравихме да попитаме, но искаш да добавиш?
-              </label>
-              <textarea
-                value={additionalNotes}
-                onChange={(e) => setAdditionalNotes(e.target.value)}
-                placeholder="Напр. алергии, предпочитания, размери..."
-                rows={3}
-                className="w-full p-3 border-2 border-gray-300 rounded-lg text-sm text-[var(--color-brand-navy)] focus:border-[var(--color-brand-orange)] focus:outline-none resize-none"
-              />
+              {renderNotesField()}
             </div>
           </div>
         )}
       </div>
     );
   };
+
+  // Notes are shown whatever the source order's personalization flag says:
+  // they are submitted with the subscription, so the customer must be able
+  // to see and remove them.
+  const renderNotesField = () => (
+    <>
+      <label className="block text-sm font-semibold text-[var(--color-brand-navy)] mb-2">
+        Има ли нещо, което забравихме да попитаме, но искаш да добавиш?
+      </label>
+      <textarea
+        value={additionalNotes}
+        onChange={(e) => setAdditionalNotes(e.target.value)}
+        placeholder="Напр. алергии, предпочитания, размери..."
+        rows={3}
+        className="w-full p-3 border-2 border-gray-300 rounded-lg text-sm text-[var(--color-brand-navy)] focus:border-[var(--color-brand-orange)] focus:outline-none resize-none"
+      />
+    </>
+  );
 
   const resolveDisplayAddress = (): { line1: string; line2: string } => {
     if (isAuthenticated && !isAdmin && selectedAddressId && !showNewAddressForm) {
@@ -1117,7 +1126,13 @@ export default function SubscriptionConversionFlow({
               )}
 
               {/* Personalization overrides */}
-              {source.wantsPersonalization && renderPersonalizationOverrides()}
+              {source.wantsPersonalization ? (
+                renderPersonalizationOverrides()
+              ) : (
+                <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
+                  {renderNotesField()}
+                </div>
+              )}
             </>
           )}
         </div>
@@ -1290,6 +1305,22 @@ export default function SubscriptionConversionFlow({
                 </p>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Notes of a source order without personalization */}
+        {!source.wantsPersonalization && additionalNotes.trim() && (
+          <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
+            <div className="flex justify-between items-start mb-3 border-b pb-2">
+              <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Бележки</h3>
+              <button
+                onClick={() => setStep('details')}
+                className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
+              >
+                Редактирай
+              </button>
+            </div>
+            <p className="text-sm text-gray-700 whitespace-pre-wrap">{additionalNotes}</p>
           </div>
         )}
       </div>
