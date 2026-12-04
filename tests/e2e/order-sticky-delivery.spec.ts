@@ -198,16 +198,32 @@ async function reviewDefaultSavedAddress(page: Page, email: string) {
 }
 
 test('a new address edited after going back from review is confirmed with "Напред" before it is shown or ordered', async ({ page }) => {
+  // Records whether the submit button was ever in the page, so that a button
+  // that is on screen only for a moment before the redirect is caught too.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __sawSubmit: boolean };
+    w.__sawSubmit = false;
+    new MutationObserver(() => {
+      if ([...document.querySelectorAll('button')].some((b) => b.textContent?.includes('Потвърждавам поръчката'))) {
+        w.__sawSubmit = true;
+      }
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  const sawSubmit = () => page.evaluate(() => (window as unknown as { __sawSubmit: boolean }).__sawSubmit);
+
   await reviewDefaultSavedAddress(page, await createCustomerWithAddresses());
 
   await page.goBack();
   await page.getByRole('button', { name: '+ Добави нов адрес' }).click();
   await field(page, 'Адрес (улица, номер)').fill('ул. Нова 5');
+  await page.evaluate(() => { (window as unknown as { __sawSubmit: boolean }).__sawSubmit = false; });
   await page.goForward();
 
   // The edit was not confirmed yet, so Forward does not reach the review.
   await expect(page).toHaveURL(/\/order$/);
   await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toHaveCount(0);
+  expect(await sawSubmit()).toBe(false);
   await expect(field(page, 'Адрес (улица, номер)')).toHaveValue('ул. Нова 5');
 
   await page.getByRole('button', { name: 'Напред' }).click();
@@ -264,4 +280,91 @@ test('switching a guest to login after going back from review does not leave a r
   await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeHidden();
   await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeHidden();
   expect(orderRequests).toEqual([]);
+});
+
+/** Creates a customer without saved addresses, so the order form shows the address fields at once. */
+async function createCustomerWithoutAddresses() {
+  const email = `sticky.second.${randomUUID()}@fitflow.test`;
+  const { data: created, error } = await testDb().auth.admin.createUser({
+    email, password: PASSWORD, email_confirm: true, user_metadata: { full_name: 'Втори Клиент' },
+  });
+  expect(error).toBeNull();
+  const { error: profileError } = await testDb().from('user_profiles')
+    .update({ phone: '0888999000' }).eq('id', created.user!.id);
+  expect(profileError).toBeNull();
+  return email;
+}
+
+/**
+ * Signed-in customer with saved addresses: standard box, "Не", then the new
+ * address form with only a street, a recipient and a phone typed, no "Напред".
+ */
+async function typeNewAddressWithoutConfirming(page: Page, email: string) {
+  await login(page, email);
+  await page.goto('/order');
+  await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
+  await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
+  await page.getByText('Не', { exact: true }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+  await page.getByRole('button', { name: '+ Добави нов адрес' }).click();
+  await page.getByRole('button', { name: /До адрес/ }).click();
+  await field(page, 'Име на получател').fill('Забравена');
+  await field(page, 'Телефон').fill('0877000111');
+  await field(page, 'Адрес (улица, номер)').fill('ул. Забравена 77');
+}
+
+/** What customer B must not see of what customer A typed. */
+async function expectNoDraftOfPreviousCustomer(page: Page) {
+  await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
+  await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
+  await page.getByText('Не', { exact: true }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+  await page.getByRole('button', { name: /До адрес/ }).click();
+  await expect(field(page, 'Адрес (улица, номер)')).toHaveValue('');
+  await expect(field(page, 'Град')).toHaveValue('');
+  await expect(page.locator('main')).not.toContainText('Забравена');
+  await expect(page.locator('main')).not.toContainText('ул. Забравена 77');
+  for (const input of await page.locator('main input').all()) {
+    const value = await input.inputValue();
+    expect(value).not.toContain('Забравена');
+    expect(value).not.toContain('0877000111');
+  }
+  const stored = await page.evaluate(() => sessionStorage.getItem('fitflow-order-storage') ?? '');
+  expect(stored).not.toContain('Забравена');
+  expect(stored).not.toContain('0877000111');
+}
+
+test('details typed but not confirmed by one customer are gone after signing out and signing in as another', async ({ page }) => {
+  await typeNewAddressWithoutConfirming(page, await createCustomerWithAddresses());
+
+  // Sign out through the account menu, then sign in as someone else in the same tab.
+  await page.getByRole('button', { name: /Тестова Клиентка/ }).click();
+  await page.getByRole('button', { name: 'Изход' }).click();
+  await page.waitForURL((url) => url.pathname === '/');
+  await expect(page.getByRole('link', { name: 'Вход' }).first()).toBeVisible();
+
+  await login(page, await createCustomerWithoutAddresses());
+  await page.goto('/order');
+  await expectNoDraftOfPreviousCustomer(page);
+});
+
+test('details typed by one customer are not shown to a different customer who signs in without a sign-out', async ({ page, context }) => {
+  await typeNewAddressWithoutConfirming(page, await createCustomerWithAddresses());
+
+  // The session ends without the sign-out button (as when it is replaced in another tab).
+  await context.clearCookies();
+  await login(page, await createCustomerWithoutAddresses());
+  await page.goto('/order');
+  await expectNoDraftOfPreviousCustomer(page);
+});
+
+test('a customer who reloads keeps a partly typed new address and the form it is in', async ({ page }) => {
+  await typeNewAddressWithoutConfirming(page, await createCustomerWithAddresses());
+
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '+ Добави нов адрес' })).toBeHidden();
+  await expect(field(page, 'Адрес (улица, номер)')).toHaveValue('ул. Забравена 77');
+  await expect(field(page, 'Име на получател')).toHaveValue('Забравена');
+  await expect(field(page, 'Телефон')).toHaveValue('0877000111');
 });

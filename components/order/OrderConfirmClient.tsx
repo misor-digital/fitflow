@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { useOrderStore, getOrderInput } from '@/store/orderStore';
+import { useOrderStore, useOrderInput } from '@/store/orderStore';
 import { computeOrderDerivedState } from '@/lib/order';
 import { isPremiumBox } from '@/lib/catalog';
 import type { CatalogData, PricesMap } from '@/lib/catalog';
@@ -20,6 +20,8 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
   const boxType = useOrderStore((s) => s.boxType);
   const promoCode = useOrderStore((s) => s.promoCode);
   const orderType = useOrderStore((s) => s.orderType);
+  const detailsConfirmed = useOrderStore((s) => s.detailsConfirmed);
+  const input = useOrderInput();
   const [promoPrices, setPromoPrices] = useState<{ code: string; map: PricesMap } | null>(null);
   const [promoPriceErrorFor, setPromoPriceErrorFor] = useState<string | null>(null);
   const { submit, isSubmitting, submitError, clearSubmitError } = useOrderSubmit();
@@ -28,6 +30,19 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
   const activePromoPrices = promoPrices?.code === promoCode ? promoPrices.map : null;
   const prices = activePromoPrices ?? initialPrices;
   const promoPriceError = !!promoCode && promoPriceErrorFor === promoCode;
+
+  // Whether the stored order may be reviewed: a complete order whose delivery
+  // details were confirmed with "Напред" on /order (the form saves while
+  // typing, so valid-looking details alone do not mean they were confirmed,
+  // e.g. after browser Back, a change, then Forward). Computed while rendering
+  // so that the review and its submit button never show for a draft that fails.
+  const canReview = hydrated && !!boxType && detailsConfirmed
+    && computeOrderDerivedState(input).isStep3Valid
+    && (input.orderType === 'onetime-revealed' || (
+      input.dietary.length > 0 &&
+      (!input.dietary.includes('other') || !!input.dietaryOther.trim()) &&
+      (!isPremiumBox(input.boxType) || (!!input.sizeUpper && !!input.sizeLower))
+    ));
 
   // Hydration guard
   useEffect(() => {
@@ -39,31 +54,13 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
     return () => unsub?.();
   }, []);
 
-  // Guard: if the user lands here without a complete order, send them back.
+  // Guard: if the user lands here without a reviewable order, send them back.
   useEffect(() => {
-    if (!hydrated) return;
-    if (!boxType) {
-      router.replace('/order');
-      return;
-    }
-    const input = getOrderInput();
-    const derived = computeOrderDerivedState(input);
-    const questionsValid = input.orderType === 'onetime-revealed' || (
-      input.dietary.length > 0 &&
-      (!input.dietary.includes('other') || !!input.dietaryOther.trim()) &&
-      (!isPremiumBox(input.boxType) || (!!input.sizeUpper && !!input.sizeLower))
-    );
-    // Details must have been confirmed with "Напред" on /order: the form saves
-    // while typing, so valid-looking details alone do not mean they were
-    // confirmed (e.g. after browser Back, a change, then Forward).
-    const detailsConfirmed = useOrderStore.getState().detailsConfirmed;
-    if (!derived.isStep3Valid || !questionsValid || !detailsConfirmed) {
-      router.replace('/order');
-    }
-  }, [hydrated, boxType, router]);
+    if (hydrated && !canReview) router.replace('/order');
+  }, [hydrated, canReview, router]);
 
   useEffect(() => {
-    if (!hydrated || !promoCode || promoPrices?.code === promoCode) return;
+    if (!canReview || !promoCode || promoPrices?.code === promoCode) return;
 
     let cancelled = false;
     (async () => {
@@ -88,14 +85,14 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
     return () => {
       cancelled = true;
     };
-  }, [hydrated, promoCode, promoPrices]);
+  }, [canReview, promoCode, promoPrices]);
 
   useEffect(() => {
     if (isSubmitting) return;
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [isSubmitting]);
 
-  if (!hydrated || !boxType || (promoCode && !activePromoPrices && !promoPriceError)) {
+  if (!canReview || (promoCode && !activePromoPrices && !promoPriceError)) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin w-8 h-8 border-4 border-[var(--color-brand-orange)] border-t-transparent rounded-full" />

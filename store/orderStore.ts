@@ -13,6 +13,18 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import type { BoxTypeId, UserInput } from '@/lib/catalog';
 import type { OrderUserInput, OrderStep, AddressInput, DeliveryMethod, SpeedyOfficeSelection } from '@/lib/order';
 import { INITIAL_ORDER_INPUT } from '@/lib/order';
+import { useAuthStore } from './authStore';
+
+/**
+ * Stamps the signed-in customer as the owner of the draft. Used by every
+ * setter that stores personal details (contact, recipient, address, Speedy
+ * office). A guest write leaves the owner as it is: the owner is cleared only
+ * by `reset` / `clearPersonalDetails` (see AuthProvider).
+ */
+function ownerOfDraft(): { draftOwnerId?: string } {
+  const id = useAuthStore.getState().user?.id;
+  return id ? { draftOwnerId: id } : {};
+}
 
 /**
  * Order store state and actions
@@ -20,6 +32,17 @@ import { INITIAL_ORDER_INPUT } from '@/lib/order';
 interface OrderStore extends OrderUserInput {
   // Navigation
   currentStep: OrderStep;
+
+  // The signed-in customer whose personal details are in the draft; null while
+  // the draft holds none or only a guest's. Compared with the signed-in
+  // account by AuthProvider so that one customer's draft is not shown to
+  // another one in the same tab.
+  draftOwnerId: string | null;
+
+  // True while the new-address form is the one shown to a customer with saved
+  // addresses, even if it is still empty or only partly filled.
+  newAddressFormOpen: boolean;
+  setNewAddressFormOpen: (open: boolean) => void;
 
   // True only while the details the review page shows were confirmed with
   // "Напред" on /order. Any later change to the box, the answers or the
@@ -74,6 +97,27 @@ interface OrderStore extends OrderUserInput {
 
   // Reset
   reset: () => void;
+
+  // Drops the contact and delivery details (not the box or the answers).
+  clearPersonalDetails: () => void;
+}
+
+/** The part of the initial input that is personal: contact, recipient, delivery. */
+function initialPersonalDetails() {
+  return {
+    isGuest: INITIAL_ORDER_INPUT.isGuest,
+    firstName: INITIAL_ORDER_INPUT.firstName,
+    lastName: INITIAL_ORDER_INPUT.lastName,
+    email: INITIAL_ORDER_INPUT.email,
+    phone: INITIAL_ORDER_INPUT.phone,
+    selectedAddressId: INITIAL_ORDER_INPUT.selectedAddressId,
+    address: { ...INITIAL_ORDER_INPUT.address },
+    deliveryMethod: INITIAL_ORDER_INPUT.deliveryMethod,
+    speedyOffice: INITIAL_ORDER_INPUT.speedyOffice,
+    draftOwnerId: null,
+    newAddressFormOpen: false,
+    detailsConfirmed: false,
+  };
 }
 
 /**
@@ -86,6 +130,9 @@ export const useOrderStore = create<OrderStore>()(
       ...INITIAL_ORDER_INPUT,
       currentStep: 1 as OrderStep,
       detailsConfirmed: false,
+      draftOwnerId: null,
+      newAddressFormOpen: false,
+      setNewAddressFormOpen: (open) => set({ newAddressFormOpen: open }),
       setDetailsConfirmed: (confirmed) => set({ detailsConfirmed: confirmed }),
 
       // Step 1: Box Selection
@@ -110,24 +157,26 @@ export const useOrderStore = create<OrderStore>()(
       // Step 3: Identity & Address
       setGuestMode: (isGuest) => set({ isGuest, detailsConfirmed: false }),
       setContactInfo: (firstName, lastName, email, phone) =>
-        set({ firstName, lastName, email, phone, detailsConfirmed: false }),
+        set({ firstName, lastName, email, phone, detailsConfirmed: false, ...ownerOfDraft() }),
       // Not clearing the flag: also used while submitting, after confirming.
-      setSelectedAddressId: (id) => set({ selectedAddressId: id }),
+      setSelectedAddressId: (id) => set({ selectedAddressId: id, ...ownerOfDraft() }),
       setAddress: (partial) =>
         set((state) => ({
           address: { ...state.address, ...partial },
           detailsConfirmed: false,
+          ...ownerOfDraft(),
         })),
 
       // Delivery method
       setDeliveryMethod: (method) => {
         if (method === 'address') {
-          set({ deliveryMethod: method, speedyOffice: null, detailsConfirmed: false });
+          set({ deliveryMethod: method, speedyOffice: null, detailsConfirmed: false, ...ownerOfDraft() });
         } else {
-          set({ deliveryMethod: method, selectedAddressId: null, detailsConfirmed: false });
+          set({ deliveryMethod: method, selectedAddressId: null, detailsConfirmed: false, ...ownerOfDraft() });
         }
       },
-      setSpeedyOffice: (office) => set({ speedyOffice: office, detailsConfirmed: false }),
+      setSpeedyOffice: (office) =>
+        set({ speedyOffice: office, detailsConfirmed: false, ...ownerOfDraft() }),
 
       // Promo
       setPromoCode: (code) => set({ promoCode: code }),
@@ -163,7 +212,8 @@ export const useOrderStore = create<OrderStore>()(
       }),
 
       // Admin: on-behalf ordering
-      setOnBehalfOfUserId: (id) => set({ onBehalfOfUserId: id, detailsConfirmed: false }),
+      setOnBehalfOfUserId: (id) =>
+        set({ onBehalfOfUserId: id, detailsConfirmed: false, ...ownerOfDraft() }),
 
       // Navigation
       setStep: (step) => set({ currentStep: step }),
@@ -182,7 +232,15 @@ export const useOrderStore = create<OrderStore>()(
 
       // Reset
       reset: () =>
-        set({ ...INITIAL_ORDER_INPUT, currentStep: 1 as OrderStep, detailsConfirmed: false }),
+        set({
+          ...INITIAL_ORDER_INPUT,
+          currentStep: 1 as OrderStep,
+          detailsConfirmed: false,
+          draftOwnerId: null,
+          newAddressFormOpen: false,
+        }),
+
+      clearPersonalDetails: () => set(initialPersonalDetails()),
     }),
     {
       name: 'fitflow-order-storage',

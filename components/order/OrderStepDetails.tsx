@@ -133,8 +133,10 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
   // Saved addresses (for authenticated users)
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(store.selectedAddressId);
+  // Reopens the new-address form after a reload or coming back from the review
+  // when it was open (even if empty or partly filled), not the saved list.
   const [showNewAddressForm, setShowNewAddressForm] = useState(
-    !store.selectedAddressId && (!!store.address.city.trim() || !!store.speedyOffice),
+    !store.selectedAddressId && store.newAddressFormOpen,
   );
   const [showAllAddresses, setShowAllAddresses] = useState(false);
   const [expandSingleAddress, setExpandSingleAddress] = useState(false);
@@ -348,6 +350,7 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
     s.setSelectedAddressId(null);
     s.setAddress(address);
     s.setDetailsConfirmed(false);
+    s.setNewAddressFormOpen(true);
     setShowNewAddressForm(true);
   };
 
@@ -358,6 +361,7 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
     const saved = savedAddresses.find((a) => a.id === selectedAddressId);
     if (saved) writeSavedAddressToStore(saved);
     useOrderStore.getState().setDetailsConfirmed(false);
+    useOrderStore.getState().setNewAddressFormOpen(false);
     setShowNewAddressForm(false);
     setExpandSingleAddress(false);
   };
