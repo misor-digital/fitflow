@@ -1,6 +1,7 @@
 import { requireStaff } from '@/lib/auth';
 import { getPromoCodeById } from '@/lib/data';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { toExactIlikePattern } from '@/lib/utils/like-pattern';
 import PromoCodeForm from '@/components/admin/PromoCodeForm';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -29,7 +30,7 @@ export default async function EditPromoPage({ params }: EditPromoPageProps) {
   const { count: activeSubCount } = await supabaseAdmin
     .from('subscriptions')
     .select('id', { count: 'exact', head: true })
-    .ilike('promo_code', promo.code)
+    .ilike('promo_code', toExactIlikePattern(promo.code))
     .eq('status', 'active');
 
   return (

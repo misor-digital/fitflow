@@ -21,6 +21,7 @@ import {
   decrementPromoCodeUsage,
 } from './promo';
 import { calculatePrice } from './catalog';
+import { equalsIgnoreCase, toExactIlikePattern } from '@/lib/utils/like-pattern';
 
 // ============================================================================
 // Write operations
@@ -316,17 +317,24 @@ export const getOrderByNumber = cache(
 
 /**
  * Get an order by order number + email combo for guest order tracking.
- * Case-insensitive email comparison. NOT cached - security-sensitive operation.
+ * The email must match exactly, ignoring letter case and surrounding
+ * whitespace: `%`, `_` and `*` in the input are not wildcards.
+ * NOT cached - security-sensitive operation.
  */
 export async function getOrderByNumberAndEmail(
   orderNumber: string,
   email: string,
 ): Promise<OrderRow | null> {
+  const trimmedEmail = email.trim();
+  if (!trimmedEmail) {
+    return null;
+  }
+
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select('*')
     .eq('order_number', orderNumber)
-    .ilike('customer_email', email)
+    .ilike('customer_email', toExactIlikePattern(trimmedEmail))
     .single();
 
   if (error) {
@@ -334,6 +342,12 @@ export async function getOrderByNumberAndEmail(
       return null;
     }
     console.error('Error fetching order by number and email:', error);
+    return null;
+  }
+
+  // Belt and braces: the pattern is escaped, but never return an order whose
+  // email is not the one that was asked for.
+  if (!equalsIgnoreCase(data.customer_email, trimmedEmail)) {
     return null;
   }
 
