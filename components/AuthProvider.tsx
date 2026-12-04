@@ -10,23 +10,20 @@ import type { AuthUser } from '@/store/authStore';
  * The order draft (sessionStorage) belongs to the account that typed it, so it
  * is not shown to another account in the same tab.
  *
- * - The draft has an owner who is not `userId`: another customer's draft, so
- *   the whole draft and the last-order record (it holds an email) are dropped.
- * - The draft has no owner and `userId` has just signed in (a guest's draft,
- *   or none): the box, the answers and the promo code stay, as the guest keeps
- *   ordering as the customer, but the contact and delivery details typed
- *   before signing in are dropped. A conversion keeps them: they come from the
- *   preorder, not from whoever sat at the keyboard.
+ * - The draft has an owner who is not `userId` (or nobody is signed in, `userId`
+ *   is null): another customer's draft, so the whole draft and the last-order
+ *   record (it holds an email) are dropped.
+ * - The draft has no owner (a guest's draft, or none): left alone. A guest who
+ *   signs in mid-checkout is almost always the same person, who keeps the box,
+ *   the answers and what was typed.
  * - The draft is the signed-in customer's own: left alone (reloads, tab focus
  *   and token refreshes do not clear it).
  */
-function reconcileOrderDraft(userId: string, justSignedIn: boolean) {
+function reconcileOrderDraft(userId: string | null) {
   const order = useOrderStore.getState();
   if (order.draftOwnerId && order.draftOwnerId !== userId) {
     order.reset();
     sessionStorage.removeItem('fitflow-last-order');
-  } else if (!order.draftOwnerId && justSignedIn && !order.conversionToken) {
-    order.clearPersonalDetails();
   }
 }
 
@@ -46,13 +43,19 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
     // Check initial session
     async function initSession() {
       setLoading(true);
-      const { data: { session } } = await supabase.auth.getSession();
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
 
-      if (session?.user) {
-        // Signed in as someone else than the draft's owner (e.g. in another tab)
-        reconcileOrderDraft(session.user.id, false);
-        await fetchAndSetProfile(session.user.id, session.user.email ?? '');
-      } else {
+        // Before `isLoading` ends (the order pages wait for it): a draft of
+        // someone who is no longer signed in (the session ended in another
+        // tab) or of another account must never be shown.
+        reconcileOrderDraft(session?.user?.id ?? null);
+        if (session?.user) {
+          await fetchAndSetProfile(session.user.id, session.user.email ?? '');
+        } else {
+          clear();
+        }
+      } catch {
         clear();
       }
     }
@@ -89,10 +92,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       async (event, session) => {
         if (event === 'SIGNED_IN' && session?.user) {
-          // A repeated SIGNED_IN for the account already signed in (e.g. on
-          // tab focus) is not a new sign-in.
-          const justSignedIn = useAuthStore.getState().user?.id !== session.user.id;
-          reconcileOrderDraft(session.user.id, justSignedIn);
+          reconcileOrderDraft(session.user.id);
           await fetchAndSetProfile(session.user.id, session.user.email ?? '');
         } else if (event === 'SIGNED_OUT') {
           clear();

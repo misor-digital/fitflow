@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useOrderStore } from '@/store/orderStore';
+import { useAuthStore } from '@/store/authStore';
 import { isPremiumBox } from '@/lib/catalog';
 import type { CatalogData, PricesMap, BoxTypeId } from '@/lib/catalog';
 import OrderStepBox from './OrderStepBox';
@@ -40,6 +41,11 @@ export default function OrderPageFlow({
   const dietaryOther = useOrderStore((s) => s.dietaryOther);
   const orderType = useOrderStore((s) => s.orderType);
   const promoCode = useOrderStore((s) => s.promoCode);
+  // The draft is shown only once AuthProvider has checked the session: until
+  // then it may still belong to someone who is no longer signed in (see
+  // reconcileOrderDraft). It also means the delivery form mounts knowing
+  // whether the customer is signed in.
+  const authLoading = useAuthStore((s) => s.isLoading);
 
   // Prices are the promo-adjusted overlay when it matches the current promo
   // code, otherwise the server-provided defaults. Derived during render so the
@@ -76,9 +82,10 @@ export default function OrderPageFlow({
     return () => unsub?.();
   }, []);
 
-  // Apply URL pre-selection once hydrated
+  // Apply URL pre-selection once hydrated and the session is checked (a reset
+  // of another account's draft must not wipe it)
   useEffect(() => {
-    if (!hydrated || hasAppliedPreselection.current) return;
+    if (!hydrated || authLoading || hasAppliedPreselection.current) return;
     hasAppliedPreselection.current = true;
 
     const store = useOrderStore.getState();
@@ -88,7 +95,7 @@ export default function OrderPageFlow({
     if (initialBoxType && !store.boxType && VALID_BOX_TYPES.includes(initialBoxType)) {
       store.setBoxType(initialBoxType as BoxTypeId);
     }
-  }, [hydrated, initialBoxType, propCycleId, propOrderType]);
+  }, [hydrated, authLoading, initialBoxType, propCycleId, propOrderType]);
 
   // Promo price refresh — fetch the discounted prices for the active promo.
   // Only ever sets state inside the async callback (no synchronous setState).
@@ -234,7 +241,7 @@ export default function OrderPageFlow({
 
   const goToConfirm = useCallback(() => router.push('/order/confirm'), [router]);
 
-  if (!hydrated) {
+  if (!hydrated || authLoading) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin w-8 h-8 border-4 border-[var(--color-brand-orange)] border-t-transparent rounded-full" />

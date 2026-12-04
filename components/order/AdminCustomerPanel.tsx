@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useOrderStore } from '@/store/orderStore';
 
 interface AdminCustomerPanelProps {
@@ -28,29 +28,46 @@ export default function AdminCustomerPanel({
   const [error, setError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
 
+  // Lookups are answered out of order or after the panel is gone (staff can
+  // press "Напред" with a customer already linked, before the lookup that
+  // starts on mount returns). Only the latest lookup of a mounted panel counts.
+  const lookups = useRef({ latest: 0 });
+  useEffect(() => {
+    const state = lookups.current;
+    return () => {
+      state.latest++;
+    };
+  }, []);
+
   const lookupCustomer = useCallback(async (emailToCheck: string) => {
+    const thisLookup = ++lookups.current.latest;
     setStatus('checking');
     try {
       const res = await fetch(
         `/api/admin/customer-lookup?email=${encodeURIComponent(emailToCheck.trim().toLowerCase())}`,
       );
       const data = await res.json();
+      if (thisLookup !== lookups.current.latest) return;
       if (data.exists) {
         setUserId(data.userId);
         setStatus('exists');
-        useOrderStore.getState().setOnBehalfOfUserId(data.userId);
-        // Keep the order store's contact info in sync with the customer
-        useOrderStore.getState().setContactInfo(
+        const order = useOrderStore.getState();
+        order.setOnBehalfOfUserId(data.userId);
+        // Keep the order store's contact info in sync with the customer. The
+        // phone is not part of this panel: the stored one (the delivery
+        // phone) stays, so that linking the same customer again changes nothing.
+        order.setContactInfo(
           firstName.trim(),
           lastName.trim(),
           emailToCheck.trim().toLowerCase(),
-          '',
+          order.phone,
         );
       } else {
         setStatus('ready');
       }
     } catch {
-      setStatus('ready'); // Lookup failed, allow manual creation
+      if (thisLookup !== lookups.current.latest) return;
+      setStatus('ready'); // Lookup failed, allow manual creation, allow manual creation
     }
 }, [firstName, lastName]);
 

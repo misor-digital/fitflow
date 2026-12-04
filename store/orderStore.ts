@@ -15,15 +15,15 @@ import type { OrderUserInput, OrderStep, AddressInput, DeliveryMethod, SpeedyOff
 import { INITIAL_ORDER_INPUT } from '@/lib/order';
 import { useAuthStore } from './authStore';
 
-/**
- * Stamps the signed-in customer as the owner of the draft. Used by every
- * setter that stores personal details (contact, recipient, address, Speedy
- * office). A guest write leaves the owner as it is: the owner is cleared only
- * by `reset` / `clearPersonalDetails` (see AuthProvider).
- */
-function ownerOfDraft(): { draftOwnerId?: string } {
-  const id = useAuthStore.getState().user?.id;
-  return id ? { draftOwnerId: id } : {};
+/** Same value, comparing plain objects and arrays one level deep. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  return keysA.length === keysB.length
+    && keysA.every((key) => Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
 }
 
 /**
@@ -97,27 +97,6 @@ interface OrderStore extends OrderUserInput {
 
   // Reset
   reset: () => void;
-
-  // Drops the contact and delivery details (not the box or the answers).
-  clearPersonalDetails: () => void;
-}
-
-/** The part of the initial input that is personal: contact, recipient, delivery. */
-function initialPersonalDetails() {
-  return {
-    isGuest: INITIAL_ORDER_INPUT.isGuest,
-    firstName: INITIAL_ORDER_INPUT.firstName,
-    lastName: INITIAL_ORDER_INPUT.lastName,
-    email: INITIAL_ORDER_INPUT.email,
-    phone: INITIAL_ORDER_INPUT.phone,
-    selectedAddressId: INITIAL_ORDER_INPUT.selectedAddressId,
-    address: { ...INITIAL_ORDER_INPUT.address },
-    deliveryMethod: INITIAL_ORDER_INPUT.deliveryMethod,
-    speedyOffice: INITIAL_ORDER_INPUT.speedyOffice,
-    draftOwnerId: null,
-    newAddressFormOpen: false,
-    detailsConfirmed: false,
-  };
 }
 
 /**
@@ -125,7 +104,42 @@ function initialPersonalDetails() {
  */
 export const useOrderStore = create<OrderStore>()(
   persist(
-    (set, get) => ({
+    (set, get) => {
+      /**
+       * Writes values that a confirmed order depends on.
+       *
+       * - Writing what is already stored changes nothing, so it does not
+       *   invalidate `detailsConfirmed` (e.g. a lookup or a "Напред" that
+       *   saves the same details again) and does not notify subscribers.
+       * - A change clears `detailsConfirmed`: it has to be confirmed again
+       *   (unless `keepConfirmation`: also used while submitting, after
+       *   confirming).
+       * - `personal` writes (contact, recipient, address, Speedy office,
+       *   on-behalf customer) stamp the signed-in customer as the owner of the
+       *   draft, so that another account in the same tab does not get to see
+       *   it (see AuthProvider). A guest write leaves the owner as it is: it is
+       *   cleared only by `reset`. A write of equal values still claims an
+       *   ownerless draft (a guest's draft the customer has just confirmed),
+       *   but never takes over a draft that has another owner.
+       */
+      const write = (
+        patch: Partial<OrderStore> | ((state: OrderStore) => Partial<OrderStore>),
+        { personal = false, keepConfirmation = false } = {},
+      ) =>
+        set((state) => {
+          const values = typeof patch === 'function' ? patch(state) : patch;
+          const unchanged = (Object.keys(values) as (keyof OrderStore)[])
+            .every((key) => sameValue(state[key], values[key]));
+          const id = personal ? useAuthStore.getState().user?.id : undefined;
+          const claim: Partial<OrderStore> =
+            id && state.draftOwnerId !== id && (!unchanged || !state.draftOwnerId)
+              ? { draftOwnerId: id }
+              : {};
+          if (unchanged) return Object.keys(claim).length ? claim : state;
+          return { ...values, ...(keepConfirmation ? {} : { detailsConfirmed: false }), ...claim };
+        });
+
+      return {
       // Initial state
       ...INITIAL_ORDER_INPUT,
       currentStep: 1 as OrderStep,
@@ -137,8 +151,9 @@ export const useOrderStore = create<OrderStore>()(
 
       // Step 1: Box Selection
       // (Setters of the box, the answers and the delivery details also clear
-      // `detailsConfirmed`: what they change has to be confirmed again.)
-      setBoxType: (boxType) => set({ boxType, detailsConfirmed: false }),
+      // `detailsConfirmed` when they change something: what they change has to
+      // be confirmed again.)
+      setBoxType: (boxType) => write({ boxType }),
       setFrequency: (frequency) => set({ frequency }),
 
       // Step 2: Personalization
@@ -148,35 +163,30 @@ export const useOrderStore = create<OrderStore>()(
       setColors: (colors) => set({ colors }),
       setFlavors: (flavors) => set({ flavors }),
       setFlavorOther: (other) => set({ flavorOther: other }),
-      setSizes: (upper, lower) =>
-        set({ sizeUpper: upper, sizeLower: lower, detailsConfirmed: false }),
-      setDietary: (dietary) => set({ dietary, detailsConfirmed: false }),
-      setDietaryOther: (other) => set({ dietaryOther: other, detailsConfirmed: false }),
+      setSizes: (upper, lower) => write({ sizeUpper: upper, sizeLower: lower }),
+      setDietary: (dietary) => write({ dietary }),
+      setDietaryOther: (other) => write({ dietaryOther: other }),
       setAdditionalNotes: (notes) => set({ additionalNotes: notes }),
 
       // Step 3: Identity & Address
-      setGuestMode: (isGuest) => set({ isGuest, detailsConfirmed: false }),
+      setGuestMode: (isGuest) => write({ isGuest }),
       setContactInfo: (firstName, lastName, email, phone) =>
-        set({ firstName, lastName, email, phone, detailsConfirmed: false, ...ownerOfDraft() }),
+        write({ firstName, lastName, email, phone }, { personal: true }),
       // Not clearing the flag: also used while submitting, after confirming.
-      setSelectedAddressId: (id) => set({ selectedAddressId: id, ...ownerOfDraft() }),
+      setSelectedAddressId: (id) =>
+        write({ selectedAddressId: id }, { personal: true, keepConfirmation: true }),
       setAddress: (partial) =>
-        set((state) => ({
-          address: { ...state.address, ...partial },
-          detailsConfirmed: false,
-          ...ownerOfDraft(),
-        })),
+        write((state) => ({ address: { ...state.address, ...partial } }), { personal: true }),
 
       // Delivery method
-      setDeliveryMethod: (method) => {
-        if (method === 'address') {
-          set({ deliveryMethod: method, speedyOffice: null, detailsConfirmed: false, ...ownerOfDraft() });
-        } else {
-          set({ deliveryMethod: method, selectedAddressId: null, detailsConfirmed: false, ...ownerOfDraft() });
-        }
-      },
-      setSpeedyOffice: (office) =>
-        set({ speedyOffice: office, detailsConfirmed: false, ...ownerOfDraft() }),
+      setDeliveryMethod: (method) =>
+        write(
+          method === 'address'
+            ? { deliveryMethod: method, speedyOffice: null }
+            : { deliveryMethod: method, selectedAddressId: null },
+          { personal: true },
+        ),
+      setSpeedyOffice: (office) => write({ speedyOffice: office }, { personal: true }),
 
       // Promo
       setPromoCode: (code) => set({ promoCode: code }),
@@ -212,8 +222,7 @@ export const useOrderStore = create<OrderStore>()(
       }),
 
       // Admin: on-behalf ordering
-      setOnBehalfOfUserId: (id) =>
-        set({ onBehalfOfUserId: id, detailsConfirmed: false, ...ownerOfDraft() }),
+      setOnBehalfOfUserId: (id) => write({ onBehalfOfUserId: id }, { personal: true }),
 
       // Navigation
       setStep: (step) => set({ currentStep: step }),
@@ -239,9 +248,8 @@ export const useOrderStore = create<OrderStore>()(
           draftOwnerId: null,
           newAddressFormOpen: false,
         }),
-
-      clearPersonalDetails: () => set(initialPersonalDetails()),
-    }),
+      };
+    },
     {
       name: 'fitflow-order-storage',
       storage: createJSONStorage(() => sessionStorage),

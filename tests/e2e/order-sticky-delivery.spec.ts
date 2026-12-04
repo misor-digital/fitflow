@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { confirmOrder, defaultRecipient, field, login, testDb } from './helpers';
-import { PASSWORD } from './test-data';
+import { PASSWORD, staff } from './test-data';
 
 const OTHER_MESSAGE = 'Опиши какво е ограничението.';
 const SIZE_MESSAGE = 'Избери размер за горна и долна част.';
@@ -367,4 +367,96 @@ test('a customer who reloads keeps a partly typed new address and the form it is
   await expect(field(page, 'Адрес (улица, номер)')).toHaveValue('ул. Забравена 77');
   await expect(field(page, 'Име на получател')).toHaveValue('Забравена');
   await expect(field(page, 'Телефон')).toHaveValue('0877000111');
+});
+
+test('details typed by a customer are gone when the session ended without a sign-out reaching the page', async ({ page, context }) => {
+  await typeNewAddressWithoutConfirming(page, await createCustomerWithAddresses());
+
+  // The session ends elsewhere (another tab signed out): no SIGNED_OUT event
+  // reaches this tab, whose session storage still holds the draft.
+  await context.clearCookies();
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await expectNoDraftOfPreviousCustomer(page);
+});
+
+test('a guest who fills the delivery form and signs in inline keeps what was typed', async ({ page }) => {
+  const email = `inline.guest.${randomUUID()}@fitflow.test`;
+  const { error } = await testDb().auth.admin.createUser({
+    email, email_confirm: true, user_metadata: { full_name: 'Тестова Клиентка' },
+  });
+  expect(error).toBeNull();
+  const otp = '123456';
+  await page.route('**/api/auth/send-otp', async (route) => {
+    const { error: otpError } = await testDb().from('email_otp_verifications').upsert({
+      email, otp_hash: createHash('sha256').update(otp).digest('hex'),
+      attempts: 0, expires_at: new Date(Date.now() + 600_000).toISOString(),
+    });
+    expect(otpError).toBeNull();
+    await route.fulfill({ json: { success: true, expiresInSeconds: 600 } });
+  });
+
+  await startStandardOrder(page);
+  await fillGuestDelivery(page, `typed.${randomUUID()}@fitflow.test`);
+  // Reloaded, so the form is the one restored from the draft.
+  await page.reload();
+  await expect(field(page, 'Адрес (улица, номер)')).toHaveValue(defaultRecipient.street);
+
+  await page.getByRole('button', { name: 'Вход в акаунт' }).click();
+  await page.getByRole('button', { name: 'Вече имам акаунт', exact: true }).click();
+  await page.locator('#inline-auth-email').fill(email);
+  await page.getByRole('button', { name: 'Изпрати код за потвърждение' }).click();
+  for (let i = 0; i < 6; i++) {
+    await page.getByRole('textbox', { name: `Цифра ${i + 1} от 6`, exact: true }).fill(otp[i]);
+  }
+  await expect(page.getByText('Здравейте,', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: '+ Добави нов адрес' })).toBeHidden();
+  await expect(field(page, 'Адрес (улица, номер)')).toHaveValue(defaultRecipient.street);
+
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+  await expect(page.locator('main')).toContainText(defaultRecipient.street);
+});
+
+test('staff going back to an on-behalf subscription and forward to the review again are not sent back by a late customer lookup', async ({ page }) => {
+  const email = `late.lookup.${randomUUID()}@fitflow.test`;
+  const { error } = await testDb().auth.admin.createUser({
+    email, email_confirm: true, user_metadata: { full_name: 'Тестова Клиентка' },
+  });
+  expect(error).toBeNull();
+  await login(page, staff.email);
+  await page.goto('/order?boxType=monthly-standard');
+  await page.getByText('Не', { exact: true }).click();
+  await page.locator('#admin-customer-firstName').fill('Тестова');
+  await page.locator('#admin-customer-lastName').fill('Клиентка');
+  await page.locator('#admin-customer-email').fill(email);
+  await page.locator('#admin-customer-email').blur();
+  await expect(page.locator('#admin-customer-email')).toHaveAttribute('readonly', '');
+  await page.getByRole('button', { name: /До адрес/ }).click();
+  await field(page, 'Име на получател').fill('Тестова');
+  await field(page, 'Фамилия на получател').fill('Клиентка');
+  await field(page, 'Телефон').fill('0888111222');
+  await field(page, 'Град').fill('София');
+  await field(page, 'Пощенски код').fill('1000');
+  await field(page, 'Адрес (улица, номер)').fill('ул. Тестова 99');
+  await page.getByRole('button', { name: 'Напред', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+
+  // The lookup that starts when the form is shown again answers late.
+  await page.route('**/api/admin/customer-lookup*', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.continue();
+  });
+  const lookedUp = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/admin/customer-lookup');
+  await page.goBack();
+  await expect(page.getByText('Проверяване...')).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+
+  await lookedUp;
+  await page.waitForTimeout(500);
+  await expect(page).toHaveURL(/\/order\/confirm$/);
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeVisible();
 });
