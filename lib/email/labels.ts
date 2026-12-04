@@ -25,6 +25,19 @@ export async function resolveEmailLabels(): Promise<EmailLabelMaps> {
   return { boxTypes, sports, flavors, dietary, colors, contents: {}, sizes };
 }
 
+/**
+ * Best-effort variant for customer-facing pages: when the lookup fails, log it and
+ * return empty maps, so the page still renders with the raw saved ids.
+ */
+export async function resolveEmailLabelsSafe(): Promise<EmailLabelMaps> {
+  try {
+    return await resolveEmailLabels();
+  } catch (error) {
+    console.error('Failed to resolve preference labels:', error);
+    return { boxTypes: {}, sports: {}, flavors: {}, dietary: {}, colors: {}, contents: {}, sizes: {} };
+  }
+}
+
 /** Static display labels for subscription frequency values */
 export const FREQUENCY_LABELS: Record<string, string> = {
   monthly: 'Месечна',

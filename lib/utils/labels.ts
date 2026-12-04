@@ -22,6 +22,24 @@ export function stringEntries(list: unknown): string[] {
   return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : [];
 }
 
+/**
+ * Display text for a list of saved ids: labels of the string entries, with blank ids
+ * and blank labels skipped. `decorate` may change a label (e.g. add "other" text).
+ */
+export function displayLabels(
+  list: unknown,
+  labelMap: LabelMap | null | undefined,
+  decorate?: (id: string, label: string) => string,
+): string[] {
+  return stringEntries(list)
+    .filter((id) => id.trim() !== '')
+    .map((id) => {
+      const label = getLabelOrKey(labelMap, id);
+      return decorate ? decorate(id, label) : label;
+    })
+    .filter((text) => text.trim() !== '');
+}
+
 /** The value when it is a non-empty (after trimming) string, else ''. */
 export function nonEmptyString(value: unknown): string {
   return typeof value === 'string' && value.trim() ? value : '';

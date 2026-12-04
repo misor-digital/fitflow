@@ -19,7 +19,7 @@ import {
   formatDeliveryMethodLabel,
   buildOrderPreferenceRows,
 } from '@/lib/order';
-import { resolveEmailLabels } from '@/lib/email/labels';
+import { resolveEmailLabelsSafe } from '@/lib/email/labels';
 import { OrderPreferencesCard } from '@/components/account/OrderPreferencesCard';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateLong } from '@/lib/utils/date';
@@ -70,7 +70,7 @@ export default async function OrderDetailPage({
   const [statusHistory, boxTypeNames, emailLabels] = await Promise.all([
     getOrderStatusHistory(order.id),
     getBoxTypeNames(),
-    resolveEmailLabels(),
+    resolveEmailLabelsSafe(),
   ]);
   const preferenceRows = buildOrderPreferenceRows(order, emailLabels);
 

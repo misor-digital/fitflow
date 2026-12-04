@@ -4,6 +4,7 @@ import { login, testDb } from './helpers';
 import { PASSWORD, customer, staff } from './test-data';
 import { generateConfirmationEmail } from '../../lib/email/templates';
 import { buildPersonalizationLines } from '../../lib/email/personalization-lines';
+import { buildOrderPreferenceRows } from '../../lib/order/format';
 
 async function seedOrderWithoutPersonalization(
   dietaryOther: string,
@@ -109,9 +110,10 @@ test.describe('order display fixes', () => {
     const card = page.locator('div').filter({ has: page.getByRole('heading', { name: 'Предпочитания' }) }).last();
     await expect(card).toBeVisible();
     await expect(card.getByText('Хранителни ограничения')).toBeVisible();
-    await expect(card.getByText(`(${dietaryOther})`)).toBeVisible();
+    await expect(card.getByText(`Веган, Други (${dietaryOther})`)).toBeVisible();
     await expect(card.getByText('Горна част: M / Долна част: L')).toBeVisible();
     await expect(card.getByText('Спорт', { exact: true })).toBeVisible();
+    await expect(card.getByText('Йога/пилатес')).toBeVisible();
     await expect(card.getByText('Бележки към поръчката')).toBeVisible();
     await expect(card.getByText(notes)).toBeVisible();
     await expect(page.getByText(`Бележки за доставка: ${courier}`)).toBeVisible();
@@ -153,7 +155,8 @@ test.describe('order display fixes', () => {
   test('the tracking page has no preferences card when nothing is saved', async ({ page }) => {
     const order = await seedCustomerFacingOrder({
       user_id: null,
-      box_type: 'onetime-revealed',
+      order_type: 'onetime-revealed',
+      box_type: 'onetime-premium',
       wants_personalization: false,
     });
 
@@ -196,6 +199,34 @@ test.describe('order display fixes', () => {
     await expect(card.getByText('Спорт', { exact: true })).toHaveCount(0);
     await expect(page.getByText(`Бележки за доставка: ${courier}`)).toBeVisible();
   });
+  test('preference formatters skip blank-only lists, blank ids and blank labels', () => {
+    const blank = { sports: {}, flavors: {}, dietary: {}, colors: {}, sizes: {} };
+    expect(buildOrderPreferenceRows(
+      {
+        wants_personalization: true,
+        dietary: ['', '  '],
+        sports: [' '],
+        colors: ['', ' '],
+        flavors: [''],
+        size_upper: ' ',
+        size_lower: '',
+        additional_notes: '  ',
+      },
+      blank,
+    )).toEqual([]);
+    expect(buildPersonalizationLines(
+      { wants_personalization: true, dietary: ['', ' '], sports: [''], colors: [' ', ''], flavors: [' '] },
+      { ...blank, contents: {}, boxTypes: {} },
+    )).toEqual([]);
+
+    // A blank label is skipped, and real entries still show.
+    const rows = buildOrderPreferenceRows(
+      { wants_personalization: false, dietary: ['a', 'vegan', ''] },
+      { ...blank, dietary: { a: '  ', vegan: 'Веган' } },
+    );
+    expect(rows).toEqual([{ label: 'Хранителни ограничения', value: 'Веган' }]);
+  });
+
   test('buildPersonalizationLines ignores inherited keys and null entries', () => {
     const lines = buildPersonalizationLines(
       {

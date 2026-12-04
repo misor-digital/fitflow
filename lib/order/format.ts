@@ -5,7 +5,7 @@
  */
 
 import type { AddressRow, OrderStatus, ShippingAddressSnapshot } from '@/lib/supabase/types';
-import { getLabelOrKey, stringEntries, nonEmptyString } from '@/lib/utils/labels';
+import { getLabelOrKey, displayLabels, nonEmptyString } from '@/lib/utils/labels';
 
 /** Compose a display name from first + last name parts. */
 export function displayName(firstName: string, lastName: string): string {
@@ -162,12 +162,9 @@ export interface OrderPreferenceRow {
 /** Labels of the string entries, with the "other" text in brackets after the "other" entry. */
 function joinLabelsWithOther(list: unknown, map: Record<string, string>, other: unknown): string {
   const otherText = nonEmptyString(other);
-  return stringEntries(list)
-    .map((id) => {
-      const label = getLabelOrKey(map, id);
-      return id === 'other' && otherText ? `${label} (${otherText})` : label;
-    })
-    .join(', ');
+  return displayLabels(list, map, (id, label) =>
+    id === 'other' && otherText && label.trim() ? `${label} (${otherText})` : label,
+  ).join(', ');
 }
 
 /**
@@ -198,7 +195,7 @@ export function buildOrderPreferenceRows(
 
   if (order.wants_personalization === true) {
     add('Спорт', joinLabelsWithOther(order.sports, labels.sports, order.sport_other));
-    add('Цветове', stringEntries(order.colors).map((c) => getLabelOrKey(labels.colors, c)).join(', '));
+    add('Цветове', displayLabels(order.colors, labels.colors).join(', '));
     add('Вкусове', joinLabelsWithOther(order.flavors, labels.flavors, order.flavor_other));
   }
 

@@ -104,6 +104,12 @@ Additional checks:
   stays selected, the detail text must not appear in the order row.
 - [ ] Reload review before submission: valid entered data remains reviewable;
   incomplete required selections return the customer to `/order`.
+- [ ] Track the order you placed at `/order/track` with its number and
+  purchaser email (the lookup allows 5 tries per 15 minutes per IP). The
+  "Предпочитания" card shows the dietary choice with its `Други` detail, the
+  sizes, and the order notes; sports, colours and flavours appear only when
+  personalization was chosen. The delivery note appears as "Бележки за
+  доставка". An order with none of these saved has no "Предпочитания" card.
 
 ## B. Customer and saved addresses
 
@@ -122,6 +128,9 @@ above. Repeat the one-time baseline as this customer.
 - [ ] Use a customer whose profile has no phone, supply a valid recipient
   phone and place an order. It should not be rejected for the missing profile
   phone.
+- [ ] Open the order as its owner at `/account/orders/<number>`. The
+  "Предпочитания" card and the "Бележки за доставка" line match what was
+  entered at checkout, with the same personalization rule as in A.
 - [ ] In another customer session, try to open the first customer's order and
   subscription through the UI. Access must be denied.
 

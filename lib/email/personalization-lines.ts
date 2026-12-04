@@ -3,7 +3,7 @@
  * Kept free of server-only imports so it can be called directly from tests.
  */
 
-import { getLabelOrKey, stringEntries, nonEmptyString } from '@/lib/utils/labels';
+import { getLabelOrKey, stringEntries, displayLabels, nonEmptyString } from '@/lib/utils/labels';
 import type { EmailLabelMaps, LabelMap } from './templates';
 
 /**
@@ -33,10 +33,9 @@ export function buildPersonalizationLines(
 ): string[] {
   const lines: string[] = [];
   const namesWithOther = (list: unknown, map: LabelMap, other: unknown): string => {
-    const ids = stringEntries(list);
-    const names = ids.map((id) => getLabelOrKey(map, id));
+    const names = displayLabels(list, map);
     const otherText = nonEmptyString(other);
-    if (ids.includes('other') && otherText) names.push(otherText);
+    if (stringEntries(list).includes('other') && otherText) names.push(otherText);
     return names.join(', ');
   };
   const addLine = (title: string, value: string) => {
@@ -45,7 +44,7 @@ export function buildPersonalizationLines(
 
   if (prefs.wants_personalization) {
     addLine('Спортове', namesWithOther(prefs.sports, labels.sports, prefs.sport_other));
-    addLine('Цветове', stringEntries(prefs.colors).map((c) => getLabelOrKey(labels.colors, c)).join(', '));
+    addLine('Цветове', displayLabels(prefs.colors, labels.colors).join(', '));
     addLine('Вкусове', namesWithOther(prefs.flavors, labels.flavors, prefs.flavor_other));
   }
   const sizeUpper = nonEmptyString(prefs.size_upper);
