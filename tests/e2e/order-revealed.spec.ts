@@ -24,9 +24,8 @@ for (const premium of [false, true]) {
     await field(page, 'Имейл').fill(`revealed.${randomUUID()}@fitflow.test`);
     await field(page, 'Телефон', 0).fill('0888111222');
     await page.getByRole('button', { name: /До адрес/ }).click();
-    await field(page, 'Име на получател').fill('Тестова');
-    await field(page, 'Фамилия на получател').fill('Клиентка');
-    await field(page, 'Телефон', 1).fill('0888111222');
+    // The recipient is the contact (checkbox unticked), so no recipient fields are filled.
+    await expect(field(page, 'Име на получател')).toBeHidden();
     await field(page, 'Град').fill('София');
     await field(page, 'Пощенски код').fill('1000');
     await field(page, 'Адрес (улица, номер)').fill('ул. Тестова 99');

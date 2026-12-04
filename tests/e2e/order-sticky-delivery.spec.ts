@@ -107,7 +107,9 @@ test('typed guest contact and address survive a reload', async ({ page }) => {
   await expect(field(page, 'Телефон', 0)).toHaveValue(defaultRecipient.phone);
   await expect(field(page, 'Град')).toHaveValue(defaultRecipient.city);
   await expect(field(page, 'Адрес (улица, номер)')).toHaveValue(defaultRecipient.street);
-  await expect(field(page, 'Име на получател')).toHaveValue(defaultRecipient.firstName);
+  // The recipient is the contact: the checkbox is unticked and the recipient fields are hidden.
+  await expect(page.getByLabel('Получателят е друг човек')).not.toBeChecked();
+  await expect(field(page, 'Име на получател')).toBeHidden();
 });
 
 test('a fresh visit hides the delivery form until the questions are answered', async ({ page }) => {
@@ -262,6 +264,33 @@ test('leaving the new-address form restores the saved address, and Forward waits
   expect(data?.shipping_address).toMatchObject({ street_address: 'ул. Първа 1' });
 });
 
+test('a non-default saved address chosen before opening the new-address form is still the choice after a reload', async ({ page }) => {
+  await reviewDefaultSavedAddress(page, await createCustomerWithAddresses());
+
+  // Choose and confirm the second (non-default) saved address.
+  await page.goBack();
+  await page.getByText('ул. Втора 2').click();
+  await page.getByRole('button', { name: 'Напред' }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+  await expect(page.locator('main')).toContainText('ул. Втора 2');
+
+  await page.goBack();
+  await page.getByRole('button', { name: '+ Добави нов адрес' }).click();
+  await page.reload();
+  const back = page.getByRole('button', { name: '← Назад към запазените адреси' });
+  await expect(back).toBeVisible();
+  await back.click();
+  // The saved list comes back to the earlier choice, not to the default.
+  await page.getByRole('button', { name: 'Напред' }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+  await expect(page.locator('main')).toContainText('ул. Втора 2');
+  await expect(page.locator('main')).not.toContainText('ул. Първа 1');
+
+  const number = await confirmOrder(page);
+  const { data } = await testDb().from('orders').select('shipping_address').eq('order_number', number).single();
+  expect(data?.shipping_address).toMatchObject({ street_address: 'ул. Втора 2' });
+});
+
 test('switching a guest to login after going back from review does not leave a review that cannot be submitted', async ({ page }) => {
   const orderRequests: string[] = [];
   page.on('request', (request) => {
@@ -370,6 +399,8 @@ test('a guest who confirmed an address, went back and signs in to an account wit
   await signInInline(page, email);
 
   // The saved list does not take over: the typed address is still the delivery.
+  // Waiting for the form's own "back" link means the saved addresses have loaded.
+  await expect(page.getByRole('button', { name: '← Назад към запазените адреси' })).toBeVisible();
   await expect(page.getByRole('button', { name: '+ Добави нов адрес' })).toBeHidden();
   await expect(field(page, 'Адрес (улица, номер)')).toHaveValue(defaultRecipient.street);
   await expect(page.getByText('ул. Първа 1')).toBeHidden();

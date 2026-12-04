@@ -102,9 +102,12 @@ export async function fillOneTimeOrder(
     await addNewAddress.click();
   }
 
-  await fillField(page, 'Име на получател', recipient.firstName);
-  await fillField(page, 'Фамилия на получател', recipient.lastName);
-  await fillField(page, 'Телефон', recipient.phone, isGuest ? 1 : 0);
+  // A guest's recipient is the contact, so only logged-in customers fill the recipient fields.
+  if (!isGuest) {
+    await fillField(page, 'Име на получател', recipient.firstName);
+    await fillField(page, 'Фамилия на получател', recipient.lastName);
+    await fillField(page, 'Телефон', recipient.phone, 0);
+  }
   await fillField(page, 'Град', recipient.city);
   await fillField(page, 'Пощенски код', recipient.postalCode);
   await fillField(page, 'Адрес (улица, номер)', recipient.street);

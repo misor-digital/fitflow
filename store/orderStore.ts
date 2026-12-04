@@ -37,6 +37,13 @@ interface OrderStore extends OrderUserInput {
   newAddressFormOpen: boolean;
   setNewAddressFormOpen: (open: boolean) => void;
 
+  // The saved address the customer last chose in the saved list. Kept apart
+  // from `selectedAddressId` (the active delivery, cleared while the
+  // new-address form is open) so that going back to the list, even after a
+  // reload, comes back to the customer's choice and not to the default.
+  lastSavedAddressId: string | null;
+  setLastSavedAddressId: (id: string | null) => void;
+
   // True only while the details the review page shows were confirmed with
   // "Напред" on /order. Any later change to the box, the answers or the
   // delivery details clears it, so /order/confirm is reachable only with
@@ -127,6 +134,8 @@ export const useOrderStore = create<OrderStore>()(
       detailsConfirmed: false,
       newAddressFormOpen: false,
       setNewAddressFormOpen: (open) => set({ newAddressFormOpen: open }),
+      lastSavedAddressId: null,
+      setLastSavedAddressId: (id) => set({ lastSavedAddressId: id }),
       setDetailsConfirmed: (confirmed) => set({ detailsConfirmed: confirmed }),
 
       // Step 1: Box Selection
@@ -225,6 +234,7 @@ export const useOrderStore = create<OrderStore>()(
           currentStep: 1 as OrderStep,
           detailsConfirmed: false,
           newAddressFormOpen: false,
+          lastSavedAddressId: null,
         }),
       };
     },

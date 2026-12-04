@@ -74,8 +74,9 @@ automat**. Mark the Speedy cases blocked if the widget cannot be used safely.
 
 1. Open `/order`, select a one-time box. For premium, select upper and lower
    clothing sizes. Select a dietary option.
-2. Continue as guest. Enter invented purchaser details and a *different*
-   recipient name and phone. Enter a delivery note and the selected address or
+2. Continue as guest. Enter invented purchaser details. Tick "Получателят е друг
+   човек" and enter a *different* recipient name and phone (the three recipient
+   fields start empty). Enter a delivery note and the selected address or
    pickup point.
 3. Continue to review. Check box, the "Хранителни ограничения" card (premium:
    "Хранителни ограничения и размери", with sizes; standard: no sizes row),
@@ -108,7 +109,19 @@ Additional checks:
   адрес`, a saved card, the guest/login choice, the box or an answer) and then
   use the browser's Forward: you land on `/order` instead of review. Leaving
   `+ Добави нов адрес` with `← Назад към запазените адреси` restores the saved
-  address; "Напред" then shows it on review.
+  address; "Напред" then shows it on review. A non-default saved address that
+  was confirmed, then `+ Добави нов адрес` and a reload: `← Назад към
+  запазените адреси` and "Напред" show that address on review, not the default.
+- [ ] Guest, checkbox "Получателят е друг човек" left unticked (the default):
+  the address, Speedy office and Speedy automat cards show no "Име на
+  получател", "Фамилия на получател" or second "Телефон" field. The review and
+  the saved order (`shipping_address` first and last name and phone) use the
+  purchaser's name and phone, also after changing the purchaser's name or
+  phone while typing. Tick it, type a different recipient and untick it: the
+  review and the saved order use the purchaser again. Tick it, enter a
+  different recipient, go to review and back (or reload): it is ticked with
+  the recipient filled in. A logged-in customer's address form still shows
+  the three recipient fields with no checkbox.
 - [ ] Enter invalid or missing required contact/address fields: inline errors
   appear and the order is not submitted. Correct them and retry.
 - [ ] On review, edit delivery details and return: the changed values appear

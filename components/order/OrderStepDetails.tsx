@@ -158,20 +158,20 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
   const [speedyOffice, setSpeedyOfficeLocal] = useState<SpeedyOfficeSelection | null>(store.speedyOffice);
   const [officeError, setOfficeError] = useState<string | null>(null);
 
-  // Track whether the guest has directly edited the address name/phone fields.
-  // When untouched, these are auto-synced from the contact section above.
-  const addressNameTouched = useRef(
-    // A recipient that already differs from the contact (restored from the
-    // store after a reload or coming back from the review page) is kept.
-    // Compared trimmed: "Напред" saves the contact trimmed but the recipient
-    // as typed, so a stray space alone is not a different recipient.
-    !!(store.address.firstName.trim() || store.address.lastName.trim())
-      && (store.address.firstName.trim() !== store.firstName.trim()
-        || store.address.lastName.trim() !== store.lastName.trim()),
-  );
-  const addressPhoneTouched = useRef(
-    !!store.address.phone.trim() && store.address.phone.trim() !== store.phone.trim(),
-  );
+  // Guest only: "Получателят е друг човек". Unticked, the recipient name and
+  // phone are the contact's and stay equal to them; ticked, the recipient
+  // fields are shown and edited independently. It is not stored: a recipient
+  // that already differs from the contact (restored from the store after a
+  // reload or coming back from the review page) opens it ticked. Compared
+  // trimmed: "Напред" saves the contact trimmed, so a stray space alone is not
+  // a different recipient.
+  const [recipientIsOther, setRecipientIsOther] = useState(() => {
+    const differs = (recipient: string, contact: string) =>
+      !!recipient.trim() && recipient.trim() !== contact.trim();
+    return differs(store.address.firstName, store.firstName)
+      || differs(store.address.lastName, store.lastName)
+      || differs(store.address.phone, store.phone);
+  });
 
   // Validation state
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
@@ -193,11 +193,15 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
           const addrs: SavedAddress[] = data.addresses || [];
           setSavedAddresses(addrs);
 
-          // Pre-select default address if none selected yet
+          // Pre-select the saved address the customer chose last (it survives
+          // the new-address form and a reload) if it still exists, otherwise
+          // the default address, when none is selected yet
+          const lastChosenId = useOrderStore.getState().lastSavedAddressId;
           setSelectedAddressId((prev) => {
             if (!prev && addrs.length > 0) {
+              const lastChosen = lastChosenId ? addrs.find(a => a.id === lastChosenId) : undefined;
               const defaultAddr = addrs.find(a => a.is_default) || addrs[0];
-              return defaultAddr.id;
+              return (lastChosen ?? defaultAddr).id;
             }
             return prev;
           });
@@ -236,28 +240,21 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
     }
   }, [isAuthenticated, user, conversionToken]);
 
-  // Guest flow: sync contact name/phone into the address recipient fields
-  // as the user types, so they don't have to enter the same info twice.
-  // Stops syncing once the address field has been directly edited.
+  // Guest flow, recipient is the contact: keep the (hidden) recipient name and
+  // phone equal to the contact's as the customer types. Local state only; the
+  // contact change handler mirrors typing to the store.
   useEffect(() => {
-    if (!isAuthenticated && isGuest) {
-      setAddressLocal(prev => {
-        const next = { ...prev };
-        if (!addressNameTouched.current) {
-          next.firstName = firstName;
-          next.lastName = lastName;
-        }
-        if (!addressPhoneTouched.current) next.phone = phone;
-        return next;
-      });
+    if (!isAuthenticated && isGuest && !recipientIsOther) {
+      setAddressLocal(prev => (
+        prev.firstName === firstName && prev.lastName === lastName && prev.phone === phone
+          ? prev
+          : { ...prev, firstName, lastName, phone }
+      ));
     }
-  }, [isAuthenticated, isGuest, firstName, lastName, phone]);
+  }, [isAuthenticated, isGuest, recipientIsOther, firstName, lastName, phone]);
 
   // Address field change handler
   const handleAddressChange = useCallback((field: keyof AddressInput, value: string) => {
-    // Mark address name/phone as directly edited so auto-sync stops
-    if (field === 'firstName' || field === 'lastName') addressNameTouched.current = true;
-    if (field === 'phone') addressPhoneTouched.current = true;
     setAddressLocal(prev => ({ ...prev, [field]: value }));
     // Save while typing so the value survives unmounts and reloads. A draft
     // edit means the delivery is no longer the saved address that was chosen
@@ -326,6 +323,7 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
     const s = useOrderStore.getState();
     s.setDeliveryMethod(saved.delivery_method);
     s.setSelectedAddressId(saved.id);
+    s.setLastSavedAddressId(saved.id);
     s.setAddress({
       firstName: saved.first_name,
       lastName: saved.last_name,
@@ -349,7 +347,9 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
   // but the delivery the customer confirmed earlier is no longer what is shown.
   const handleSavedAddressSelect = useCallback((id: string) => {
     setSelectedAddressId(id);
-    useOrderStore.getState().setDetailsConfirmed(false);
+    const s = useOrderStore.getState();
+    s.setLastSavedAddressId(id);
+    s.setDetailsConfirmed(false);
   }, []);
 
   // Open the new-address form: the store now describes the draft the form
@@ -400,20 +400,39 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
       field === 'phone' ? value : s.phone,
     );
 
-    // Mirror the guest auto-sync of the recipient name/phone (the effect above
-    // only updates local state) so the stored address matches what is shown.
-    if (!isAuthenticated && isGuest) {
-      if ((field === 'firstName' || field === 'lastName') && !addressNameTouched.current) {
+    // Mirror the recipient name/phone (the effect above only updates local
+    // state) while the recipient is the contact, so the stored address matches.
+    if (!isAuthenticated && isGuest && !recipientIsOther) {
+      if (field === 'firstName' || field === 'lastName' || field === 'phone') {
         s.setAddress({ [field]: value });
       }
-      if (field === 'phone' && !addressPhoneTouched.current) {
-        s.setAddress({ phone: value });
-      }
     }
-  }, [isAuthenticated, isGuest]);
+  }, [isAuthenticated, isGuest, recipientIsOther]);
 
-  // Validate contact info (guest only)
-  const validateContactInfo = useCallback((): boolean => {
+  // "Получателят е друг човек" (guest). Ticking starts the recipient fields
+  // empty; unticking puts the contact name and phone back as the recipient.
+  const handleRecipientToggle = useCallback((other: boolean) => {
+    setRecipientIsOther(other);
+    const s = useOrderStore.getState();
+    const recipient = other
+      ? { firstName: '', lastName: '', phone: '' }
+      : { firstName, lastName, phone };
+    setAddressLocal(prev => ({ ...prev, ...recipient }));
+    s.setAddress(recipient);
+    // Errors shown for the recipient fields do not apply once they are hidden
+    setAddressErrors(prev => {
+      const next = { ...prev };
+      delete next.firstName;
+      delete next.lastName;
+      delete next.phone;
+      return next;
+    });
+  }, [firstName, lastName, phone]);
+
+  // Validate contact info (guest only). `recipientErrors` are errors reported
+  // for the recipient name/phone while those fields are hidden (the recipient
+  // is the contact): they are shown under the matching contact field.
+  const validateContactInfo = useCallback((recipientErrors: Record<string, string> = {}): boolean => {
     const errors: Record<string, string> = {};
 
     if (!firstName.trim() || firstName.trim().length < 2) {
@@ -433,31 +452,39 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
       errors.phone = 'Телефонният номер е задължителен';
     }
 
+    for (const key of ['firstName', 'lastName', 'phone']) {
+      if (!errors[key] && recipientErrors[key]) errors[key] = recipientErrors[key];
+    }
+
     setContactErrors(errors);
     return Object.keys(errors).length === 0;
   }, [firstName, lastName, email, phone]);
 
-  // Validate address form
-  const validateAddressForm = useCallback((): boolean => {
-    const result = validateAddress(address);
+  // Validation errors of an address, by field (empty when valid)
+  const getAddressErrors = (addr: AddressInput): Record<string, string> => {
+    const result = validateAddress(addr);
     if (!result.valid) {
       const errors: Record<string, string> = {};
       result.errors.forEach(e => {
         errors[e.field] = e.message;
       });
-      setAddressErrors(errors);
-      return false;
+      return errors;
     }
 
     // Also check delivery notes length
-    if (address.deliveryNotes.length > 500) {
-      setAddressErrors({ deliveryNotes: 'Бележките не могат да надвишават 500 символа' });
-      return false;
+    if (addr.deliveryNotes.length > 500) {
+      return { deliveryNotes: 'Бележките не могат да надвишават 500 символа' };
     }
 
-    setAddressErrors({});
-    return true;
-  }, [address]);
+    return {};
+  };
+
+  // Validate address form
+  const validateAddressForm = (): boolean => {
+    const errors = getAddressErrors(address);
+    setAddressErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
 
   const handleContinue = () => {
     setHasAttemptedSubmit(true);
@@ -516,10 +543,33 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
       return;
     }
 
+    // Guest whose recipient is the contact: the recipient name/phone are the
+    // (trimmed) contact values, so the saved order has equal customer and
+    // recipient names. Recipient errors then belong to the contact fields.
+    const recipientIsContact = !isAuthenticated && isGuest && !recipientIsOther;
+    const effectiveAddress: AddressInput = recipientIsContact
+      ? { ...address, firstName: firstName.trim(), lastName: lastName.trim(), phone: phone.trim() }
+      : address;
+    // Splits validation errors into those shown under the address fields and
+    // those of the hidden recipient fields (shown under the contact fields).
+    const splitRecipientErrors = (errors: Record<string, string>) => {
+      const shown: Record<string, string> = {};
+      const hidden: Record<string, string> = {};
+      for (const [key, message] of Object.entries(errors)) {
+        if (recipientIsContact && (key === 'firstName' || key === 'lastName' || key === 'phone')) {
+          hidden[key] = message;
+        } else {
+          shown[key] = message;
+        }
+      }
+      return { shown, hidden };
+    };
+
     // --- SPEEDY OFFICE / AUTOMAT DELIVERY ---
     if (deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') {
       // Validate office selection + required fields (firstName, lastName, phone)
-      const officeResult = validateSpeedyOffice(address, speedyOffice);
+      const officeResult = validateSpeedyOffice(effectiveAddress, speedyOffice);
+      let hiddenErrors: Record<string, string> = {};
       if (!officeResult.valid) {
         const errors: Record<string, string> = {};
         officeResult.errors.forEach(e => {
@@ -529,14 +579,16 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
             errors[e.field] = e.message;
           }
         });
-        setAddressErrors(errors);
-        return;
+        const { shown, hidden } = splitRecipientErrors(errors);
+        hiddenErrors = hidden;
+        setAddressErrors(shown);
       }
 
-      // Guest: also validate contact info
+      // Guest: also validate contact info (showing the hidden recipient errors with it)
+      const contactValid = !isAuthenticated && isGuest ? validateContactInfo(hiddenErrors) : true;
+      if (!officeResult.valid || !contactValid) return;
+
       if (!isAuthenticated && isGuest) {
-        const contactValid = validateContactInfo();
-        if (!contactValid) return;
         store.setGuestMode(true);
         store.setContactInfo(...resolveContact());
       } else if (isAdminGuestConversion) {
@@ -551,7 +603,7 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
       store.setDeliveryMethod(deliveryMethod);
       store.setSpeedyOffice(speedyOffice);
       store.setSelectedAddressId(null);
-      store.setAddress(address);
+      store.setAddress(effectiveAddress);
       advanceToNext();
       return;
     }
@@ -559,16 +611,17 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
     // --- ADDRESS DELIVERY (existing logic) ---
     if (!isAuthenticated && isGuest) {
       // Branch B: Guest checkout
-      const contactValid = validateContactInfo();
-      const addressValid = validateAddressForm();
-      if (!contactValid || !addressValid) return;
+      const { shown, hidden } = splitRecipientErrors(getAddressErrors(effectiveAddress));
+      setAddressErrors(shown);
+      const contactValid = validateContactInfo(hidden);
+      if (!contactValid || Object.keys(shown).length > 0) return;
 
       store.setGuestMode(true);
       store.setContactInfo(...resolveContact());
       store.setSelectedAddressId(null);
       store.setDeliveryMethod('address');
       store.setSpeedyOffice(null);
-      store.setAddress(address);
+      store.setAddress(effectiveAddress);
       advanceToNext();
     } else if (isAdminGuestConversion) {
       // Admin converting without account → guest order with customer's info
@@ -647,14 +700,36 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
     );
   };
 
+  // Guest: the recipient name and phone are the contact's unless the customer
+  // ticks "Получателят е друг човек" (the other branches always show them).
+  const isGuestForm = !isAuthenticated && isGuest;
+  const showRecipientFields = !isGuestForm || recipientIsOther;
+
+  const renderRecipientToggle = () => (
+    <label className="flex items-center gap-3 cursor-pointer text-sm sm:text-base font-semibold text-[var(--color-brand-navy)]">
+      <input
+        type="checkbox"
+        checked={recipientIsOther}
+        onChange={(e) => handleRecipientToggle(e.target.checked)}
+        className="h-5 w-5 accent-[var(--color-brand-orange)]"
+      />
+      Получателят е друг човек
+    </label>
+  );
+
   // Speedy office delivery form
   const renderOfficeForm = () => (
     <div className="space-y-3 sm:space-y-4">
-      {/* Name + Phone (required for Speedy) */}
-      {renderField('Име на получател', 'firstName', address.firstName, (v) => handleAddressChange('firstName', v), true, addressErrors)}
-      {renderField('Фамилия на получател', 'lastName', address.lastName, (v) => handleAddressChange('lastName', v), true, addressErrors)}
-      {renderField('Телефон', 'phone', address.phone, (v) => handleAddressChange('phone', v), true, addressErrors, 'tel')}
+      {isGuestForm && renderRecipientToggle()}
 
+      {/* Name + Phone (required for Speedy) */}
+      {showRecipientFields && (
+        <>
+          {renderField('Име на получател', 'firstName', address.firstName, (v) => handleAddressChange('firstName', v), true, addressErrors)}
+          {renderField('Фамилия на получател', 'lastName', address.lastName, (v) => handleAddressChange('lastName', v), true, addressErrors)}
+          {renderField('Телефон', 'phone', address.phone, (v) => handleAddressChange('phone', v), true, addressErrors, 'tel')}
+        </>
+      )}
       {/* Speedy Office Widget */}
       <div>
         <label className="block text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-1.5">
@@ -677,9 +752,14 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
   // Address form fields
   const renderAddressForm = () => (
     <div className="space-y-3 sm:space-y-4">
-      {renderField('Име на получател', 'firstName', address.firstName, (v) => handleAddressChange('firstName', v), true, addressErrors)}
-      {renderField('Фамилия на получател', 'lastName', address.lastName, (v) => handleAddressChange('lastName', v), true, addressErrors)}
-      {renderField('Телефон', 'phone', address.phone, (v) => handleAddressChange('phone', v), true, addressErrors, 'tel')}
+      {isGuestForm && renderRecipientToggle()}
+      {showRecipientFields && (
+        <>
+          {renderField('Име на получател', 'firstName', address.firstName, (v) => handleAddressChange('firstName', v), true, addressErrors)}
+          {renderField('Фамилия на получател', 'lastName', address.lastName, (v) => handleAddressChange('lastName', v), true, addressErrors)}
+          {renderField('Телефон', 'phone', address.phone, (v) => handleAddressChange('phone', v), true, addressErrors, 'tel')}
+        </>
+      )}
       <div className="grid grid-cols-2 gap-3 sm:gap-4">
         {renderField('Град', 'city', address.city, (v) => handleAddressChange('city', v), true, addressErrors)}
         {renderField('Пощенски код', 'postalCode', address.postalCode, (v) => handleAddressChange('postalCode', v), true, addressErrors, 'text', '1000')}

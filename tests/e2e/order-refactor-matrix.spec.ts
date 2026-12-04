@@ -145,6 +145,8 @@ async function fillDetails(page: Page, delivery: Delivery, guestEmail?: string) 
   }).click();
   const addNew = page.getByRole('button', { name: '+ Добави нов адрес' });
   if (await addNew.isVisible()) await addNew.click();
+  // A guest's recipient is the contact unless the checkbox is ticked.
+  if (guestEmail) await page.getByLabel('Получателят е друг човек').check();
   await field(page, 'Име на получател').fill('Друга');
   await field(page, 'Фамилия на получател').fill('Получателка');
   await field(page, 'Телефон', guestEmail ? 1 : 0).fill('0888999888');
