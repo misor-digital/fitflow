@@ -61,11 +61,11 @@ async function fillField(page: Page, label: string, value: string, nth = 0) {
 /**
  * Goes through the order steps for a one-time standard box delivered to an
  * address, and stops on the confirmation step. Pass `guestEmail` when no one
- * is logged in.
+ * is logged in, and `notes` to type order notes before continuing.
  */
 export async function fillOneTimeOrder(
   page: Page,
-  options: { guestEmail?: string; recipient?: Recipient } = {},
+  options: { guestEmail?: string; recipient?: Recipient; notes?: string } = {},
 ) {
   const recipient = options.recipient ?? defaultRecipient;
   const isGuest = Boolean(options.guestEmail);
@@ -111,6 +111,7 @@ export async function fillOneTimeOrder(
   await fillField(page, 'Град', recipient.city);
   await fillField(page, 'Пощенски код', recipient.postalCode);
   await fillField(page, 'Адрес (улица, номер)', recipient.street);
+  if (options.notes !== undefined) await fillField(page, 'Бележки към поръчката', options.notes);
   await page.getByRole('button', { name: 'Напред' }).click();
 
   await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
 import { useOrderStore } from '@/store/orderStore';
 import { useAuthStore } from '@/store/authStore';
 import {
@@ -30,6 +30,11 @@ interface OrderStepDetailsProps {
    * section still validates and shows its own errors.
    */
   onCheck?: () => boolean;
+  /**
+   * Optional content shown just above the "Назад"/"Напред" buttons in every
+   * branch that has a "Напред" button (e.g. the order notes field).
+   */
+  beforeNav?: ReactNode;
 }
 
 /** Saved address shape from API */
@@ -76,7 +81,7 @@ function addressMethodLabel(method: SavedAddress['delivery_method']): string {
   return 'До адрес';
 }
 
-export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepDetailsProps) {
+export default function OrderStepDetails({ onNext, onBack, onCheck, beforeNav }: OrderStepDetailsProps) {
   const store = useOrderStore();
   const { user } = useAuthStore();
   const isAuthenticated = !!user;
@@ -809,6 +814,7 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
               </h3>
               {(deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') ? renderOfficeForm() : renderAddressForm()}
             </div>
+            {beforeNav && <div className="mt-6">{beforeNav}</div>}
 
             {/* Navigation buttons */}
             <div className="flex gap-2 sm:gap-4 justify-center mt-6 sm:mt-8">
@@ -883,6 +889,7 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
             {(deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') ? renderOfficeForm() : renderAddressForm()}
           </div>
         </div>
+        {beforeNav && <div className="mt-6">{beforeNav}</div>}
 
         {/* Navigation buttons */}
         <div className="flex gap-2 sm:gap-4 justify-center mt-6 sm:mt-8">
@@ -1001,6 +1008,9 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
             onBack={onBack}
           />
         )}
+
+        {/* Order notes (guest form only; the login tab has no "Напред") */}
+        {isGuest && beforeNav && <div className="mt-6 sm:mt-8">{beforeNav}</div>}
 
         {/* Navigation */}
         {isGuest && (
@@ -1210,6 +1220,8 @@ export default function OrderStepDetails({ onNext, onBack, onCheck }: OrderStepD
           </div>
         </div>
       )}
+
+      {beforeNav && <div className="mt-6 sm:mt-8">{beforeNav}</div>}
 
       {/* Navigation */}
       {addressErrors.address && <p role="alert" className="text-red-500 mt-4">{addressErrors.address}</p>}

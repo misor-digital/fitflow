@@ -134,7 +134,6 @@ export default function OrderThankYou() {
       dietary_other: s.dietaryOther,
       size_upper: s.sizeUpper,
       size_lower: s.sizeLower,
-      additional_notes: s.additionalNotes,
     };
   };
 
@@ -356,6 +355,7 @@ export default function OrderThankYou() {
           boxType={orderInfo.boxType}
           initialValues={buildInitialValues()}
           catalogOptions={catalogOptions}
+          showNotes={false}
           onSave={handleSavePersonalization}
           onSuccess={handleGoHome}
           onClose={() => setShowPrefsModal(false)}

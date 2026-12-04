@@ -132,7 +132,7 @@ async function chooseBox(page: Page, box: Box, authenticated: boolean, dietaryOt
   await loaded;
 }
 
-async function fillDetails(page: Page, delivery: Delivery, guestEmail?: string) {
+async function fillDetails(page: Page, delivery: Delivery, guestEmail?: string, notes?: string) {
   if (guestEmail) {
     await page.getByRole('button', { name: 'Продължи като гост' }).click();
     await field(page, 'Име').fill(defaultRecipient.firstName);
@@ -165,6 +165,7 @@ async function fillDetails(page: Page, delivery: Delivery, guestEmail?: string) 
     await expect(page.getByText('Тестов пункт', { exact: true })).toBeVisible();
   }
   await field(page, 'Бележки за доставка').fill('Позвънете преди доставка');
+  if (notes !== undefined) await field(page, 'Бележки към поръчката').fill(notes);
   await page.getByRole('button', { name: 'Напред', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Преглед на поръчката' })).toBeVisible();
 }
@@ -195,17 +196,24 @@ for (const authenticated of [false, true]) {
   }
 }
 
-test('subscription thank-you personalization saves to the customer subscription', async ({ page }) => {
+test('subscription thank-you personalization saves to the customer subscription and keeps the order notes', async ({ page }) => {
     const account = await newCustomer(page);
+    const notes = 'Моля, без шумно звънене на вратата.';
     await chooseBox(page, 'monthly-premium', true);
-    await fillDetails(page, 'address');
+    await fillDetails(page, 'address', undefined, notes);
+    await expect(page.getByRole('heading', { name: 'Бележки към поръчката', exact: true })).toBeVisible();
+    await expect(page.getByText(notes)).toBeVisible();
     const created = page.waitForResponse((response) =>
       new URL(response.url()).pathname === '/api/subscription' && response.request().method() === 'POST');
     await page.getByRole('button', { name: 'Потвърждавам поръчката' }).click();
     const response = await created;
     expect(response.status()).toBe(201);
     const { subscription } = await response.json();
+    const { data: stored } = await testDb().from('subscriptions')
+      .select('additional_notes,wants_personalization').eq('id', subscription.id).single();
+    expect(stored).toMatchObject({ additional_notes: notes, wants_personalization: false });
     await page.getByRole('button', { name: /персонализирай/ }).click();
+    await expect(page.getByRole('button', { name: 'Допълнителни бележки' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Хранителен режим' }).click();
     await page.getByRole('button', { name: 'Веган', exact: true }).click();
     await page.getByRole('button', { name: 'Размери' }).click();
@@ -216,8 +224,41 @@ test('subscription thank-you personalization saves to the customer subscription'
     await page.getByRole('button', { name: 'Запази', exact: true }).click();
     expect((await saved).status()).toBe(200);
     const { data } = await testDb().from('subscriptions')
-      .select('user_id,dietary,size_upper,size_lower').eq('id', subscription.id).single();
-    expect(data).toMatchObject({ user_id: account.id, dietary: ['vegan'], size_upper: 'XS', size_lower: 'XL' });
+      .select('user_id,dietary,size_upper,size_lower,additional_notes').eq('id', subscription.id).single();
+    expect(data).toMatchObject({
+      user_id: account.id, dietary: ['vegan'], size_upper: 'XS', size_lower: 'XL', additional_notes: notes,
+    });
+});
+
+test('a subscription with more than 500 characters of notes is rejected, 500 are accepted', async ({ page }) => {
+    await newCustomer(page);
+    await chooseBox(page, 'monthly-standard', true);
+    await fillDetails(page, 'address', undefined, 'а'.repeat(500));
+    // Rewrites the request as if the browser's 500-character limit was bypassed.
+    let tooLong = true;
+    await page.route('**/api/subscription', async (route) => {
+      if (route.request().method() !== 'POST' || !tooLong) return route.continue();
+      const body = route.request().postDataJSON();
+      body.preferences.additionalNotes = 'а'.repeat(501);
+      await route.continue({ postData: JSON.stringify(body) });
+    });
+    const rejected = page.waitForResponse((r) =>
+      new URL(r.url()).pathname === '/api/subscription' && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Потвърждавам поръчката' }).click();
+    const first = await rejected;
+    expect(first.status()).toBe(400);
+    expect((await first.json()).error).toBe('Бележките са прекалено дълги.');
+    await expect(page.getByText('Бележките са прекалено дълги.')).toBeVisible();
+
+    tooLong = false;
+    const accepted = page.waitForResponse((r) =>
+      new URL(r.url()).pathname === '/api/subscription' && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Потвърждавам поръчката' }).click();
+    const second = await accepted;
+    expect(second.status()).toBe(201);
+    const { subscription } = await second.json();
+    const { data } = await testDb().from('subscriptions').select('additional_notes').eq('id', subscription.id).single();
+    expect(data!.additional_notes).toBe('а'.repeat(500));
 });
 
 test('stale subscription promo can be removed and retried without duplicate addresses', async ({ page }) => {

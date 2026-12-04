@@ -77,17 +77,31 @@ automat**. Mark the Speedy cases blocked if the widget cannot be used safely.
 2. Continue as guest. Enter invented purchaser details. Tick "Получателят е друг
    човек" and enter a *different* recipient name and phone (the three recipient
    fields start empty). Enter a delivery note and the selected address or
-   pickup point.
+   pickup point. Just above "Назад"/"Напред" type order notes in
+   "Бележки към поръчката" (max 500 characters; the counter under the field
+   shows `<n>/500` and typing stops at 500).
 3. Continue to review. Check box, the "Хранителни ограничения" card (premium:
    "Хранителни ограничения и размери", with sizes; standard: no sizes row),
+   the "Бележки към поръчката" card right after it (it shows the typed text,
+   has no "Редактирай" button and is absent when no notes were typed),
    purchaser, actual
-   recipient, delivery destination, notes, delivery fee and total. Confirm.
+   recipient, delivery destination, delivery note, delivery fee and total. Confirm.
 4. Expect a thank-you page with an order number. Check the local order record:
    it is a one-time order, has no customer account, and matches the reviewed
-   recipient, destination, note, delivery method and amounts.
+   recipient, destination, delivery note, order notes (`additional_notes`),
+   delivery method and amounts. With no sports, colours or flavours,
+   `wants_personalization` is false even though notes were entered.
 
 Additional checks:
 
+- [ ] Order notes: reload `/order` after typing them: the text is still in the
+  field. After review, go back, change the notes and use the browser's
+  Forward (or open `/order/confirm`): you land on `/order`; "Напред" then shows
+  the new text on review. The field is shown to guests, to logged-in customers
+  (also with saved addresses) and to staff ordering a subscription for a
+  customer (once the customer is set), and not for a revealed box. A notes
+  text of more than 500 characters sent to the API is rejected with
+  "Бележките са прекалено дълги." and no order is created.
 - [ ] On a fresh visit, leave the premium upper or lower size unselected: delivery
   details must not become available until both are chosen.
 - [ ] On a fresh visit, leave dietary selection empty, then select `Други`
@@ -194,8 +208,12 @@ For a new guest one-time order, a signed-in customer's one-time order, and a
 subscription (include a premium case):
 
 1. On the success page, open the personalization action. Change dietary
-   preferences and, where offered, sports, colors, flavors or notes. For a
-   premium box also change both sizes.
+   preferences and, where offered, sports, colors or flavors. For a
+   premium box also change both sizes. The popup has no "Допълнителни бележки"
+   section: the notes typed on `/order` stay as stored after saving (check
+   `additional_notes` on the order or subscription). Notes are still
+   editable in the account's subscription preferences (up to 1000
+   characters; clearing the field removes them).
 2. Save. Expect a success indication; inspect the corresponding order or
    subscription and confirm the values were saved to the correct record.
 3. Create another order, open the editor, make a change, then cancel. Confirm

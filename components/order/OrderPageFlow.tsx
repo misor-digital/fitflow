@@ -7,6 +7,7 @@ import { isPremiumBox } from '@/lib/catalog';
 import type { CatalogData, PricesMap, BoxTypeId } from '@/lib/catalog';
 import OrderStepBox from './OrderStepBox';
 import OrderStepDetails from './OrderStepDetails';
+import OrderNotesField from './OrderNotesField';
 import { SizeQuestion, DietaryQuestion } from './PersonalizationQuestions';
 
 interface OrderPageFlowProps {
@@ -292,6 +293,7 @@ export default function OrderPageFlow({
             onNext={handleNext}
             onCheck={checkQuestions}
             onBack={() => scrollTo(topRef)}
+            beforeNav={isRevealedBox ? undefined : <OrderNotesField />}
           />
         </section>
       )}

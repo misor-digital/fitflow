@@ -46,6 +46,9 @@ import type { SubscriptionWithDelivery } from '@/lib/subscription';
 const VALID_SUB_BOX_TYPES = new Set(['monthly-standard', 'monthly-premium']);
 const VALID_FREQUENCIES = new Set(['monthly', 'seasonal']);
 
+/** Longest order note accepted from the order page (same limit as POST /api/order). */
+const MAX_NOTES = 500;
+
 // ============================================================================
 // GET /api/subscription - List user's subscriptions
 // ============================================================================
@@ -172,6 +175,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     if (preferences?.additionalNotes !== undefined && typeof preferences.additionalNotes !== 'string') {
       return NextResponse.json({ error: 'Невалиден формат на бележките.' }, { status: 400 });
+    }
+    // Conversions of older records keep notes longer than the order page
+    // allows, so the limit applies only without a conversion token.
+    if (
+      !conversionToken &&
+      typeof preferences?.additionalNotes === 'string' &&
+      preferences.additionalNotes.length > MAX_NOTES
+    ) {
+      return NextResponse.json({ error: 'Бележките са прекалено дълги.' }, { status: 400 });
     }
 
     // Validate phone (required)
@@ -445,7 +457,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       colors: effectiveColors,
       flavors: effectiveFlavors,
       flavor_other: effectiveFlavorOther,
-      additional_notes: effectiveAdditionalNotes,
     });
 
     // ------------------------------------------------------------------

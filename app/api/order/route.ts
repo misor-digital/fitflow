@@ -36,7 +36,7 @@ import { getDeliveryFee } from '@/lib/delivery/pricing';
 const MAX_NAME = 200;
 const MAX_EMAIL = 254;
 const MAX_PHONE = 30;
-const MAX_NOTES = 2000;
+const MAX_NOTES = 500;
 const MAX_OTHER = 200;
 
 // Post-checkout personalization token lifetime (short-lived, single-use).
@@ -223,7 +223,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         { status: 400 },
       );
     }
+    // Conversions take their notes from the preorder record, so the limit for
+    // new notes only applies without a conversion token.
     if (
+      !conversionToken &&
       preferences?.additionalNotes &&
       typeof preferences.additionalNotes === 'string' &&
       preferences.additionalNotes.length > MAX_NOTES
@@ -491,7 +494,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       colors: effectivePreferences?.colors ?? null,
       flavors: effectivePreferences?.flavors ?? null,
       flavorOther: effectivePreferences?.flavorOther ?? null,
-      additionalNotes: effectivePreferences?.additionalNotes ?? null,
     });
 
     if (promoCode && !await validatePromoCode(promoCode, userId ?? undefined)) {

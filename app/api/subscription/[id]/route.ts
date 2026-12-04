@@ -331,6 +331,13 @@ export async function PATCH(
           );
         }
 
+        // Notes are only changed when the request carries the key (a string
+        // sets them, an explicit null clears them). Without it the stored
+        // notes stay, e.g. when the thank-you popup saves other preferences.
+        const additionalNotes = 'additional_notes' in prefs
+          ? (typeof prefs.additional_notes === 'string' ? prefs.additional_notes : null)
+          : sub.additional_notes;
+
         const prefsUpdate: SubscriptionPreferencesUpdate = {
           wants_personalization: deriveWantsPersonalizationSnake({
             sports: Array.isArray(prefs.sports) ? prefs.sports : null,
@@ -338,7 +345,6 @@ export async function PATCH(
             colors: Array.isArray(prefs.colors) ? prefs.colors : null,
             flavors: Array.isArray(prefs.flavors) ? prefs.flavors : null,
             flavor_other: typeof prefs.flavor_other === 'string' ? prefs.flavor_other : null,
-            additional_notes: typeof prefs.additional_notes === 'string' ? prefs.additional_notes : null,
           }),
           sports: Array.isArray(prefs.sports) ? prefs.sports : null,
           sport_other: typeof prefs.sport_other === 'string' ? prefs.sport_other : null,
@@ -349,7 +355,7 @@ export async function PATCH(
           dietary_other: typeof prefs.dietary_other === 'string' ? prefs.dietary_other : null,
           size_upper: typeof prefs.size_upper === 'string' ? prefs.size_upper : null,
           size_lower: typeof prefs.size_lower === 'string' ? prefs.size_lower : null,
-          additional_notes: typeof prefs.additional_notes === 'string' ? prefs.additional_notes : null,
+          additional_notes: additionalNotes,
         };
 
         const validation = validatePreferenceUpdate(prefsUpdate, sub.box_type);

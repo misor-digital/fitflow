@@ -26,7 +26,6 @@ export interface OrderPersonalizationUpdate {
   dietary_other: string | null;
   size_upper: string | null;
   size_lower: string | null;
-  additional_notes: string | null;
 }
 
 /**

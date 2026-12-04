@@ -102,7 +102,6 @@ export async function PATCH(
         colors: Array.isArray(prefs.colors) ? (prefs.colors as string[]) : null,
         flavors: Array.isArray(prefs.flavors) ? (prefs.flavors as string[]) : null,
         flavor_other: typeof prefs.flavor_other === 'string' ? prefs.flavor_other : null,
-        additional_notes: typeof prefs.additional_notes === 'string' ? prefs.additional_notes : null,
       }),
       sports: Array.isArray(prefs.sports) ? (prefs.sports as string[]) : null,
       sport_other: typeof prefs.sport_other === 'string' ? prefs.sport_other : null,
@@ -113,7 +112,6 @@ export async function PATCH(
       dietary_other: typeof prefs.dietary_other === 'string' ? prefs.dietary_other : null,
       size_upper: typeof prefs.size_upper === 'string' ? prefs.size_upper : null,
       size_lower: typeof prefs.size_lower === 'string' ? prefs.size_lower : null,
-      additional_notes: typeof prefs.additional_notes === 'string' ? prefs.additional_notes : null,
     };
 
     const validation = validatePreferenceUpdate(
@@ -128,7 +126,9 @@ export async function PATCH(
     }
 
     // ------------------------------------------------------------------
-    // Persist (clears the one-time token)
+    // Persist (clears the one-time token). Order notes are not part of this
+    // update: they are entered on the order page and stay as stored, even
+    // when a client sends `additional_notes`.
     // ------------------------------------------------------------------
     await updateOrderPersonalization(order.id, prefsUpdate);
 

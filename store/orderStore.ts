@@ -155,7 +155,8 @@ export const useOrderStore = create<OrderStore>()(
       setSizes: (upper, lower) => write({ sizeUpper: upper, sizeLower: lower }),
       setDietary: (dietary) => write({ dietary }),
       setDietaryOther: (other) => write({ dietaryOther: other }),
-      setAdditionalNotes: (notes) => set({ additionalNotes: notes }),
+      // The review page shows the notes, so a change has to be confirmed again.
+      setAdditionalNotes: (notes) => write({ additionalNotes: notes }),
 
       // Step 3: Identity & Address
       setGuestMode: (isGuest) => write({ isGuest }),

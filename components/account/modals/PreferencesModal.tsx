@@ -17,7 +17,11 @@ export interface PersonalizationPreferences {
   dietary_other: string | null;
   size_upper: string | null;
   size_lower: string | null;
-  additional_notes: string | null;
+  /**
+   * Left out when the modal does not offer notes (`showNotes={false}`), so a
+   * save never touches the stored notes.
+   */
+  additional_notes?: string | null;
 }
 
 /** Initial field values used to seed the form. */
@@ -39,6 +43,12 @@ interface PreferencesModalProps {
   boxType: string;
   initialValues: PersonalizationInitialValues;
   catalogOptions: CatalogData;
+  /**
+   * Show the "Допълнителни бележки" section and send the notes on save
+   * (default). The thank-you popup hides it: order notes are entered on the
+   * order page and a save there must not touch them.
+   */
+  showNotes?: boolean;
   /** Persists the preferences. Should throw on failure. */
   onSave: (preferences: PersonalizationPreferences) => Promise<void>;
   onSuccess: () => void;
@@ -49,6 +59,7 @@ export default function PreferencesModal({
   boxType,
   initialValues,
   catalogOptions,
+  showNotes = true,
   onSave,
   onSuccess,
   onClose,
@@ -122,7 +133,6 @@ export default function PreferencesModal({
           colors: colors.length > 0 ? colors : null,
           flavors: flavors.length > 0 ? flavors : null,
           flavor_other: flavorOther || null,
-          additional_notes: notes || null,
         }),
         sports: sports.length > 0 ? sports : null,
         sport_other: sportOther || null,
@@ -133,7 +143,7 @@ export default function PreferencesModal({
         dietary_other: dietaryOther || null,
         size_upper: sizeUpper || null,
         size_lower: sizeLower || null,
-        additional_notes: notes || null,
+        ...(showNotes ? { additional_notes: notes || null } : {}),
       };
 
       await onSave(preferences);
@@ -337,6 +347,7 @@ export default function PreferencesModal({
               )}
 
               {/* Notes Section */}
+              {showNotes && (
               <AccordionSection
                 title="Допълнителни бележки"
                 isOpen={expandedSection === 'notes'}
@@ -352,6 +363,7 @@ export default function PreferencesModal({
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-brand-orange)] focus:border-transparent resize-none"
                 />
               </AccordionSection>
+              )}
         </div>
 
         {/* Footer */}

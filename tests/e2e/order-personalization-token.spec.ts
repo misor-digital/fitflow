@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { test, expect } from './fixtures';
 import { testDb } from './helpers';
 
+/** Notes the seeded orders were created with (as if typed on the order page). */
+const SEEDED_NOTES = 'Бележка от поръчката';
+
 async function seedOrder(options: { status?: string; expired?: boolean; premium?: boolean } = {}) {
   const token = randomUUID();
   const { data, error } = await testDb().from('orders').insert({
@@ -17,6 +20,7 @@ async function seedOrder(options: { status?: string; expired?: boolean; premium?
     },
     wants_personalization: false,
     dietary: ['none'],
+    additional_notes: SEEDED_NOTES,
     size_upper: options.premium ? 'M' : null,
     size_lower: options.premium ? 'L' : null,
     personalization_token: token,
@@ -26,11 +30,12 @@ async function seedOrder(options: { status?: string; expired?: boolean; premium?
   return { id: data!.id, token };
 }
 
+// The popup never touches the order notes, even when a client sends the key.
 const preferences = {
   dietary: ['vegan'], sports: ['yoga'], additional_notes: 'Тестова бележка',
 };
 
-test('one-time personalization saves once and rejects reuse', async ({ page }) => {
+test('one-time personalization saves once and rejects reuse, keeping the order notes', async ({ page }) => {
   const order = await seedOrder();
   const payload = { action: 'update_preferences', token: order.token, preferences };
   const first = await page.request.patch(`/api/order/${order.id}`, { data: payload });
@@ -42,9 +47,19 @@ test('one-time personalization saves once and rejects reuse', async ({ page }) =
     .eq('id', order.id).single();
   expect(error).toBeNull();
   expect(data).toMatchObject({
-    dietary: ['vegan'], sports: ['yoga'], additional_notes: 'Тестова бележка',
+    dietary: ['vegan'], sports: ['yoga'], additional_notes: SEEDED_NOTES,
     wants_personalization: true, personalization_token: null,
   });
+});
+
+test('notes alone do not make the saved order personalized', async ({ page }) => {
+  const order = await seedOrder();
+  const response = await page.request.patch(`/api/order/${order.id}`, {
+    data: { action: 'update_preferences', token: order.token, preferences: { dietary: ['vegan'], additional_notes: 'Тестова бележка' } },
+  });
+  expect(response.status()).toBe(200);
+  const { data } = await testDb().from('orders').select('additional_notes,wants_personalization').eq('id', order.id).single();
+  expect(data).toMatchObject({ additional_notes: SEEDED_NOTES, wants_personalization: false });
 });
 
 for (const scenario of ['unknown', 'expired', 'other-order', 'delivered'] as const) {
@@ -84,14 +99,14 @@ for (const body of [null, [], 'invalid'] as const) {
 
 test('concurrent use of one token can update the order only once', async ({ page }) => {
   const order = await seedOrder();
-  const responses = await Promise.all(['Първа', 'Втора'].map((note) =>
+  const responses = await Promise.all([['fitness'], ['running']].map((sports) =>
     page.request.patch(`/api/order/${order.id}`, {
-      data: { action: 'update_preferences', token: order.token, preferences: { dietary: ['none'], additional_notes: note } },
+      data: { action: 'update_preferences', token: order.token, preferences: { dietary: ['none'], sports } },
     })));
   expect(responses.filter((response) => response.ok())).toHaveLength(1);
-  const { data, error } = await testDb().from('orders').select('additional_notes,personalization_token').eq('id', order.id).single();
+  const { data, error } = await testDb().from('orders').select('sports,personalization_token').eq('id', order.id).single();
   expect(error).toBeNull();
-  expect(['Първа', 'Втора']).toContain(data!.additional_notes);
+  expect([['fitness'], ['running']]).toContainEqual(data!.sports);
   expect(data!.personalization_token).toBeNull();
 });
 

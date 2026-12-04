@@ -214,6 +214,18 @@ export default function OrderStepConfirm({
         </div>
         )}
 
+        {/* Order notes (not offered for revealed boxes; no card without notes) */}
+        {!isRevealedBox && store.additionalNotes.trim() && (
+          <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg">
+            <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)] mb-3 sm:mb-4 border-b pb-2">
+              Бележки към поръчката
+            </h3>
+            <p className="text-sm sm:text-base text-gray-600 whitespace-pre-wrap break-words">
+              {store.additionalNotes}
+            </p>
+          </div>
+        )}
+
         {/* Delivery Data */}
         <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg">
           <div className="flex justify-between items-start mb-3 sm:mb-4 border-b pb-2">
