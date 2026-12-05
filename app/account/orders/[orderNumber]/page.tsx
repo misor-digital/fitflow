@@ -24,7 +24,6 @@ import { OrderPreferencesCard } from '@/components/account/OrderPreferencesCard'
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateLong } from '@/lib/utils/date';
 import { StatusTimeline } from '@/components/account/StatusTimeline';
-import { CancelRequestButton } from '@/components/account/CancelRequestButton';
 import OrderManagePanel from '@/components/order-manage/OrderManagePanel';
 import { buildOrderManageView } from '@/lib/order-edit/access';
 import type { OrderStatus } from '@/lib/supabase/types';
@@ -100,8 +99,6 @@ export default async function OrderDetailPage({
     order.order_type === 'subscription' && upcomingCycle?.delivery_date
       ? formatDateLong(upcomingCycle.delivery_date)
       : null;
-
-  const canCancel = statusKey === 'pending' || statusKey === 'confirmed';
 
   // Transform status history for the timeline component
   const timelineEntries = statusHistory.map((h) => ({
@@ -228,15 +225,8 @@ export default async function OrderDetailPage({
       {/* Preferences */}
       <OrderPreferencesCard rows={preferenceRows} />
 
-      {/* Changes while pending or confirmed */}
+      {/* Changes and cancellation while pending or confirmed */}
       <OrderManagePanel initialView={manageView} refreshOnChange />
-
-      {/* Cancel request */}
-      {canCancel && (
-        <div className="mb-6">
-          <CancelRequestButton orderNumber={order.order_number} />
-        </div>
-      )}
 
       {/* Shipping Address Card */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">

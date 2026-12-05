@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifySession } from '@/lib/auth/dal';
 import { ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
-import { updateOrderStatus, getOrderById, getOrderStatusHistory } from '@/lib/data';
+import { updateOrderStatus, getOrderById, getOrderStatusHistory, OrderStatusConflictError } from '@/lib/data';
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
 import type { OrderStatus } from '@/lib/supabase/types';
 import { isValidTransition, ALLOWED_TRANSITIONS } from '@/lib/order';
+import { cancelOrder } from '@/lib/order-edit/cancel';
+import { staffAuthor } from '@/lib/order-edit/service';
 
 // ============================================================================
 // PATCH /api/admin/order/:id/status - Update order status
@@ -54,12 +56,27 @@ export async function PATCH(
       );
     }
 
-    // 6. Perform update
+    // 6. Perform update. Cancellations also email the customer, release the
+    // promo code use and are refused while a waybill exists.
+    if (newStatus === 'cancelled') {
+      const result = await cancelOrder({ order, author: staffAuthor(session), notes: notes || null });
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: result.status });
+      }
+      return NextResponse.json({ success: true, order: result.order });
+    }
+
     const updated = await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
     revalidateDataTag(TAG_ORDERS);
 
     return NextResponse.json({ success: true, order: updated });
   } catch (err) {
+    if (err instanceof OrderStatusConflictError) {
+      return NextResponse.json(
+        { error: 'Статусът на поръчката беше променен междувременно. Презаредете страницата.' },
+        { status: 409 },
+      );
+    }
     console.error('Error updating order status:', err);
     return NextResponse.json(
       { error: 'Грешка при обновяване на статуса.' },

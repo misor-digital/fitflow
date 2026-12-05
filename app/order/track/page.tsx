@@ -49,6 +49,8 @@ function OrderTrackingContent() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [order, setOrder] = useState<TrackingOrder | null>(null);
+  // Decided at lookup, so the changes panel stays (with its message) after a cancellation.
+  const [canChange, setCanChange] = useState(false);
   const [rateLimited, setRateLimited] = useState(false);
 
   // Pre-fill order number from URL param (email NEVER pre-filled)
@@ -114,6 +116,7 @@ function OrderTrackingContent() {
       }
 
       setOrder(data.order);
+      setCanChange(data.order.status === 'pending' || data.order.status === 'confirmed');
     } catch {
       setError('Възникна грешка. Моля, опитайте отново.');
     } finally {
@@ -235,7 +238,7 @@ function OrderTrackingContent() {
         </div>
 
         {/* Changes (guest: unlocked with a one-time code) */}
-        {(order.status === 'pending' || order.status === 'confirmed') && (
+        {canChange && (
           <GuestOrderAccess
             orderNumber={order.orderNumber}
             email={email.trim()}

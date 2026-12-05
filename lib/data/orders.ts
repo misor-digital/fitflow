@@ -22,6 +22,7 @@ import {
 } from './promo';
 import { calculatePrice } from './catalog';
 import { equalsIgnoreCase, toExactIlikePattern } from '@/lib/utils/like-pattern';
+import { staleReservationBefore } from '@/lib/delivery/speedy/reservation';
 
 // ============================================================================
 // Write operations
@@ -62,8 +63,25 @@ export async function createOrder(data: OrderInsert): Promise<OrderRow> {
   return order;
 }
 
+/** The order was not in the expected state when the status was written. */
+export class OrderStatusConflictError extends Error {
+  constructor(message = 'The order changed before its status could be updated.') {
+    super(message);
+    this.name = 'OrderStatusConflictError';
+  }
+}
+
+export interface UpdateOrderStatusOptions {
+  /** Only write while no waybill exists or is being created (cancellations). */
+  requireNoShipment?: boolean;
+}
+
 /**
  * Update an order's status and record the transition in status history.
+ *
+ * The write only succeeds while the order still has the status that was read
+ * (and, with `requireNoShipment`, has no waybill); otherwise it throws
+ * OrderStatusConflictError and records nothing.
  *
  * The DB auto-trigger has been removed so history entries are managed exclusively
  * here, giving full control over `changed_by` and `notes`.
@@ -73,6 +91,7 @@ export async function updateOrderStatus(
   newStatus: OrderStatus,
   changedBy: string | null = null,
   notes: string | null = null,
+  options: UpdateOrderStatusOptions = {},
 ): Promise<OrderRow> {
   // 1. Fetch current order to get current status
   const { data: current, error: fetchError } = await supabaseAdmin
@@ -96,17 +115,27 @@ export async function updateOrderStatus(
     updatePayload.shipped_at = new Date().toISOString();
   }
 
-  // 3. Update the order status
-  const { data: updated, error: updateError } = await supabaseAdmin
+  // 3. Update the order status, only if nothing changed since it was read
+  let update = supabaseAdmin
     .from('orders')
     .update(updatePayload)
     .eq('id', orderId)
-    .select()
-    .single();
+    .eq('status', fromStatus);
 
-  if (updateError || !updated) {
+  if (options.requireNoShipment) {
+    update = update
+      .is('speedy_waybill_id', null)
+      .or(`speedy_shipment_started_at.is.null,speedy_shipment_started_at.lt."${staleReservationBefore()}"`);
+  }
+
+  const { data: updated, error: updateError } = await update.select().maybeSingle();
+
+  if (updateError) {
     console.error('Error updating order status:', updateError);
     throw new Error('Failed to update order status.');
+  }
+  if (!updated) {
+    throw new OrderStatusConflictError();
   }
 
   // 3. Record status transition in history

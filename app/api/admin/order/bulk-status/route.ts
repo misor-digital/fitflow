@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifySession } from '@/lib/auth/dal';
 import { ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
-import { getOrderById, updateOrderStatus } from '@/lib/data';
+import { getOrderById, updateOrderStatus, OrderStatusConflictError } from '@/lib/data';
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
 import type { OrderStatus } from '@/lib/supabase/types';
 import { isValidTransition, ALLOWED_TRANSITIONS } from '@/lib/order';
+import { cancelOrder } from '@/lib/order-edit/cancel';
+import { staffAuthor } from '@/lib/order-edit/service';
 
 // ============================================================================
 // PATCH /api/admin/order/bulk-status - Bulk update order statuses
@@ -58,10 +60,22 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
           continue;
         }
 
+        if (newStatus === 'cancelled') {
+          const result = await cancelOrder({ order, author: staffAuthor(session), notes: notes || null });
+          results.push(result.ok ? { id: orderId, success: true } : { id: orderId, success: false, error: result.error });
+          continue;
+        }
+
         await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
         results.push({ id: orderId, success: true });
-      } catch {
-        results.push({ id: orderId, success: false, error: 'Грешка при обновяване.' });
+      } catch (err) {
+        results.push({
+          id: orderId,
+          success: false,
+          error: err instanceof OrderStatusConflictError
+            ? 'Статусът беше променен междувременно.'
+            : 'Грешка при обновяване.',
+        });
       }
     }
 

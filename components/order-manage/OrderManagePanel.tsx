@@ -40,6 +40,9 @@ export default function OrderManagePanel({ initialView, refreshOnChange = false,
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [preview, setPreview] = useState<OrderEditPreview | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const resolveConfirm = useRef<((c: Confirmation) => void) | null>(null);
 
   const url = `/api/order/manage/${encodeURIComponent(view.orderNumber)}`;
@@ -100,9 +103,31 @@ export default function OrderManagePanel({ initialView, refreshOnChange = false,
     setOpen('preferences');
   }
 
+  async function cancelOrder() {
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const res = await fetch(`${url}/cancel`, { method: 'POST' });
+      const data = await readJson(res);
+      if (!res.ok) {
+        setCancelError((data.error as string) ?? 'Възникна грешка. Моля, опитайте отново.');
+        return;
+      }
+      const next = data.order as OrderManageView;
+      setConfirmCancel(false);
+      setView(next);
+      setMessage(data.message as string);
+      onChanged?.(next);
+      if (refreshOnChange) router.refresh();
+    } finally {
+      setCancelling(false);
+    }
+  }
+
   if (!view.canEdit) {
     return (
       <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 mb-6 text-sm text-gray-600">
+        {message && <p role="status" className="mb-2 text-green-700">{message}</p>}
         Поръчката е със статус „{view.statusLabel}“ и вече не може да се променя.
       </div>
     );
@@ -132,11 +157,20 @@ export default function OrderManagePanel({ initialView, refreshOnChange = false,
         >
           Промени доставката
         </button>
+        {view.canCancel && (
+          <button
+            type="button"
+            onClick={() => { setMessage(null); setCancelError(null); setConfirmCancel(true); }}
+            className="px-4 py-2 rounded-lg text-sm font-medium border border-red-200 text-red-600 hover:bg-red-50 transition-colors"
+          >
+            Откажи поръчката
+          </button>
+        )}
       </div>
 
       {view.deliveryLocked && (
         <p className="text-xs text-gray-500 mt-2">
-          За поръчката вече се подготвя товарителница, затова доставката не може да се променя.
+          За поръчката вече се подготвя товарителница, затова доставката не може да се променя и поръчката не може да се откаже оттук.
         </p>
       )}
 
@@ -179,6 +213,39 @@ export default function OrderManagePanel({ initialView, refreshOnChange = false,
           }}
           onClose={() => setOpen(null)}
         />
+      )}
+
+      {confirmCancel && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="cancel-order-title">
+          <div className="fixed inset-0 bg-black/50" onClick={() => !cancelling && setConfirmCancel(false)} />
+          <div className="relative bg-white rounded-xl shadow-xl w-full max-w-md p-6">
+            <h2 id="cancel-order-title" className="text-lg font-semibold text-[var(--color-brand-navy)] mb-2">
+              Отказ на поръчката
+            </h2>
+            <p className="text-sm text-gray-600">
+              Сигурен ли си, че искаш да откажеш поръчка {view.orderNumber}? Отказът е окончателен и поръчката няма да бъде изпратена.
+            </p>
+            {cancelError && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2 mt-4">{cancelError}</p>}
+            <div className="flex gap-3 justify-end mt-6">
+              <button
+                type="button"
+                onClick={() => setConfirmCancel(false)}
+                disabled={cancelling}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors disabled:opacity-50"
+              >
+                Назад
+              </button>
+              <button
+                type="button"
+                onClick={cancelOrder}
+                disabled={cancelling}
+                className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors disabled:opacity-50"
+              >
+                {cancelling ? 'Отказване...' : 'Да, откажи поръчката'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {preview && (
