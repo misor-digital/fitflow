@@ -40,6 +40,9 @@ yarn-error.log*
 # supabase
 supabase/.temp/
 
+# worktree slot (see scripts/worktree-slot.cjs)
+/.worktree-slot
+
 # vercel
 .vercel
 
