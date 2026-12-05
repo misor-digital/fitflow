@@ -28,7 +28,7 @@ When you are sent back with Tester or Reviewer reports, fix the cause of each re
 ## Before you finish
 
 1. Run `pnpm lint` and `pnpm build`. Both must pass. Fix what your change broke; if something was already broken before your change, report it and leave it.
-2. If the phase changes a journey covered by the tests in `tests/e2e/`, or adds a customer or admin journey, update or add the tests. Run `pnpm test` when the local database is available (`pnpm db:start`); if it is not, say the tests were not run.
+2. If the phase changes a journey covered by the tests in `tests/e2e/`, or adds a customer or admin journey, update or add the tests. In a linked worktree, assign a slot with `pnpm worktree:slot auto` and report it. Run `pnpm test` when that slot's local database is available (`pnpm db:start`); if it is not, say the tests were not run. `pnpm worktree:slot` shows the URLs.
 3. Go through the acceptance criteria one by one and check that your code satisfies each.
 4. Commit on the feature branch with a one-sentence message describing the change for the user. Do not commit anything under `notes/` or any `.env*` file.
 

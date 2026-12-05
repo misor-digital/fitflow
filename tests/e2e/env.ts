@@ -1,7 +1,7 @@
 import { execSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { applySlotEnvironment } from '../../scripts/worktree-slot.cjs';
+import { applySlotEnvironment, localSupabaseStatus } from '../../scripts/worktree-slot.cjs';
 
 /**
  * Environment for the app when it runs under the end-to-end tests.
@@ -51,6 +51,7 @@ interface LocalSupabase {
 }
 
 function readLocalSupabase(): LocalSupabase {
+  if (slot.slot > 0) return localSupabaseStatus(slot);
   let raw: string;
   try {
     raw = execSync('pnpm exec supabase status -o json', {
@@ -82,6 +83,16 @@ function readLocalSupabase(): LocalSupabase {
 
 /** Local Supabase details, read once and shared with the worker processes. */
 export function localSupabase(): LocalSupabase {
+  if (slot.slot > 0 && process.env.E2E_SUPABASE_URL) {
+    const matches = (value: string | undefined, expected: string) => {
+      try { return new URL(value ?? '').origin === expected; } catch { return false; }
+    };
+    if (!matches(process.env.E2E_SUPABASE_URL, slot.urls.api) ||
+        !matches(process.env.E2E_MAILPIT_URL, slot.urls.mailpit) ||
+        !process.env.E2E_SUPABASE_PUBLISHABLE_KEY || !process.env.E2E_SUPABASE_SECRET_KEY) {
+      delete process.env.E2E_SUPABASE_URL;
+    }
+  }
   if (!process.env.E2E_SUPABASE_URL) {
     const local = readLocalSupabase();
     process.env.E2E_SUPABASE_URL = local.url;

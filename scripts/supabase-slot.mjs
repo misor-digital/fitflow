@@ -3,8 +3,8 @@
  * `node scripts/supabase-slot.mjs start | stop | status | db reset`.
  * Behind `pnpm db:start`, `pnpm db:stop`, `pnpm db:status` and `pnpm db:reset`.
  *
- * Slot 0 (the main checkout) runs the CLI exactly as before. A linked
- * worktree without a slot stops here, before anything is started or reset.
+ * Slot 0 passes arguments through. Nonzero slots reject flags that select a
+ * different stack or workdir. An unslotted linked worktree stops here.
  */
 
 import slots from './worktree-slot.cjs';

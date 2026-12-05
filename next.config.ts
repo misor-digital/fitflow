@@ -15,7 +15,7 @@ const nextConfig: NextConfig = {
   // it needs its own build folder (see playwright.config.ts).
   distDir: process.env.NEXT_DIST_DIR || '.next',
   reactCompiler: true,
-  allowedDevOrigins: localNetworkOrigins(),
+  allowedDevOrigins: [...localNetworkOrigins(), '*.localhost'],
   experimental: {
     authInterrupts: true,
   },
