@@ -33,12 +33,10 @@ export function toActiveEditionCard(edition: {
   };
 }
 
-/** The navigation entry for the given active editions: one → its page, several → the list page, none → nothing. */
-export function navEntryFor(editions: ActiveEditionCard[]): { href: string; label: string } | null {
-  if (editions.length === 0) return null;
-  if (editions.length === 1) {
-    const [edition] = editions;
-    return { href: `/box/special/${edition.slug}`, label: `${edition.navIcon} ${edition.name}` };
-  }
-  return { href: '/box/special', label: '✨ Специални кутии' };
+/** The navigation entries for the given active editions: one direct link per edition, in the given order. */
+export function navEntriesFor(editions: ActiveEditionCard[]): Array<{ href: string; label: string }> {
+  return editions.map((edition) => ({
+    href: `/box/special/${edition.slug}`,
+    label: `${edition.navIcon} ${edition.name}`,
+  }));
 }

@@ -3,8 +3,8 @@ import { test, expect } from './fixtures';
 import { testDb } from './helpers';
 
 /**
- * How special boxes are found and styled: the navigation entry (one box → a direct
- * link, several → one link to the list, none → nothing), the homepage section, the
+ * How special boxes are found and styled: the navigation entries (one direct link per
+ * active box, none → nothing), the homepage section, the
  * list page and the "Коледен" preset.
  *
  * The answer depends on how many editions are active in the WHOLE database, so this
@@ -168,7 +168,7 @@ test.describe('special boxes: discovery', () => {
     expect(labels[mystery + 1]).toContain(name);
   });
 
-  test('two active boxes: one menu entry to the list, which keeps the staff order', async ({ page }) => {
+  test('two active boxes: a direct menu entry for each, and a list that keeps the staff order', async ({ page }) => {
     const unique = uniqueSuffix();
     const first = await createEdition({ name: `Тест Първа кутия ${unique}`, preset: 'christmas', sortOrder: 1 });
     const second = await createEdition({ name: `Тест Втора кутия ${unique}`, preset: 'default', sortOrder: 2 });
@@ -178,18 +178,24 @@ test.describe('special boxes: discovery', () => {
     await loaded;
 
     await openBoxesDropdown(page);
-    const entry = page.getByRole('link', { name: LIST_ENTRY });
-    await expect(entry).toBeVisible();
-    await expect(entry).toHaveAttribute('href', '/box/special');
-    await expect(page.getByRole('link', { name: first.name })).toHaveCount(0);
-    await expect(page.getByRole('link', { name: second.name })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: LIST_ENTRY })).toHaveCount(0);
+    const firstEntry = page.getByRole('link', { name: `🎄 ${first.name}` });
+    const secondEntry = page.getByRole('link', { name: `✨ ${second.name}` });
+    await expect(firstEntry).toHaveAttribute('href', `/box/special/${first.slug}`);
+    await expect(secondEntry).toHaveAttribute('href', `/box/special/${second.slug}`);
+    const labels = await page.locator('nav a[href^="/box/"]').allInnerTexts();
+    const mystery = labels.findIndex((text) => text.includes('Еднократна кутия'));
+    expect(labels[mystery + 1]).toContain(first.name);
+    expect(labels[mystery + 2]).toContain(second.name);
 
     // The homepage lists both
     await expect(page.getByRole('heading', { level: 3, name: first.name })).toBeVisible();
     await expect(page.getByRole('heading', { level: 3, name: second.name })).toBeVisible();
 
-    await entry.click();
-    await expect(page).toHaveURL(/\/box\/special$/);
+    await secondEntry.click();
+    await expect(page).toHaveURL(new RegExp(`/box/special/${second.slug}$`));
+
+    await page.goto('/box/special');
     await expect(page.getByRole('heading', { level: 1, name: 'Специални кутии' })).toBeVisible();
     await expect(page.getByText('Кутии, които изпращаме веднага – до няколко работни дни.')).toBeVisible();
 
