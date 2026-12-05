@@ -52,7 +52,7 @@ test.describe('customer order changes', () => {
     await expect(page.getByRole('status')).toHaveText('Поръчката е променена.');
 
     // The page itself shows the new values after the save.
-    await expect(page.locator('main').getByText('Без захар, моля')).toBeVisible();
+    await expect(page.locator('main').getByRole('definition').filter({ hasText: 'Без захар, моля' })).toBeVisible();
 
     const { data } = await testDb().from('orders').select('dietary, additional_notes').eq('id', order.id).single();
     expect(data).toEqual({ dietary: ['vegan'], additional_notes: 'Без захар, моля' });

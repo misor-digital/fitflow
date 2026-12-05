@@ -7,6 +7,8 @@ import type { StaffRole } from '@/lib/supabase/types';
 interface Props {
   userName: string;
   userRole: StaffRole;
+  /** Unreviewed customer changes; null when the role cannot see orders. */
+  orderChangeCounts?: { cancellations: number; other: number } | null;
 }
 
 /** Sidebar navigation items with role-based visibility */
@@ -87,7 +89,7 @@ const NAV_ITEMS: Array<{
     allowedRoles: 'all' },
 ];
 
-export default function AdminSidebar({ userName, userRole }: Props) {
+export default function AdminSidebar({ userName, userRole, orderChangeCounts }: Props) {
   const pathname = usePathname();
 
   const isAllowed = (allowedRoles: StaffRole[] | 'all') =>
@@ -128,6 +130,28 @@ export default function AdminSidebar({ userName, userRole }: Props) {
               >
                 <span>{item.icon}</span>
                 <span className="flex-1">{item.label}</span>
+                {item.href === '/admin/orders' && orderChangeCounts && (
+                  <>
+                    {orderChangeCounts.cancellations > 0 && (
+                      <span
+                        className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-red-500 text-white"
+                        title="Непрегледани откази от клиенти"
+                        data-testid="sidebar-cancellations"
+                      >
+                        {orderChangeCounts.cancellations}
+                      </span>
+                    )}
+                    {orderChangeCounts.other > 0 && (
+                      <span
+                        className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--color-brand-orange)] text-white"
+                        title="Непрегледани промени от клиенти"
+                        data-testid="sidebar-changes"
+                      >
+                        {orderChangeCounts.other}
+                      </span>
+                    )}
+                  </>
+                )}
                 {hasChildren && (
                   <span className="text-white/40 text-xs">{isGroupExpanded ? '▾' : '▸'}</span>
                 )}

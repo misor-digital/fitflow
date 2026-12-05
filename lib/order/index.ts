@@ -167,6 +167,8 @@ export {
   ORDER_NOTES_MAX_LENGTH,
   ORDER_CHANGE_TYPE_LABELS,
   ORDER_CHANGE_TYPE_ORDER,
+  ORDER_CHANGE_TYPE_COLORS,
+  describeChangeAuthor,
   ORDER_CHANGE_FIELDS,
   buildOrderChanges,
   toEditableOrderFields,

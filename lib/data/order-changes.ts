@@ -188,6 +188,21 @@ export async function getOrderChangesByOrder(orderId: string): Promise<OrderChan
   return (data ?? []) as OrderChangeRow[];
 }
 
+/** Display names of staff members, for "reviewed by". */
+export async function getStaffNames(ids: string[]): Promise<Record<string, string>> {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (unique.length === 0) return {};
+  const { data, error } = await supabaseAdmin
+    .from('user_profiles')
+    .select('id, first_name, last_name')
+    .in('id', unique);
+  if (error) {
+    console.error('Error fetching staff names:', error);
+    return {};
+  }
+  return Object.fromEntries((data ?? []).map((p) => [p.id, `${p.first_name} ${p.last_name}`.trim()]));
+}
+
 /**
  * Mark changes as reviewed by a staff member. Already reviewed rows keep
  * their first reviewer. Returns the number of rows marked now.

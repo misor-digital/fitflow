@@ -28,7 +28,7 @@ test.describe('guest order changes', () => {
       await page.getByLabel(`Цифра ${i + 1} от 6`).fill(digit);
     }
     const code = await latestGuestCode(order.id);
-    if (code !== '000000') await expect(page.getByRole('alert')).toContainText('Грешен код');
+    if (code !== '000000') await expect(page.getByText('Грешен код. Опитай отново.')).toBeVisible();
 
     for (const [i, digit] of [...code].entries()) {
       await page.getByLabel(`Цифра ${i + 1} от 6`).fill(digit);

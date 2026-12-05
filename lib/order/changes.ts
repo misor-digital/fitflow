@@ -72,6 +72,28 @@ export const ORDER_CHANGE_TYPE_ORDER: readonly OrderChangeType[] = [
   'notes',
 ];
 
+/** Badge colours per change type; cancellations stand out in red. */
+export const ORDER_CHANGE_TYPE_COLORS: Record<OrderChangeType, string> = {
+  cancellation: 'bg-red-100 text-red-700',
+  delivery: 'bg-blue-100 text-blue-700',
+  contact: 'bg-gray-100 text-gray-700',
+  dietary_sizes: 'bg-green-100 text-green-700',
+  personalization: 'bg-purple-100 text-purple-700',
+  notes: 'bg-amber-100 text-amber-800',
+};
+
+/** e.g. "Отказана от гост: Мария Иванова, maria@example.com" */
+export function describeChangeAuthor(change: {
+  change_type: OrderChangeType;
+  author_type: 'guest' | 'customer' | 'staff';
+  author_name: string;
+  author_email: string;
+}): string {
+  const verb = change.change_type === 'cancellation' ? 'Отказана' : 'Променена';
+  const who = change.author_type === 'guest' ? 'от гост' : change.author_type === 'customer' ? 'от клиента' : 'от служител';
+  return `${verb} ${who}: ${change.author_name}, ${change.author_email}`;
+}
+
 // ============================================================================
 // Diff
 // ============================================================================

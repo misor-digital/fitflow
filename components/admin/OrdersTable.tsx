@@ -38,6 +38,8 @@ interface OrdersTableProps {
   currentPage: number;
   perPage: number;
   reminderCounts?: Record<string, { count: number; lastSentAt: string | null }>;
+  /** Unreviewed customer changes per order. */
+  unreviewedChanges?: Record<string, { count: number; hasCancellation: boolean }>;
   cycleOptions?: CycleDropdownOption[];
   activeCycleId?: string;
   defaultCycleId?: string | null;
@@ -110,6 +112,7 @@ export function OrdersTable({
   boxTypeNames,
   optionLabels,
   reminderCounts,
+  unreviewedChanges,
   cycleOptions: _cycleOptions,
   activeCycleId: _activeCycleId,
   defaultCycleId: _defaultCycleId,
@@ -345,6 +348,21 @@ export function OrdersTable({
                     {/* Order number */}
                     <td className="py-3 px-4 text-sm font-mono">
                       {order.order_number}
+                      {unreviewedChanges?.[order.id] && (
+                        <a
+                          href="/admin/orders/changes"
+                          className={`block w-fit mt-1 font-sans text-xs font-semibold px-2 py-0.5 rounded-full ${
+                            unreviewedChanges[order.id].hasCancellation
+                              ? 'bg-red-100 text-red-700'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                          title="Непрегледани промени от клиента"
+                        >
+                          {unreviewedChanges[order.id].hasCancellation
+                            ? 'Отказана от клиента'
+                            : `Промени от клиента: ${unreviewedChanges[order.id].count}`}
+                        </a>
+                      )}
                     </td>
 
                     {/* Customer */}
@@ -626,6 +644,13 @@ export function OrdersTable({
               </span>
               ?
             </p>
+
+            {confirmModal.to === 'cancelled' && (
+              <p className="text-sm text-amber-800 bg-amber-50 rounded-lg px-3 py-2 mb-4">
+                Клиентът ще получи имейл за отказа, а използването на промо кода (ако има) ще бъде освободено.
+                Бележката се вижда от клиента в хронологията на поръчката.
+              </p>
+            )}
 
             <div className="mb-4">
               <label className="block text-sm font-medium text-gray-700 mb-1">
