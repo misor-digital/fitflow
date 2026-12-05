@@ -49,6 +49,10 @@ interface PreferencesModalProps {
    * order page and a save there must not touch them.
    */
   showNotes?: boolean;
+  /** Character limit for the notes (order notes allow fewer than subscription notes). */
+  notesMaxLength?: number;
+  /** Line under the title. */
+  subtitle?: string;
   /** Persists the preferences. Should throw on failure. */
   onSave: (preferences: PersonalizationPreferences) => Promise<void>;
   onSuccess: () => void;
@@ -60,6 +64,8 @@ export default function PreferencesModal({
   initialValues,
   catalogOptions,
   showNotes = true,
+  notesMaxLength = 1000,
+  subtitle = 'Промените ще се отразят в следващата доставка.',
   onSave,
   onSuccess,
   onClose,
@@ -165,7 +171,7 @@ export default function PreferencesModal({
             Промяна на предпочитания
           </h2>
           <p className="text-xs text-gray-500 mt-1">
-            Промените ще се отразят в следващата доставка.
+            {subtitle}
           </p>
         </div>
 
@@ -358,7 +364,7 @@ export default function PreferencesModal({
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Споделете допълнителни предпочитания..."
-                  maxLength={1000}
+                  maxLength={notesMaxLength}
                   rows={3}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-brand-orange)] focus:border-transparent resize-none"
                 />

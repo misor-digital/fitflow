@@ -25,6 +25,8 @@ import { formatPriceEur } from '@/lib/catalog';
 import { formatDateLong } from '@/lib/utils/date';
 import { StatusTimeline } from '@/components/account/StatusTimeline';
 import { CancelRequestButton } from '@/components/account/CancelRequestButton';
+import OrderManagePanel from '@/components/order-manage/OrderManagePanel';
+import { buildOrderManageView } from '@/lib/order-edit/access';
 import type { OrderStatus } from '@/lib/supabase/types';
 import type { Metadata } from 'next';
 
@@ -67,10 +69,11 @@ export default async function OrderDetailPage({
   }
 
   // Fetch related data in parallel
-  const [statusHistory, boxTypeNames, emailLabels] = await Promise.all([
+  const [statusHistory, boxTypeNames, emailLabels, manageView] = await Promise.all([
     getOrderStatusHistory(order.id),
     getBoxTypeNames(),
     resolveEmailLabelsSafe(),
+    buildOrderManageView({ order, mode: 'customer', userId }),
   ]);
   const preferenceRows = buildOrderPreferenceRows(order, emailLabels);
 
@@ -224,6 +227,9 @@ export default async function OrderDetailPage({
 
       {/* Preferences */}
       <OrderPreferencesCard rows={preferenceRows} />
+
+      {/* Changes while pending or confirmed */}
+      <OrderManagePanel initialView={manageView} refreshOnChange />
 
       {/* Cancel request */}
       {canCancel && (

@@ -13,6 +13,7 @@ import { formatPriceEur } from '@/lib/catalog';
 import { formatDateLong } from '@/lib/utils/date';
 import { StatusTimeline } from '@/components/account/StatusTimeline';
 import type { StatusHistoryEntry } from '@/components/account/StatusTimeline';
+import GuestOrderAccess from '@/components/order-manage/GuestOrderAccess';
 
 // ============================================================================
 // Types
@@ -232,6 +233,27 @@ function OrderTrackingContent() {
             )}
           </div>
         </div>
+
+        {/* Changes (guest: unlocked with a one-time code) */}
+        {(order.status === 'pending' || order.status === 'confirmed') && (
+          <GuestOrderAccess
+            orderNumber={order.orderNumber}
+            email={email.trim()}
+            onChanged={(view) =>
+              setOrder((prev) => prev && {
+                ...prev,
+                status: view.status,
+                statusLabel: view.statusLabel,
+                customerFirstName: view.contact.firstName,
+                customerLastName: view.contact.lastName,
+                shippingAddress: view.delivery.address,
+                deliveryMethod: view.delivery.method,
+                deliveryFeeEur: view.delivery.feeEur,
+                preferences: view.preferenceRows,
+              })
+            }
+          />
+        )}
 
         {/* Status Timeline */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">

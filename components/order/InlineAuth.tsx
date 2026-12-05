@@ -1,8 +1,13 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { createClient } from '@/lib/supabase/browser';
 import { isValidEmail } from '@/lib/catalog';
+import OtpCodeInput from './OtpCodeInput';
+
+function focusFirstDigit() {
+  document.querySelector<HTMLInputElement>('input[aria-label="Цифра 1 от 6"]')?.focus();
+}
 
 // ============================================================================
 // Types
@@ -31,7 +36,6 @@ export default function InlineAuth({ onAuthenticated, onBack }: InlineAuthProps)
 
   // OTP fields
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   // Timers & state
   const [expiresAt, setExpiresAt] = useState<number>(0);
@@ -108,7 +112,7 @@ export default function InlineAuth({ onAuthenticated, onBack }: InlineAuthProps)
       setPhase('otp');
 
       // Focus first OTP input after render
-      setTimeout(() => otpRefs.current[0]?.focus(), 50);
+      setTimeout(() => focusFirstDigit(), 50);
     } catch {
       setError('Възникна грешка. Моля, опитайте по-късно.');
     } finally {
@@ -142,7 +146,7 @@ export default function InlineAuth({ onAuthenticated, onBack }: InlineAuthProps)
         if (!res.ok) {
           setError(data.error ?? 'Невалиден код.');
           setOtpDigits(['', '', '', '', '', '']);
-          setTimeout(() => otpRefs.current[0]?.focus(), 50);
+          setTimeout(() => focusFirstDigit(), 50);
           return;
         }
 
@@ -170,56 +174,6 @@ export default function InlineAuth({ onAuthenticated, onBack }: InlineAuthProps)
     },
     [email, firstName, lastName, tab, onAuthenticated],
   );
-
-  // ------------------------------------------------------------------
-  // OTP input handlers
-  // ------------------------------------------------------------------
-  function handleOtpChange(index: number, value: string) {
-    // Accept only single digit
-    const digit = value.replace(/\D/g, '').slice(-1);
-    const next = [...otpDigits];
-    next[index] = digit;
-    setOtpDigits(next);
-
-    if (digit && index < 5) {
-      otpRefs.current[index + 1]?.focus();
-    }
-
-    // Auto-submit when all 6 digits are entered
-    if (digit && index === 5) {
-      const code = next.join('');
-      if (code.length === 6 && /^\d{6}$/.test(code)) {
-        handleVerifyOtp(code);
-      }
-    }
-  }
-
-  function handleOtpKeyDown(index: number, e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
-      otpRefs.current[index - 1]?.focus();
-    }
-  }
-
-  function handleOtpPaste(e: React.ClipboardEvent<HTMLInputElement>) {
-    e.preventDefault();
-    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
-    if (!pasted) return;
-
-    const next = [...otpDigits];
-    for (let i = 0; i < pasted.length; i++) {
-      next[i] = pasted[i];
-    }
-    setOtpDigits(next);
-
-    // Focus last filled input or first empty
-    const focusIndex = Math.min(pasted.length, 5);
-    otpRefs.current[focusIndex]?.focus();
-
-    // Auto-submit if all 6 digits pasted
-    if (pasted.length === 6) {
-      handleVerifyOtp(pasted);
-    }
-  }
 
   // ------------------------------------------------------------------
   // Format countdown
@@ -372,35 +326,13 @@ export default function InlineAuth({ onAuthenticated, onBack }: InlineAuthProps)
             </div>
 
             {/* OTP digit inputs */}
-            <div
-              role="group"
-              aria-label="Код за потвърждение"
-              className="flex justify-center gap-2 sm:gap-3"
-            >
-              {otpDigits.map((digit, i) => (
-                <input
-                  key={i}
-                  ref={(el) => { otpRefs.current[i] = el; }}
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={1}
-                  value={digit}
-                  onChange={(e) => handleOtpChange(i, e.target.value)}
-                  onKeyDown={(e) => handleOtpKeyDown(i, e)}
-                  onPaste={i === 0 ? handleOtpPaste : undefined}
-                  disabled={isExpired || verifying}
-                  aria-label={`Цифра ${i + 1} от 6`}
-                  className={`w-11 h-13 sm:w-12 sm:h-14 text-center text-xl sm:text-2xl font-bold border-2 rounded-xl
-                    focus:outline-none transition-colors
-                    ${isExpired
-                      ? 'border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed'
-                      : 'border-gray-300 focus:border-[var(--color-brand-orange)] text-[var(--color-brand-navy)]'
-                    }
-                    ${verifying ? 'opacity-50 cursor-not-allowed' : ''}
-                  `}
-                />
-              ))}
-            </div>
+            <OtpCodeInput
+              digits={otpDigits}
+              onChange={setOtpDigits}
+              onComplete={handleVerifyOtp}
+              expired={isExpired}
+              busy={verifying}
+            />
 
             {/* Verifying spinner */}
             {verifying && (
