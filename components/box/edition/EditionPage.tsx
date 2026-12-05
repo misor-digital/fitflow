@@ -297,6 +297,20 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     setQuantity(variantId, quantity + 1);
   }
 
+  /** "Изчисти": the section's products go, also from what the page remembers. */
+  function clearCategory(categoryId: string) {
+    if (reserving || switching) return;
+    commitItems(items.filter((item) => index.get(item.variantId)?.category.id !== categoryId));
+  }
+
+  /** "Изчисти всички продукти": tier, sizes, comment and the way of ordering stay. */
+  function clearAll() {
+    if (reserving || switching || !confirm(CLEAR_SELECTION_PROMPT)) return;
+    const state = useOrderStore.getState();
+    state.updateEditionDraft({ items: [] });
+    state.updateEditionMemory({ items: [] });
+  }
+
   /** Fetch the storefront again; false when it could not be read (the page keeps what it has). */
   async function reloadStorefront(): Promise<boolean> {
     try {
@@ -532,6 +546,18 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
                     </p>
                   ) : (
                     <div className="space-y-6">
+                      {tierData && items.length > 0 && (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={clearAll}
+                            disabled={reserving || switching}
+                            className="rounded-full border-2 border-gray-300 px-4 py-1.5 text-sm font-semibold text-[var(--edition-ink)] transition-colors hover:border-[var(--edition-accent)] disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            Изчисти всички продукти
+                          </button>
+                        </div>
+                      )}
                       {shownSlots.map((slot) => (
                         <SlotSection
                           key={slot.categoryId}
@@ -545,6 +571,8 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
                           quantities={quantities}
                           onSelect={selectVariant}
                           onStep={stepVariant}
+                          onClear={() => clearCategory(slot.categoryId)}
+                          clearDisabled={reserving || switching}
                         />
                       ))}
                     </div>

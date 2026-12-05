@@ -20,6 +20,9 @@ interface SlotSectionProps {
   quantities: Map<string, number>;
   onSelect: (variantId: string) => void;
   onStep: (variantId: string, delta: 1 | -1) => void;
+  /** Remove every chosen item of this section */
+  onClear: () => void;
+  clearDisabled?: boolean;
 }
 
 export default function SlotSection({
@@ -33,6 +36,8 @@ export default function SlotSection({
   quantities,
   onSelect,
   onStep,
+  onClear,
+  clearDisabled = false,
 }: SlotSectionProps) {
   const full = count === slot.quantity;
   const products = category ? visibleProducts(category, sizeUpper, sizeLower) : [];
@@ -54,6 +59,17 @@ export default function SlotSection({
         >
           {count} от {slot.quantity}
         </span>
+        {count > 0 && lock === null && (
+          <button
+            type="button"
+            aria-label={`Изчисти ${slot.categoryName}`}
+            onClick={onClear}
+            disabled={clearDisabled}
+            className="text-sm font-semibold text-[var(--edition-accent-text)] underline underline-offset-2 hover:opacity-70 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Изчисти
+          </button>
+        )}
         {overLimit && (
           <span role="status" className="text-sm font-semibold text-[var(--edition-accent-text)]">
             Можеш да избереш до {slot.quantity}

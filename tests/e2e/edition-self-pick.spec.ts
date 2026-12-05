@@ -484,6 +484,55 @@ test.describe('"Избери сам": special box', () => {
     await expect(section(page, shop.clothes).getByText('0 от 1')).toBeVisible();
   });
 
+  test('a section or the whole box can be cleared; the tier, sizes and comment stay', async ({ page }) => {
+    const shop = await createShop();
+    const comment = 'Без ядки, моля.';
+
+    await openEdition(page, shop);
+    await tierCard(page, 'Премиум').click();
+    await chooseSizes(page, 'M', 'L');
+    await expect(page.getByRole('button', { name: 'Изчисти всички продукти' })).toHaveCount(0);
+    await choose(page, shop.clothes, shop.top);
+    await choose(page, shop.accessories, shop.accessory);
+    await choose(page, shop.snacks, shop.snackA);
+    await choose(page, shop.snacks, shop.snackB);
+    await page.getByLabel('Коментар (по желание)').fill(comment);
+
+    // One section
+    await expect(section(page, shop.snacks).getByText('2 от 2')).toBeVisible();
+    await section(page, shop.snacks).getByRole('button', { name: `Изчисти ${shop.snacks}` }).click();
+    await expect(section(page, shop.snacks).getByText('0 от 2')).toBeVisible();
+    await expect(section(page, shop.snacks).getByRole('button', { name: 'Избрано ✓' })).toHaveCount(0);
+    await expect(section(page, shop.snacks).getByRole('button', { name: `Изчисти ${shop.snacks}` })).toHaveCount(0);
+    await expect(section(page, shop.accessories).getByText('1 от 1')).toBeVisible();
+    await expect(section(page, shop.clothes).getByText('1 от 1')).toBeVisible();
+
+    // Cancelling the question changes nothing
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await page.getByRole('button', { name: 'Изчисти всички продукти' }).click();
+    await expect(section(page, shop.clothes).getByText('1 от 1')).toBeVisible();
+
+    // Everything
+    let prompt = '';
+    page.once('dialog', (dialog) => {
+      prompt = dialog.message();
+      return dialog.accept();
+    });
+    await page.getByRole('button', { name: 'Изчисти всички продукти' }).click();
+    await expect(section(page, shop.clothes).getByText('0 от 1')).toBeVisible();
+    await expect(section(page, shop.accessories).getByText('0 от 1')).toBeVisible();
+    expect(prompt).toBe('Избраните продукти ще бъдат изчистени. Продължаваш ли?');
+    await expect(tierCard(page, 'Премиум')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('group', { name: 'Горна част', exact: true }).getByRole('button', { name: 'M', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByLabel('Коментар (по желание)')).toHaveValue(comment);
+    await expect(page.getByRole('button', { name: CONTINUE })).toBeDisabled();
+
+    // Cleared products are not remembered either
+    await tierCard(page, 'Стандартна').click();
+    await tierCard(page, 'Премиум').click();
+    await expect(section(page, shop.clothes).getByText('0 от 1')).toBeVisible();
+  });
+
   test('a logged-in customer orders a premium box and finds it in the account', async ({ page }) => {
     const shop = await createShop();
 
