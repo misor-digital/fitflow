@@ -156,6 +156,25 @@ export {
 export { getStatusIcon } from './status-icons';
 
 // ============================================================================
+// Changes after checkout
+// ============================================================================
+
+export {
+  EDITABLE_ORDER_STATUSES,
+  isOrderEditable,
+  SHIPMENT_RESERVATION_MINUTES,
+  hasShipmentInProgress,
+  ORDER_NOTES_MAX_LENGTH,
+  ORDER_CHANGE_TYPE_LABELS,
+  ORDER_CHANGE_TYPE_ORDER,
+  ORDER_CHANGE_FIELDS,
+  buildOrderChanges,
+  toEditableOrderFields,
+  type EditableOrderFields,
+  type OrderChangeEntry,
+} from './changes';
+
+// ============================================================================
 // Transformation
 // ============================================================================
 

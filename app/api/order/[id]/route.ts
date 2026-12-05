@@ -1,11 +1,11 @@
 import { type NextRequest, NextResponse } from 'next/server';
+import { getOrderByPersonalizationToken } from '@/lib/data/order-personalization';
 import {
-  getOrderByPersonalizationToken,
-  updateOrderPersonalization,
-  type OrderPersonalizationUpdate,
-} from '@/lib/data/order-personalization';
-import { validatePreferenceUpdate, type SubscriptionPreferencesUpdate } from '@/lib/subscription';
-import { deriveWantsPersonalizationSnake } from '@/lib/order';
+  orderCustomerAuthor,
+  readEditInput,
+  saveOrderEdit,
+  isEditFailure,
+} from '@/lib/order-edit/service';
 import { checkRateLimit } from '@/lib/utils/rateLimit';
 
 // ============================================================================
@@ -13,7 +13,8 @@ import { checkRateLimit } from '@/lib/utils/rateLimit';
 //
 // Lets a customer finish box personalization from the thank-you page right
 // after checkout. Guest-safe: authorization is by a one-time personalization
-// token minted at order creation (no session required).
+// token minted at order creation (no session required). Saved through the
+// shared order change handling: recorded in the change history, one email.
 // ============================================================================
 
 export async function PATCH(
@@ -85,7 +86,9 @@ export async function PATCH(
     }
 
     // ------------------------------------------------------------------
-    // Build + validate preferences (strict, same as subscriptions)
+    // Build + validate preferences (strict, same as subscriptions). Order
+    // notes are not part of this update: they are entered on the order page
+    // and stay as stored, even when a client sends `additional_notes`.
     // ------------------------------------------------------------------
     const prefs = body.preferences as Record<string, unknown> | undefined;
     if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) {
@@ -94,43 +97,32 @@ export async function PATCH(
         { status: 400 },
       );
     }
+    const { additional_notes: _ignoredNotes, ...preferences } = prefs;
 
-    const prefsUpdate: OrderPersonalizationUpdate = {
-      wants_personalization: deriveWantsPersonalizationSnake({
-        sports: Array.isArray(prefs.sports) ? (prefs.sports as string[]) : null,
-        sport_other: typeof prefs.sport_other === 'string' ? prefs.sport_other : null,
-        colors: Array.isArray(prefs.colors) ? (prefs.colors as string[]) : null,
-        flavors: Array.isArray(prefs.flavors) ? (prefs.flavors as string[]) : null,
-        flavor_other: typeof prefs.flavor_other === 'string' ? prefs.flavor_other : null,
-      }),
-      sports: Array.isArray(prefs.sports) ? (prefs.sports as string[]) : null,
-      sport_other: typeof prefs.sport_other === 'string' ? prefs.sport_other : null,
-      colors: Array.isArray(prefs.colors) ? (prefs.colors as string[]) : null,
-      flavors: Array.isArray(prefs.flavors) ? (prefs.flavors as string[]) : null,
-      flavor_other: typeof prefs.flavor_other === 'string' ? prefs.flavor_other : null,
-      dietary: Array.isArray(prefs.dietary) ? (prefs.dietary as string[]) : null,
-      dietary_other: typeof prefs.dietary_other === 'string' ? prefs.dietary_other : null,
-      size_upper: typeof prefs.size_upper === 'string' ? prefs.size_upper : null,
-      size_lower: typeof prefs.size_lower === 'string' ? prefs.size_lower : null,
-    };
-
-    const validation = validatePreferenceUpdate(
-      prefsUpdate as SubscriptionPreferencesUpdate,
-      order.box_type,
-    );
-    if (!validation.valid) {
+    const after = await readEditInput('preferences', preferences, order, null);
+    if (isEditFailure(after)) {
       return NextResponse.json(
-        { error: validation.errors[0], errors: validation.errors },
-        { status: 400 },
+        { error: after.error, errors: after.errors },
+        { status: after.status },
       );
     }
 
     // ------------------------------------------------------------------
-    // Persist (clears the one-time token). Order notes are not part of this
-    // update: they are entered on the order page and stay as stored, even
-    // when a client sends `additional_notes`.
+    // Persist (uses up the one-time token, checked again in the write)
     // ------------------------------------------------------------------
-    await updateOrderPersonalization(order.id, prefsUpdate);
+    const result = await saveOrderEdit({
+      order,
+      after,
+      author: orderCustomerAuthor(order, order.user_id ? 'customer' : 'guest'),
+      personalizationToken: token,
+    });
+
+    if (!result.ok) {
+      // A token used up or expired in the meantime reads like an unknown link.
+      const status = result.code === 'not_found' || result.code === 'not_editable' ? 404 : result.status;
+      const error = status === 404 ? 'Връзката е невалидна или е изтекла.' : result.error;
+      return NextResponse.json({ error }, { status });
+    }
 
     return NextResponse.json({
       success: true,

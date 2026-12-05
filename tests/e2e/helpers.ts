@@ -138,6 +138,27 @@ export async function confirmOrder(page: Page): Promise<string> {
   return orderNumber;
 }
 
+/**
+ * Emails the app tried to send about an order. Outgoing email is blocked in
+ * the tests, so each attempt is logged as failed; what counts is how many
+ * were attempted, and to whom. Logging happens after the response, so wait
+ * until `expected` rows are there and then a little longer for extra ones.
+ */
+export async function emailsAboutOrder(orderId: string, category: string, expected: number) {
+  const read = async () => {
+    const { data, error } = await testDb()
+      .from('email_send_log')
+      .select('recipient_email, subject')
+      .eq('related_entity_id', orderId)
+      .eq('email_category', category);
+    expect(error).toBeNull();
+    return data ?? [];
+  };
+  await expect.poll(async () => (await read()).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(expected);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  return read();
+}
+
 /** Reads the confirmation link from the email the local auth service sent to `email`. */
 export async function confirmationLinkFor(email: string): Promise<string> {
   const mailpit = localSupabase().mailpitUrl;

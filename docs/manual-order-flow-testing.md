@@ -219,6 +219,11 @@ subscription (include a premium case):
    characters; clearing the field removes them).
 2. Save. Expect a success indication; inspect the corresponding order or
    subscription and confirm the values were saved to the correct record.
+   For a one-time order the save is also recorded in `order_changes` (one row
+   per changed area, author "guest" or "customer") and one "Поръчката е
+   променена" email listing old and new values is sent (preview:
+   `/api/admin/email-preview?template=order-updated`). The popup only saves
+   while the order is "Изчакваща" or "Потвърдена".
 3. Create another order, open the editor, make a change, then cancel. Confirm
    the record was not changed; reopen the editor and check it remains usable.
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { test, expect } from './fixtures';
-import { testDb } from './helpers';
+import { emailsAboutOrder, testDb } from './helpers';
 
 /** Notes the seeded orders were created with (as if typed on the order page). */
 const SEEDED_NOTES = 'Бележка от поръчката';
@@ -62,9 +62,10 @@ test('notes alone do not make the saved order personalized', async ({ page }) =>
   expect(data).toMatchObject({ additional_notes: SEEDED_NOTES, wants_personalization: false });
 });
 
-for (const scenario of ['unknown', 'expired', 'other-order', 'delivered'] as const) {
+for (const scenario of ['unknown', 'expired', 'other-order', 'delivered', 'processing'] as const) {
   test(`personalization rejects ${scenario} token without modifying the order`, async ({ page }) => {
-    const order = await seedOrder({ expired: scenario === 'expired', status: scenario === 'delivered' ? 'delivered' : 'pending' });
+    const status = scenario === 'delivered' || scenario === 'processing' ? scenario : 'pending';
+    const order = await seedOrder({ expired: scenario === 'expired', status });
     const other = scenario === 'other-order' ? await seedOrder() : null;
     const response = await page.request.patch(`/api/order/${order.id}`, {
       data: { action: 'update_preferences', token: other?.token ?? (scenario === 'unknown' ? randomUUID() : order.token), preferences },
@@ -124,4 +125,54 @@ test('personalization rate limiting rejects repeated invalid updates without con
   expect(blocked.status()).toBe(429);
   const { data } = await testDb().from('orders').select('personalization_token,dietary').eq('id', order.id).single();
   expect(data).toMatchObject({ personalization_token: order.token, dietary: ['none'] });
+});
+
+test('a popup save is recorded as a guest change and sends one update email', async ({ page }) => {
+  const order = await seedOrder({ status: 'confirmed' });
+  const response = await page.request.patch(`/api/order/${order.id}`, {
+    data: { action: 'update_preferences', token: order.token, preferences: { dietary: ['vegan'], sports: ['yoga'] } },
+  });
+  expect(response.status()).toBe(200);
+
+  const { data: changes, error } = await testDb().from('order_changes')
+    .select('change_type, author_type, author_user_id, author_name, author_email, lines, reviewed_at')
+    .eq('order_id', order.id).order('change_type');
+  expect(error).toBeNull();
+  const { data: stored } = await testDb().from('orders').select('customer_email').eq('id', order.id).single();
+  expect(changes!.map((c) => c.change_type)).toEqual(['dietary_sizes', 'personalization']);
+  for (const change of changes!) {
+    expect(change).toMatchObject({
+      author_type: 'guest', author_user_id: null, author_name: 'Тестова Клиентка',
+      author_email: stored!.customer_email, reviewed_at: null,
+    });
+  }
+  expect(changes![0].lines).toEqual([{ label: 'Хранителни ограничения', old: 'Не', new: 'Веган' }]);
+
+  const emails = await emailsAboutOrder(order.id, 'order-updated', 1);
+  expect(emails).toHaveLength(1);
+  expect(emails[0].recipient_email).toBe(stored!.customer_email);
+});
+
+test('a popup save without changes uses up the token but records and emails nothing', async ({ page }) => {
+  const order = await seedOrder();
+  const response = await page.request.patch(`/api/order/${order.id}`, {
+    data: { action: 'update_preferences', token: order.token, preferences: { dietary: ['none'] } },
+  });
+  expect(response.status()).toBe(200);
+  const { data } = await testDb().from('orders').select('personalization_token').eq('id', order.id).single();
+  expect(data!.personalization_token).toBeNull();
+  const { count } = await testDb().from('order_changes').select('id', { count: 'exact', head: true }).eq('order_id', order.id);
+  expect(count).toBe(0);
+  expect(await emailsAboutOrder(order.id, 'order-updated', 0)).toHaveLength(0);
+});
+
+test('a popup save is refused once the order moved on, even with a valid token', async ({ page }) => {
+  const order = await seedOrder();
+  await testDb().from('orders').update({ status: 'processing' }).eq('id', order.id);
+  const response = await page.request.patch(`/api/order/${order.id}`, {
+    data: { action: 'update_preferences', token: order.token, preferences: { dietary: ['vegan'] } },
+  });
+  expect(response.status()).toBe(404);
+  const { data } = await testDb().from('orders').select('dietary, personalization_token').eq('id', order.id).single();
+  expect(data).toMatchObject({ dietary: ['none'], personalization_token: order.token });
 });

@@ -813,6 +813,7 @@ CREATE TABLE orders (
   speedy_sender_mode TEXT CHECK (speedy_sender_mode IN ('pickup', 'dropoff')),
   speedy_pickup_request_id UUID REFERENCES speedy_pickup_requests(id) ON DELETE SET NULL,
   speedy_pickup_requested_at TIMESTAMPTZ,
+  speedy_shipment_started_at TIMESTAMPTZ,                      -- set while a waybill is being created (older than 15 min = abandoned)
   personalization_token UUID UNIQUE,                           -- one-time token for post-checkout personalization (thank-you page; guest-safe)
   personalization_token_expires_at TIMESTAMPTZ,                -- token expiry (short-lived)
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -865,6 +866,7 @@ COMMENT ON COLUMN orders.delivery_fee_eur IS 'Fixed delivery fee charged to cust
 COMMENT ON COLUMN orders.delivery_fee_actual_eur IS 'Actual courier cost from Speedy API (filled at waybill creation)';
 COMMENT ON COLUMN orders.speedy_sender_mode IS 'How the parcel reaches Speedy: pickup (courier collects from sender address) or dropoff (sender drops at office)';
 COMMENT ON COLUMN orders.speedy_pickup_request_id IS 'Pickup request that includes this waybill; once set the waybill can no longer be cancelled via API';
+COMMENT ON COLUMN orders.speedy_shipment_started_at IS 'Set while a Speedy waybill is being created for the order; cleared when it is saved or the attempt fails. Older than 15 minutes counts as abandoned.';
 
 COMMENT ON COLUMN orders.personalization_token IS 'One-time token authorizing post-checkout personalization from the thank-you page (guest-safe). Cleared after use.';
 COMMENT ON COLUMN orders.personalization_token_expires_at IS 'Token expiry (short-lived; set at order creation).';
@@ -947,6 +949,84 @@ GRANT ALL ON order_status_history TO service_role;
 -- NOTE: Auto-insert trigger for status changes was removed in migration
 -- 20260224120006_remove_auto_status_trigger.sql - status history is now
 -- managed explicitly by the application DAL to support changed_by and notes.
+
+
+-- ---------- order_changes ----------
+
+CREATE TABLE order_changes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  change_type TEXT NOT NULL CHECK (change_type IN (
+    'cancellation', 'delivery', 'dietary_sizes', 'personalization', 'notes', 'contact'
+  )),
+  lines JSONB NOT NULL DEFAULT '[]'::jsonb,                     -- [{ label, old, new }] as shown to customer and staff
+  old_values JSONB NOT NULL DEFAULT '{}'::jsonb,
+  new_values JSONB NOT NULL DEFAULT '{}'::jsonb,
+  author_type TEXT NOT NULL CHECK (author_type IN ('guest', 'customer', 'staff')),
+  author_user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  author_name TEXT NOT NULL,                                     -- copied at the time of the change
+  author_email TEXT NOT NULL,
+  applied_to_subscription_id UUID REFERENCES subscriptions(id) ON DELETE SET NULL,
+  reviewed_at TIMESTAMPTZ,
+  reviewed_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT order_changes_guest_has_no_account CHECK (author_type <> 'guest' OR author_user_id IS NULL)
+);
+
+COMMENT ON TABLE order_changes IS 'Changes made to orders after checkout (customer, guest or staff), reviewed by staff';
+
+CREATE INDEX idx_order_changes_order_id ON order_changes(order_id);
+CREATE INDEX idx_order_changes_unreviewed ON order_changes(created_at) WHERE reviewed_at IS NULL;
+
+ALTER TABLE order_changes ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY order_changes_service_role ON order_changes
+  FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+GRANT ALL ON order_changes TO service_role;
+
+
+-- ---------- order_guest_codes / order_guest_sessions ----------
+
+CREATE TABLE order_guest_codes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  code TEXT NOT NULL CHECK (code ~ '^\d{6}$'),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE order_guest_codes IS 'One-time codes emailed to a guest order''s address before the guest may change or cancel it';
+
+CREATE INDEX idx_order_guest_codes_order ON order_guest_codes(order_id, created_at DESC);
+
+ALTER TABLE order_guest_codes ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY order_guest_codes_service_role ON order_guest_codes
+  FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+GRANT ALL ON order_guest_codes TO service_role;
+
+CREATE TABLE order_guest_sessions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,                               -- SHA-256 of the cookie value
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE order_guest_sessions IS 'Short unlocks granted to a guest browser after a correct order code';
+
+CREATE INDEX idx_order_guest_sessions_order ON order_guest_sessions(order_id);
+
+ALTER TABLE order_guest_sessions ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY order_guest_sessions_service_role ON order_guest_sessions
+  FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+GRANT ALL ON order_guest_sessions TO service_role;
 
 
 -- ---------- subscriptions ----------
@@ -1738,6 +1818,86 @@ END;
 $$;
 
 COMMENT ON FUNCTION increment_email_usage IS 'Atomically increment email usage counter and return current state. Type must be transactional or campaign.';
+
+
+-- Save an order edit and its order_changes rows in one transaction.
+-- Returns no row when the order is no longer pending/confirmed, was changed
+-- since it was read, has (or is getting) a waybill for delivery edits, or the
+-- thank-you personalization token no longer matches.
+CREATE OR REPLACE FUNCTION apply_order_change(
+  p_order_id UUID,
+  p_expected_updated_at TIMESTAMPTZ,
+  p_updates JSONB,
+  p_changes JSONB,
+  p_requires_no_shipment BOOLEAN DEFAULT false,
+  p_personalization_token UUID DEFAULT NULL
+)
+RETURNS SETOF orders
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_row orders;
+  v_new orders;
+BEGIN
+  SELECT * INTO v_row FROM orders WHERE id = p_order_id FOR UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  IF v_row.status NOT IN ('pending', 'confirmed') THEN RETURN; END IF;
+  IF v_row.updated_at IS DISTINCT FROM p_expected_updated_at THEN RETURN; END IF;
+  IF p_requires_no_shipment AND (
+    v_row.speedy_waybill_id IS NOT NULL
+    OR (v_row.speedy_shipment_started_at IS NOT NULL
+        AND v_row.speedy_shipment_started_at > NOW() - INTERVAL '15 minutes')
+  ) THEN RETURN; END IF;
+  IF p_personalization_token IS NOT NULL AND (
+    v_row.personalization_token IS DISTINCT FROM p_personalization_token
+    OR v_row.personalization_token_expires_at IS NULL
+    OR v_row.personalization_token_expires_at < NOW()
+  ) THEN RETURN; END IF;
+
+  v_new := jsonb_populate_record(v_row, COALESCE(p_updates, '{}'::jsonb));
+
+  UPDATE orders SET
+    customer_first_name = v_new.customer_first_name,
+    customer_last_name = v_new.customer_last_name,
+    customer_phone = v_new.customer_phone,
+    shipping_address = v_new.shipping_address,
+    address_id = v_new.address_id,
+    delivery_method = v_new.delivery_method,
+    delivery_fee_eur = v_new.delivery_fee_eur,
+    wants_personalization = v_new.wants_personalization,
+    sports = v_new.sports,
+    sport_other = v_new.sport_other,
+    colors = v_new.colors,
+    flavors = v_new.flavors,
+    flavor_other = v_new.flavor_other,
+    dietary = v_new.dietary,
+    dietary_other = v_new.dietary_other,
+    size_upper = v_new.size_upper,
+    size_lower = v_new.size_lower,
+    additional_notes = v_new.additional_notes,
+    personalization_token = v_new.personalization_token,
+    personalization_token_expires_at = v_new.personalization_token_expires_at
+  WHERE id = p_order_id
+  RETURNING * INTO v_new;
+
+  INSERT INTO order_changes (
+    order_id, change_type, lines, old_values, new_values,
+    author_type, author_user_id, author_name, author_email, applied_to_subscription_id
+  )
+  SELECT
+    p_order_id, c->>'change_type',
+    COALESCE(c->'lines', '[]'::jsonb), COALESCE(c->'old_values', '{}'::jsonb), COALESCE(c->'new_values', '{}'::jsonb),
+    c->>'author_type', NULLIF(c->>'author_user_id', '')::uuid, c->>'author_name', c->>'author_email',
+    NULLIF(c->>'applied_to_subscription_id', '')::uuid
+  FROM jsonb_array_elements(COALESCE(p_changes, '[]'::jsonb)) AS c;
+
+  RETURN NEXT v_new;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION apply_order_change(UUID, TIMESTAMPTZ, JSONB, JSONB, BOOLEAN, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION apply_order_change(UUID, TIMESTAMPTZ, JSONB, JSONB, BOOLEAN, UUID) TO service_role;
 
 
 -- ============================================================================
