@@ -336,6 +336,61 @@ async function showOrder(page: Page, orderNumber: string) {
 }
 
 test.describe('"Остави избора на нас": the customer side', () => {
+  test('customer messages show only for their tier and way of ordering, on the page and at checkout', async ({ page }) => {
+    const shop = await createShop();
+    const both = 'Възможна замяна на размер до 05.01.2027.';
+    const checkoutOnly = `Тест само при поръчката ${uniqueSuffix()}`;
+    const { error } = await db.from('edition_messages').insert([
+      {
+        edition_id: shop.editionId,
+        body: both,
+        tiers: ['premium'],
+        modes: ['self_pick', 'staff_pick'],
+        show_on_page: true,
+        show_in_checkout: true,
+        show_in_email: true,
+        sort_order: 0,
+      },
+      {
+        edition_id: shop.editionId,
+        body: checkoutOnly,
+        tiers: ['premium'],
+        modes: ['staff_pick'],
+        show_on_page: false,
+        show_in_checkout: true,
+        show_in_email: false,
+        sort_order: 1,
+      },
+    ]);
+    expect(error).toBeNull();
+    const note = (text: string) => page.getByRole('note').filter({ hasText: text });
+
+    await openEdition(page, shop);
+    await modeCard(page, 'Избери сам').click();
+    // No tier yet, then a tier the message is not for
+    await expect(tierCard(page, 'Стандартна')).toBeVisible();
+    await expect(note(both)).toHaveCount(0);
+    await tierCard(page, 'Стандартна').click();
+    await expect(note(both)).toHaveCount(0);
+
+    await tierCard(page, 'Премиум').click();
+    await expect(note(both)).toBeVisible();
+    await expect(note(checkoutOnly)).toHaveCount(0);
+
+    await modeCard(page, 'Остави избора на нас').click();
+    await expect(modeCard(page, 'Остави избора на нас')).toHaveAttribute('aria-pressed', 'true');
+    await expect(note(both)).toBeVisible();
+    await expect(note(checkoutOnly)).toHaveCount(0);
+
+    await chooseSizes(page, 'M', 'L');
+    await fillDetailsStep(page, {
+      guestEmail: `gost.saobshtenie.${uniqueSuffix()}@fitflow.test`,
+      open: () => page.getByRole('button', { name: CONTINUE }).click(),
+    });
+    await expect(page.locator('main')).toContainText(`${shop.name} – Премиум`);
+    await expect(note(both)).toBeVisible();
+    await expect(note(checkoutOnly)).toBeVisible();
+  });
   test('a guest orders a premium box with sizes and a comment: no items, no stock taken, capacity held back', async ({ page }) => {
     const shop = await createShop();
     const email = `gost.nasha.${uniqueSuffix()}@fitflow.test`;

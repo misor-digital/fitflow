@@ -11,6 +11,7 @@ import type { CatalogData } from '@/lib/catalog';
 import { SOLD_OUT_NOTICE_KEY, editionCheckoutReady } from '@/lib/editions/wizard';
 import { soldOutNames, type SoldOutItem } from '@/lib/editions/reservation-client';
 import { editionPresetStyle, resolveEditionPresetId } from '@/lib/editions/presets';
+import { messagesFor, type CustomerMessage } from '@/lib/editions/messages';
 import OrderStepBox from './OrderStepBox';
 import OrderStepPersonalize from './OrderStepPersonalize';
 import OrderStepDetails from './OrderStepDetails';
@@ -26,7 +27,14 @@ interface OrderFlowProps {
   deliveryCycleId?: string;      // link order to delivery cycle
   orderType?: string;            // 'onetime-mystery' | 'onetime-revealed'
   /** Special box ("Избери сам"): the flow starts at the details step with the reserved items */
-  edition?: { slug: string; name: string; deliveryWorkingDays: number; preset: string };
+  edition?: {
+    slug: string;
+    name: string;
+    deliveryWorkingDays: number;
+    preset: string;
+    /** Customer messages ticked for the checkout */
+    messages?: CustomerMessage[];
+  };
 }
 
 /** An immediate order the server refused: the items that are gone (none when the reservation was lost). */
@@ -498,6 +506,7 @@ export default function OrderFlow({
           isSubmitting={isSubmitting}
           submitDisabled={renewing}
           isRevealedBox={isRevealedBox}
+          editionMessages={edition ? messagesFor(edition.messages, editionTier, editionMode) : []}
         />
       )}
 

@@ -867,6 +867,23 @@ test.describe('immediate order confirmation email', () => {
     expect(html).toContain('Ще подберем продуктите специално за теб.');
   });
 
+  test('shows the customer messages of the box once, escaped, with line breaks kept', () => {
+    const base = {
+      ...emailBase,
+      isImmediate: true,
+      editionName: 'Коледна кутия',
+      deliveryPromise: 'до 3 работни дни',
+      deliverByDate: '2026-12-04',
+    };
+    const text = 'Възможна замяна на размер до 05.01.2027.';
+    const html = generateConfirmationEmail({ ...base, editionMessages: [text, '<b>x</b>\nред 2'] });
+    expect(html.split(text)).toHaveLength(2);
+    expect(html).toContain('&lt;b&gt;x&lt;/b&gt;<br>ред 2');
+    expect(html).not.toContain('<b>x</b>');
+
+    expect(generateConfirmationEmail({ ...base, editionMessages: [] })).toBe(generateConfirmationEmail(base));
+  });
+
   test('a normal one-time order email is unchanged: cycle and personalization lines stay', () => {
     const html = generateConfirmationEmail({ ...emailBase, deliveryCycleName: 'Януарски цикъл' });
     expect(html).toContain('<strong>Цикъл:</strong> Януарски цикъл');

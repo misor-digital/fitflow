@@ -20,6 +20,7 @@ import {
   toEditionItem,
 } from '@/lib/editions/wizard';
 import { editionPresetStyle, getEditionPreset, resolveEditionPresetId } from '@/lib/editions/presets';
+import { messagesFor } from '@/lib/editions/messages';
 import ModePicker from './ModePicker';
 import TierPicker from './TierPicker';
 import SizePicker from './SizePicker';
@@ -211,6 +212,8 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   const staffPickComplete = tierData !== null && tierData.staffPickAvailable && sizesChosen;
 
   const lock: SectionLock = !tierData ? 'tier' : !sizesChosen ? 'size' : null;
+  // Customer messages for the chosen tier and way of ordering (none until both are chosen)
+  const shownMessages = messagesFor(edition.messages, tierData?.tier, mode);
   // Before a tier is chosen the sections of the first tier are shown, dimmed
   const shownSlots = (tierData ?? storefront.tiers[0])?.slots ?? [];
 
@@ -528,6 +531,20 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
                   onSelect={selectTier}
                   staffPick={staffPick}
                 />
+
+                {shownMessages.length > 0 && (
+                  <div className="mx-auto max-w-2xl space-y-2">
+                    {shownMessages.map((body, i) => (
+                      <p
+                        key={i}
+                        role="note"
+                        className="whitespace-pre-line rounded-xl border-l-4 border-[var(--edition-accent)] bg-[var(--edition-accent-soft)] p-4 text-sm font-semibold text-[var(--edition-ink)]"
+                      >
+                        {body}
+                      </p>
+                    ))}
+                  </div>
+                )}
 
                 {needsSizes && (
                   <SizePicker

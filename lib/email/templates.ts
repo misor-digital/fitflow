@@ -315,9 +315,15 @@ export function generateConfirmationEmail(
     data.deliverByDate ? `(до ${formatDateLong(data.deliverByDate)})` : '',
   ].filter(Boolean).join(' ');
 
+  const editionMessageLines = data.isImmediate
+    ? (data.editionMessages ?? [])
+        .map((body) => `<p style="margin: 10px 0 5px; font-weight: bold;">${escapeHtml(body).replace(/\r?\n/g, '<br>')}</p>`)
+        .join('')
+    : '';
+
   const cycleAndPersonalizationLines = data.isImmediate
     ? `${deliveryPromiseText ? `<p style="margin: 5px 0;"><strong>Доставка:</strong> ${deliveryPromiseText}</p>` : ''}
-              ${data.comment ? `<p style="margin: 5px 0;"><strong>Коментар:</strong> ${escapeHtml(data.comment)}</p>` : ''}`
+              ${data.comment ? `<p style="margin: 5px 0;"><strong>Коментар:</strong> ${escapeHtml(data.comment)}</p>` : ''}${editionMessageLines}`
     : `<p style="margin: 5px 0;"><strong>Цикъл:</strong> ${data.deliveryCycleName ? escapeHtml(data.deliveryCycleName) : 'следващия цикъл на доставка'}</p>
               <p style="margin: 5px 0;"><strong>Персонализация:</strong> ${data.wantsPersonalization ? 'Да' : 'Не'}</p>`;
 

@@ -22,6 +22,7 @@ import { getEditionBySlug, listEditions, type Edition, type EditionSlot } from '
 import { getOptions } from '@/lib/data/catalog';
 import { listCategoryProperties, listInventoryProducts } from '@/lib/data/inventory';
 import { EDITION_TIERS, TIER_BOX_TYPE } from '@/lib/editions/tiers';
+import { toCustomerMessage, type CustomerMessage } from '@/lib/editions/messages';
 
 // ============================================================================
 // Types
@@ -93,6 +94,8 @@ export interface EditionStorefront {
     tiers: EditionTier[];
     deliveryWorkingDays: number;
     preset: string;
+    /** Customer messages ticked for the edition page */
+    messages: CustomerMessage[];
   };
   tiers: StorefrontTier[];
   categories: StorefrontCategory[];
@@ -312,6 +315,7 @@ export async function getEditionStorefront(
       tiers,
       deliveryWorkingDays: edition.delivery_working_days,
       preset: edition.preset,
+      messages: (edition.messages ?? []).filter((m) => m.show_on_page).map(toCustomerMessage),
     },
     tiers: tierList,
     categories,

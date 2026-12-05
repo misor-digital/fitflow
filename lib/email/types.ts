@@ -123,6 +123,8 @@ export interface ConfirmationEmailData {
   staffPicks?: boolean;
   /** The customer's comment on an immediate order */
   comment?: string;
+  /** Customer messages of the special box for the ordered tier and way of ordering (texts current at order time) */
+  editionMessages?: string[];
   shippingAddress?: {
     firstName: string;
     lastName: string;

@@ -8,6 +8,7 @@ import {
 } from '@/lib/data';
 import OrderFlow from '@/components/order/OrderFlow';
 import { getEditionBySlug } from '@/lib/data/editions';
+import { toCustomerMessage, type CustomerMessage } from '@/lib/editions/messages';
 import { redirect } from 'next/navigation';
 import Navigation from '@/components/Navigation';
 import Footer from '@/components/Footer';
@@ -34,7 +35,9 @@ export default async function OrderPage({ searchParams }: OrderPageProps) {
 
   // Special box: the details and confirmation steps for an edition. A switched-off edition
   // still opens: a customer holding a reservation can finish.
-  let edition: { slug: string; name: string; deliveryWorkingDays: number; preset: string } | undefined;
+  let edition:
+    | { slug: string; name: string; deliveryWorkingDays: number; preset: string; messages: CustomerMessage[] }
+    | undefined;
   if (params.edition !== undefined) {
     const found = params.edition ? await getEditionBySlug(params.edition) : null;
     if (!found) redirect('/');
@@ -43,6 +46,7 @@ export default async function OrderPage({ searchParams }: OrderPageProps) {
       name: found.name,
       deliveryWorkingDays: found.delivery_working_days,
       preset: found.preset,
+      messages: (found.messages ?? []).filter((m) => m.show_in_checkout).map(toCustomerMessage),
     };
   }
 

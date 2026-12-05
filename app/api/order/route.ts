@@ -38,6 +38,7 @@ import { getDeliveryFee } from '@/lib/delivery/pricing';
 import { readReservationToken } from '@/lib/editions/reservation-cookie';
 import { validateStaffPickRequest } from '@/lib/editions/selection';
 import { TIER_BOX_TYPE } from '@/lib/editions/tiers';
+import { messagesFor } from '@/lib/editions/messages';
 import { computeImmediateDeliveryDates, formatWorkingDaysPromise } from '@/lib/utils/working-days';
 import { todaySofia } from '@/lib/utils/sofia-time';
 
@@ -1092,6 +1093,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         emailData.deliveryPromise = formatWorkingDaysPromise(immediate.edition.delivery_working_days);
         emailData.deliverByDate = order.deliver_by_date ?? immediate.deliverBy;
         emailData.comment = immediate.comment ?? undefined;
+        const editionMessages = messagesFor(
+          (immediate.edition.messages ?? []).filter((m) => m.show_in_email),
+          immediate.tier,
+          immediate.mode,
+        );
+        if (editionMessages.length > 0) emailData.editionMessages = editionMessages;
         if (immediate.mode === 'staff_pick') {
           // No items yet: staff pick them later
           emailData.staffPicks = true;

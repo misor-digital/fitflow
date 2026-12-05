@@ -24,6 +24,8 @@ interface OrderStepConfirmProps {
   isRevealedBox?: boolean;
   /** Holds the confirm button back without showing the "sending" state */
   submitDisabled?: boolean;
+  /** Special box: the customer messages for the chosen tier and way of ordering */
+  editionMessages?: string[];
 }
 
 export default function OrderStepConfirm({
@@ -34,6 +36,7 @@ export default function OrderStepConfirm({
   isSubmitting,
   isRevealedBox = false,
   submitDisabled = false,
+  editionMessages = [],
 }: OrderStepConfirmProps) {
   const store = useOrderStore();
   const { upcomingDelivery, fetchUpcomingDelivery } = useDeliveryStore();
@@ -198,6 +201,15 @@ export default function OrderStepConfirm({
                   Коментар: {store.editionComment.trim()}
                 </div>
               )}
+              {editionMessages.map((body, i) => (
+                <p
+                  key={i}
+                  role="note"
+                  className="whitespace-pre-line rounded-lg border-l-4 border-[var(--edition-accent)] bg-[var(--edition-accent-soft)] p-3 text-sm sm:text-base font-semibold text-[var(--edition-ink)]"
+                >
+                  {body}
+                </p>
+              ))}
             </div>
           )}
 
