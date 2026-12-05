@@ -417,11 +417,16 @@ test.describe('"Избери сам": special box', () => {
     await openEdition(page, shop);
     await tierCard(page, 'Премиум').click();
 
-    // The sizes come first
+    // The sizes come first; until both are chosen no product is shown
     await expect(page.getByRole('heading', { level: 2, name: 'Твоят размер' })).toBeVisible();
-    await expect(page.getByText('Първо избери размер').first()).toBeVisible();
+    await expect(page.getByText('Избери размер, за да видиш продуктите.')).toBeVisible();
+    await expect(section(page, shop.snacks)).toHaveCount(0);
+    await expect(section(page, shop.clothes)).toHaveCount(0);
+    await page.getByRole('group', { name: 'Горна част', exact: true }).getByRole('button', { name: 'M', exact: true }).click();
+    await expect(section(page, shop.snacks)).toHaveCount(0);
 
     await chooseSizes(page, 'M', 'L');
+    await expect(page.getByText('Избери размер, за да видиш продуктите.')).toHaveCount(0);
 
     const clothes = section(page, shop.clothes);
     await expect(clothes.getByRole('group', { name: shop.top, exact: true })).toBeVisible();
@@ -444,6 +449,39 @@ test.describe('"Избери сам": special box', () => {
     await expect(clothes.getByText('0 от 1')).toBeVisible();
     await expect(clothes.getByRole('button', { name: 'Избрано ✓' })).toHaveCount(0);
     await expect(clothes.getByRole('button', { name: 'син · S' })).toBeVisible();
+  });
+
+  test('switching to standard and back to premium keeps the sizes and the chosen garment', async ({ page }) => {
+    const shop = await createShop();
+
+    await openEdition(page, shop);
+    await tierCard(page, 'Премиум').click();
+    await chooseSizes(page, 'M', 'L');
+    await choose(page, shop.clothes, shop.top);
+    await choose(page, shop.accessories, shop.accessory);
+    await choose(page, shop.snacks, shop.snackA);
+    await choose(page, shop.snacks, shop.snackB);
+
+    await tierCard(page, 'Стандартна').click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Твоят размер' })).toHaveCount(0);
+    await expect(section(page, shop.clothes)).toHaveCount(0);
+    await expect(section(page, shop.snacks).getByText('2 от 2')).toBeVisible();
+    await expect(section(page, shop.accessories).getByText('1 от 1')).toBeVisible();
+
+    await tierCard(page, 'Премиум').click();
+    await expect(page.getByRole('group', { name: 'Горна част', exact: true }).getByRole('button', { name: 'M', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('group', { name: 'Долна част', exact: true }).getByRole('button', { name: 'L', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(section(page, shop.clothes).getByText('1 от 1')).toBeVisible();
+    await expect(card(page, shop.clothes, shop.top).getByRole('button', { name: 'Избрано ✓' })).toBeVisible();
+    await expect(section(page, shop.snacks).getByText('2 от 2')).toBeVisible();
+    await expect(page.getByRole('button', { name: CONTINUE })).toBeEnabled();
+
+    // A new top size is a new choice: the M top does not come back after another round trip
+    await page.getByRole('group', { name: 'Горна част', exact: true }).getByRole('button', { name: 'S', exact: true }).click();
+    await expect(section(page, shop.clothes).getByText('0 от 1')).toBeVisible();
+    await tierCard(page, 'Стандартна').click();
+    await tierCard(page, 'Премиум').click();
+    await expect(section(page, shop.clothes).getByText('0 от 1')).toBeVisible();
   });
 
   test('a logged-in customer orders a premium box and finds it in the account', async ({ page }) => {

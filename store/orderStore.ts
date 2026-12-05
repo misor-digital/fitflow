@@ -15,7 +15,7 @@ import type { BoxTypeId, UserInput } from '@/lib/catalog';
 import type { OrderUserInput, OrderStep, AddressInput, DeliveryMethod, SpeedyOfficeSelection, EditionItemInput } from '@/lib/order';
 import { INITIAL_ORDER_INPUT } from '@/lib/order';
 import { TIER_BOX_TYPE } from '@/lib/editions/tiers';
-import { editionDraftKey } from '@/lib/editions/wizard';
+import { EMPTY_EDITION_MEMORY, editionDraftKey, type EditionMemory } from '@/lib/editions/wizard';
 import { isImmediateOrderType } from '@/lib/order/immediate';
 import type { EditionMode, EditionTier } from '@/lib/supabase/types';
 
@@ -127,6 +127,12 @@ interface OrderStore extends OrderUserInput {
   clearEdition: () => void;
 
   /**
+   * Choices the edition page remembers while the customer switches tiers and ways of ordering
+   * (see EditionMemory). Belongs to the current edition; never sent to the server.
+   */
+  editionMemory: EditionMemory;
+  updateEditionMemory: (memory: Partial<EditionMemory>) => void;
+  /**
    * A "Запази отново" request is in flight (null when none). Kept here, not in a component,
    * so it survives leaving and returning to the checkout. It is released only when the request
    * has resolved (success or failure) and is never persisted, so a reload clears it.
@@ -156,6 +162,7 @@ export const useOrderStore = create<OrderStore>()(
       ...INITIAL_ORDER_INPUT,
       currentStep: 1 as OrderStep,
       reservationRenewing: null,
+      editionMemory: EMPTY_EDITION_MEMORY,
 
       // Step 1: Box Selection
       setBoxType: (boxType) => set({ boxType }),
@@ -253,6 +260,7 @@ export const useOrderStore = create<OrderStore>()(
                   editionComment: '',
                   editionSizeUpper: '',
                   editionSizeLower: '',
+                  editionMemory: EMPTY_EDITION_MEMORY,
                   reservationId: null,
                   reservationExpiresAt: null,
                 }),
@@ -368,10 +376,12 @@ export const useOrderStore = create<OrderStore>()(
           editionSizeUpper: '',
           editionSizeLower: '',
           editionDeliveryWorkingDays: null,
+          editionMemory: EMPTY_EDITION_MEMORY,
           reservationId: null,
           reservationExpiresAt: null,
           reservationRenewing: null,
         }),
+      updateEditionMemory: (memory) => set((state) => ({ editionMemory: { ...state.editionMemory, ...memory } })),
 
       startRenewal: () => {
         const startedAt = Date.now();
@@ -400,7 +410,13 @@ export const useOrderStore = create<OrderStore>()(
       },
 
       // Reset
-      reset: () => set({ ...INITIAL_ORDER_INPUT, currentStep: 1 as OrderStep, reservationRenewing: null }),
+      reset: () =>
+        set({
+          ...INITIAL_ORDER_INPUT,
+          currentStep: 1 as OrderStep,
+          reservationRenewing: null,
+          editionMemory: EMPTY_EDITION_MEMORY,
+        }),
     }),
     {
       name: 'fitflow-order-storage',

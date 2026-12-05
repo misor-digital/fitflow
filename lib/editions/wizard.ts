@@ -107,6 +107,60 @@ export function pruneItems(
   return result;
 }
 
+/**
+ * What the edition page remembers of the customer's choices while they switch tiers and ways
+ * of ordering, so coming back restores them. Never sent to the server and not a reservation:
+ * only the draft (tier, sizes, items) is reserved and ordered.
+ */
+export interface EditionMemory {
+  sizeUpper: string;
+  sizeLower: string;
+  items: EditionItemInput[];
+}
+
+export const EMPTY_EDITION_MEMORY: EditionMemory = { sizeUpper: '', sizeLower: '', items: [] };
+
+/** The draft items followed by remembered items of other variants (the draft's quantities win). */
+export function mergeItems(draft: EditionItemInput[], remembered: EditionItemInput[]): EditionItemInput[] {
+  const inDraft = new Set(draft.map((i) => i.variantId));
+  return [...draft, ...remembered.filter((i) => !inDraft.has(i.variantId))];
+}
+
+/**
+ * The items to remember after a change of the draft: the draft itself, plus remembered items of
+ * categories the current tier has no slot for (e.g. the garment while the standard box is chosen).
+ * Remembered items of the tier's own categories are replaced by what the draft now holds.
+ */
+export function rememberItems(
+  draft: EditionItemInput[],
+  remembered: EditionItemInput[],
+  tier: StorefrontTier | null,
+  index: Map<string, VariantLocation>,
+): EditionItemInput[] {
+  const tierCategories = new Set(tier?.slots.map((s) => s.categoryId) ?? []);
+  const others = remembered.filter((item) => {
+    const location = index.get(item.variantId);
+    return location !== undefined && !tierCategories.has(location.category.id);
+  });
+  return mergeItems(draft, others);
+}
+
+/** Remembered items without garments that do not fit the given sizes (and without unknown variants). */
+export function keepFittingItems(
+  items: EditionItemInput[],
+  sizeUpper: string,
+  sizeLower: string,
+  index: Map<string, VariantLocation>,
+): EditionItemInput[] {
+  return items.filter((item) => {
+    const location = index.get(item.variantId);
+    if (!location) return false;
+    if (!location.category.isSized) return true;
+    const size = wantedSize(location.product.garmentPart, sizeUpper, sizeLower);
+    return !!size && location.variant.size === size;
+  });
+}
+
 /** "1 × Добавки · 1 × Спортен аксесоар": what a tier contains. */
 export function formatSlotSummary(tier: StorefrontTier): string {
   return tier.slots.map((s) => `${s.quantity} × ${s.categoryName}`).join(' · ');

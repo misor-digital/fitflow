@@ -851,6 +851,15 @@ test.describe('"Остави избора на нас": the customer side', () =
     await expect(tierCard(page, 'Стандартна')).toHaveAttribute('aria-pressed', 'true');
     await expect(section(page, shop.snacks)).toHaveCount(0);
     await expect(page.getByRole('button', { name: CONTINUE })).toBeEnabled();
+
+    // Back to "Избери сам": the products chosen before are chosen again
+    await modeCard(page, 'Избери сам').click();
+    await expect(section(page, shop.snacks).getByText('2 от 2')).toBeVisible();
+    await expect(section(page, shop.accessories).getByText('1 от 1')).toBeVisible();
+    await expect(
+      section(page, shop.snacks).getByRole('group', { name: shop.snackA, exact: true }).getByRole('button', { name: 'Избрано ✓' }),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: CONTINUE })).toBeEnabled();
   });
 
   test('the account order page says staff will choose the items, then lists them once assigned', async ({ page }) => {

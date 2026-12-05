@@ -12,7 +12,10 @@ import {
   SOLD_OUT_NOTICE_KEY,
   editionDraftKey,
   indexVariants,
+  keepFittingItems,
+  mergeItems,
   pruneItems,
+  rememberItems,
   soldOutMessage,
   toEditionItem,
 } from '@/lib/editions/wizard';
@@ -176,6 +179,14 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     }
   }, [sameEdition, items, edition.slug]);
 
+  // Remembered items of variants the page no longer offers are forgotten; those of other tiers stay
+  useEffect(() => {
+    if (!sameEdition) return;
+    const state = useOrderStore.getState();
+    const known = state.editionMemory.items.filter((item) => index.has(item.variantId));
+    if (known.length !== state.editionMemory.items.length) state.updateEditionMemory({ items: known });
+  }, [sameEdition, index]);
+
   // The "you can choose up to N" message goes away by itself
   useEffect(() => {
     if (!limitCategory) return;
@@ -204,30 +215,45 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
   const shownSlots = (tierData ?? storefront.tiers[0])?.slots ?? [];
 
   function commitItems(next: EditionItemInput[]) {
-    useOrderStore.getState().updateEditionDraft({ items: next });
+    const state = useOrderStore.getState();
+    state.updateEditionDraft({ items: next });
+    state.updateEditionMemory({ items: rememberItems(next, state.editionMemory.items, tierData, index) });
   }
 
   function selectTier(tier: EditionTier) {
     if (tier === storeTier) return;
     const next = storefront.tiers.find((t) => t.tier === tier) ?? null;
+    const memory = useOrderStore.getState().editionMemory;
+    // A tier with clothing gets the sizes back that were chosen earlier
     const keepSizes = next?.needsSizes ?? false;
-    const nextUpper = keepSizes ? storeSizeUpper : '';
-    const nextLower = keepSizes ? storeSizeLower : '';
-    useOrderStore.getState().updateEditionDraft({
-      tier,
-      sizeUpper: nextUpper,
-      sizeLower: nextLower,
-      items: pruneItems(items, next, nextUpper, nextLower, index),
-    });
+    const nextUpper = keepSizes ? storeSizeUpper || memory.sizeUpper : '';
+    const nextLower = keepSizes ? storeSizeLower || memory.sizeLower : '';
+
+    if (staffPick) {
+      useOrderStore.getState().updateEditionDraft({ tier, sizeUpper: nextUpper, sizeLower: nextLower, items: [] });
+      return;
+    }
+    // Items of categories the new tier also has carry over; remembered ones (the garment) come back
+    const merged = mergeItems(items, memory.items);
+    const nextItems = pruneItems(merged, next, nextUpper, nextLower, index);
+    useOrderStore.getState().updateEditionDraft({ tier, sizeUpper: nextUpper, sizeLower: nextLower, items: nextItems });
+    useOrderStore.getState().updateEditionMemory({ items: rememberItems(nextItems, merged, next, index) });
   }
 
   function changeSize(part: 'upper' | 'lower', size: string) {
     const nextUpper = part === 'upper' ? size : sizeUpper;
     const nextLower = part === 'lower' ? size : sizeLower;
+    const memory = useOrderStore.getState().editionMemory;
     useOrderStore.getState().updateEditionDraft({
       sizeUpper: nextUpper,
       sizeLower: nextLower,
       items: pruneItems(items, tierData, nextUpper, nextLower, index),
+    });
+    // A new size is a new choice: garments in the old size are not brought back later
+    useOrderStore.getState().updateEditionMemory({
+      sizeUpper: nextUpper,
+      sizeLower: nextLower,
+      items: keepFittingItems(memory.items, nextUpper, nextLower, index),
     });
   }
 
@@ -337,6 +363,10 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     }
 
     useOrderStore.getState().setEditionMode(next);
+    // Back to "Избери сам": the products chosen before come back (stock is checked again on Continue)
+    const afterSwitch = useOrderStore.getState();
+    const restored = pruneItems(afterSwitch.editionMemory.items, tierData, sizeUpper, sizeLower, index);
+    if (restored.length > 0) afterSwitch.updateEditionDraft({ items: restored });
   }
 
   // The page can end up in staff-pick mode without a click on a mode card: an edition that
@@ -495,25 +525,30 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
                   />
                 )}
 
-                {!staffPick && (
-                  <div className="space-y-6">
-                    {shownSlots.map((slot) => (
-                      <SlotSection
-                        key={slot.categoryId}
-                        slot={slot}
-                        category={storefront.categories.find((c) => c.id === slot.categoryId)}
-                        lock={lock}
-                        count={lock === 'tier' ? 0 : countIn(slot.categoryId)}
-                        overLimit={limitCategory === slot.categoryId}
-                        sizeUpper={sizeUpper}
-                        sizeLower={sizeLower}
-                        quantities={quantities}
-                        onSelect={selectVariant}
-                        onStep={stepVariant}
-                      />
-                    ))}
-                  </div>
-                )}
+                {!staffPick &&
+                  (tierData && needsSizes && !sizesChosen ? (
+                    <p className="rounded-2xl bg-gray-50 p-6 text-center text-base font-semibold text-gray-600">
+                      Избери размер, за да видиш продуктите.
+                    </p>
+                  ) : (
+                    <div className="space-y-6">
+                      {shownSlots.map((slot) => (
+                        <SlotSection
+                          key={slot.categoryId}
+                          slot={slot}
+                          category={storefront.categories.find((c) => c.id === slot.categoryId)}
+                          lock={lock}
+                          count={lock === 'tier' ? 0 : countIn(slot.categoryId)}
+                          overLimit={limitCategory === slot.categoryId}
+                          sizeUpper={sizeUpper}
+                          sizeLower={sizeLower}
+                          quantities={quantities}
+                          onSelect={selectVariant}
+                          onStep={stepVariant}
+                        />
+                      ))}
+                    </div>
+                  ))}
 
                 <section>
                   <label htmlFor="edition-comment" className="mb-2 block text-lg font-bold text-[var(--edition-ink)]">

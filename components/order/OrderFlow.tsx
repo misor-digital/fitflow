@@ -420,6 +420,8 @@ export default function OrderFlow({
     const state = useOrderStore.getState();
     // Any change of the items also drops the stale reservation
     state.updateEditionDraft({ items: state.editionItems.filter((i) => !gone.has(i.variantId)) });
+    // Nor may the edition page bring them back when the customer switches tiers
+    state.updateEditionMemory({ items: state.editionMemory.items.filter((i) => !gone.has(i.variantId)) });
     router.push(`/box/special/${encodeURIComponent(edition.slug)}`);
   }, [edition, refusal, router]);
 
