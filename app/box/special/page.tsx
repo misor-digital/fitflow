@@ -15,7 +15,7 @@ export default async function SpecialBoxesPage() {
   const editions = (await listDiscoverableEditions()).map(toActiveEditionCard);
 
   return (
-    <div className="bg-white px-4 pb-16 pt-28 sm:px-5 sm:pt-32">
+    <div className="min-h-screen bg-white px-4 pb-16 pt-28 sm:px-5 sm:pt-32">
       <div className="mx-auto max-w-5xl">
         <h1 className="mb-3 text-center text-3xl font-bold text-[var(--color-brand-navy)] sm:text-4xl md:text-5xl">
           Специални кутии

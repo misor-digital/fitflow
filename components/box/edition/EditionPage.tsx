@@ -435,7 +435,7 @@ export default function EditionPage({ storefront: initialStorefront, prices }: E
     <div
       data-edition-preset={resolveEditionPresetId(edition.preset)}
       style={editionPresetStyle(edition.preset)}
-      className="bg-white text-[var(--edition-ink)]"
+      className="min-h-screen bg-white text-[var(--edition-ink)]"
     >
       <section className="relative overflow-hidden bg-[var(--edition-ink)] px-4 pb-12 pt-28 sm:px-5 sm:pb-16 sm:pt-32">
         {Decoration && <Decoration />}

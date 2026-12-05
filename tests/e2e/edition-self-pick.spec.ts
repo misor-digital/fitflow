@@ -352,6 +352,8 @@ test.describe('"Избери сам": special box', () => {
     await expect(section(page, shop.snacks).getByText('0 от 2')).toBeVisible();
     const snackC = card(page, shop.snacks, shop.snackC);
     await expect(snackC.getByText('Последна бройка')).toBeVisible();
+    // A slot with several places does not show how many units are in stock
+    await expect(section(page, shop.snacks).getByText(/Налични/)).toHaveCount(0);
     await choose(page, shop.snacks, shop.snackC);
     await expect(section(page, shop.snacks).getByText('1 от 2')).toBeVisible();
     const more = snackC.getByRole('button', { name: 'Увеличи' });

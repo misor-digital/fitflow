@@ -133,8 +133,6 @@ export default function ProductCard({
               <span className="text-red-600">Изчерпано</span>
             ) : current.available === 1 ? (
               <span className="text-[var(--edition-accent-text)]">Последна бройка</span>
-            ) : slotCount > 1 ? (
-              <span className="text-gray-500">Налични: {current.available}</span>
             ) : null}
           </p>
 
