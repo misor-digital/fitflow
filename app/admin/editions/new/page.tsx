@@ -25,6 +25,8 @@ export default async function NewEditionPage() {
       <div className="bg-white rounded-xl shadow-sm p-6">
         <EditionForm categories={categories} products={products} prices={prices} />
       </div>
+
+      <p className="mt-6 text-sm text-gray-500">Съобщения може да добавите, след като запазите кутията.</p>
     </div>
   );
 }

@@ -48,6 +48,7 @@ const SLUG_TAKEN_MESSAGE = 'Вече има специална кутия с т�
 const SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const STALE_MESSAGE = 'Специалната кутия е променена от друг служител. Презаредете страницата.';
 const TOO_LARGE_MESSAGE = `Кутията може да съдържа най-много ${MAX_BOX_ITEMS} продукта.`;
+const TOO_MANY_MESSAGES_MESSAGE = 'Може да има най-много 10 съобщения.';
 
 export const MAX_EDITION_SLUG_LENGTH = 100;
 export const MAX_EDITION_NAME_LENGTH = 200;
@@ -95,6 +96,9 @@ function dbError(context: string, error: unknown): EditionError {
   if (message.includes('BOX_TOO_LARGE')) {
     return validation(TOO_LARGE_MESSAGE);
   }
+  if (message.includes('TOO_MANY_MESSAGES')) {
+    return validation(TOO_MANY_MESSAGES_MESSAGE);
+  }
 
   console.error(`Editions: ${context}:`, error);
   return new EditionError('DB_ERROR', DB_ERROR_MESSAGE);
@@ -121,7 +125,25 @@ export type Edition = EditionRow & {
   slots: EditionSlot[];
   /** The optional limit list; empty = every active product in the slot categories */
   product_ids: string[];
+  /** Customer notices, in display order */
+  messages: EditionMessage[];
 };
+
+/** A customer notice: shown for the given tiers and ways of ordering, in the ticked places. */
+export interface EditionMessage {
+  id: string;
+  body: string;
+  tiers: EditionTier[];
+  modes: EditionMode[];
+  show_on_page: boolean;
+  show_in_checkout: boolean;
+  show_in_email: boolean;
+}
+
+export type EditionMessageInput = Omit<EditionMessage, 'id'>;
+
+export const MAX_EDITION_MESSAGES = 10;
+export const MAX_EDITION_MESSAGE_LENGTH = 1000;
 
 export interface EditionSlotInput {
   tier: EditionTier;
@@ -517,4 +539,60 @@ export async function setEditionActive(
   if (error) throw dbError('switching edition', error);
 
   return committedEdition(data);
+}
+
+// ============================================================================
+// Customer messages
+// ============================================================================
+
+/**
+ * Replace the customer messages of an edition. Saved under the edition row lock but
+ * without changing the edition itself, so its revision (updated_at) stays and customers
+ * in the middle of a checkout are not refused. Two staff saving at once: the last wins.
+ */
+export async function saveEditionMessages(
+  editionId: string,
+  messages: EditionMessageInput[],
+): Promise<EditionMessage[]> {
+  if (messages.length > MAX_EDITION_MESSAGES) throw validation(TOO_MANY_MESSAGES_MESSAGE);
+
+  const cleaned = messages.map((message) => {
+    const body = message.body.trim();
+    if (body.length === 0) throw validation('Въведете текст на съобщението.');
+    if (body.length > MAX_EDITION_MESSAGE_LENGTH) {
+      throw validation(`Съобщението може да е до ${MAX_EDITION_MESSAGE_LENGTH} знака.`);
+    }
+    const tiers = EDITION_TIERS.filter((t) => message.tiers.includes(t));
+    if (tiers.length === 0) throw validation('Изберете поне един вид кутия за съобщението.');
+    const modes = EDITION_MODES.filter((m) => message.modes.includes(m));
+    if (modes.length === 0) throw validation('Изберете поне един начин на поръчка за съобщението.');
+    if (!message.show_on_page && !message.show_in_checkout && !message.show_in_email) {
+      throw validation('Изберете къде да се показва съобщението.');
+    }
+    return {
+      body,
+      tiers,
+      modes,
+      show_on_page: message.show_on_page,
+      show_in_checkout: message.show_in_checkout,
+      show_in_email: message.show_in_email,
+    };
+  });
+
+  const { data, error } = await supabaseAdmin.rpc('save_edition_messages', {
+    p_edition_id: editionId,
+    p_messages: cleaned,
+  });
+  if (error) throw dbError('saving edition messages', error);
+  if (!Array.isArray(data)) throw new EditionError('DB_ERROR', DB_ERROR_MESSAGE);
+
+  return (data as EditionMessage[]).map((m) => ({
+    id: m.id,
+    body: m.body,
+    tiers: m.tiers,
+    modes: m.modes,
+    show_on_page: m.show_on_page,
+    show_in_checkout: m.show_in_checkout,
+    show_in_email: m.show_in_email,
+  }));
 }

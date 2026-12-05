@@ -37,7 +37,7 @@ export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string };
 /** Call an admin API route and return the parsed JSON or a Bulgarian error message. */
 export async function sendJson<T = Record<string, unknown>>(
   url: string,
-  method: 'POST' | 'PATCH' | 'DELETE',
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   body?: unknown,
 ): Promise<ApiResult<T>> {
   try {

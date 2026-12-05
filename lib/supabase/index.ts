@@ -64,6 +64,8 @@ export type {
   EditionSlotInsert,
   EditionSlotUpdate,
   EditionProductRow,
+  EditionMessageRow,
+  EditionMessageInsert,
   InventoryReservationStatus,
   ReservationSlotSnapshot,
   EditionSlotSnapshot,

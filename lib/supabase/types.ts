@@ -858,6 +858,32 @@ export interface EditionProductRow {
   product_id: string;
 }
 
+/** A customer notice of an edition, for chosen tiers and ways of ordering, in the ticked places */
+export interface EditionMessageRow {
+  id: string;
+  edition_id: string;
+  body: string;
+  tiers: EditionTier[];
+  modes: EditionMode[];
+  show_on_page: boolean;
+  show_in_checkout: boolean;
+  show_in_email: boolean;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface EditionMessageInsert {
+  id?: string;
+  edition_id: string;
+  body: string;
+  tiers: EditionTier[];
+  modes: EditionMode[];
+  show_on_page?: boolean;
+  show_in_checkout?: boolean;
+  show_in_email?: boolean;
+  sort_order?: number;
+}
+
 // ============================================================================
 // Inventory Reservation Tables (short holds on stock; never change quantity)
 // ============================================================================
@@ -1856,6 +1882,17 @@ export interface Database {
           referencedColumns: ['id'];
         }];
       };
+      edition_messages: {
+        Row: ToRecord<EditionMessageRow>;
+        Insert: ToRecord<EditionMessageInsert>;
+        Update: Partial<ToRecord<EditionMessageInsert>>;
+        Relationships: [{
+          foreignKeyName: 'edition_messages_edition_id_fkey';
+          columns: ['edition_id'];
+          referencedRelation: 'editions';
+          referencedColumns: ['id'];
+        }];
+      };
       inventory_reservations: {
         Row: ToRecord<InventoryReservationRow>;
         Insert: ToRecord<InventoryReservationInsert>;
@@ -2296,7 +2333,16 @@ export interface Database {
       };
       get_editions_full: {
         Args: { p_id?: string | null; p_slug?: string | null };
-        /** JSON array of editions with `slots` and `product_ids`; see lib/data/editions.ts */
+        /** JSON array of editions with `slots`, `product_ids` and `messages`; see lib/data/editions.ts */
+        Returns: unknown;
+      };
+      save_edition_messages: {
+        Args: {
+          p_edition_id: string;
+          /** [{ body, tiers, modes, show_on_page, show_in_checkout, show_in_email }] in display order */
+          p_messages: Record<string, unknown>[];
+        };
+        /** The saved messages (JSON array). Raises EDITION_NOT_FOUND or TOO_MANY_MESSAGES; never changes the edition */
         Returns: unknown;
       };
       get_orders_needing_delivery_action: {

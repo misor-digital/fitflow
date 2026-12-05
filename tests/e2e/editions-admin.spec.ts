@@ -95,6 +95,10 @@ test.describe('editions admin', () => {
         data: { slug: `test-${uniqueSuffix()}`, name: 'Нещо', modes: ['self_pick'], tiers: [], slots: [] },
       });
       expect(created403.status()).toBe(403);
+      const messages403 = await page.request.put('/api/admin/editions/00000000-0000-4000-8000-000000000000/messages', {
+        data: { messages: [] },
+      });
+      expect(messages403.status()).toBe(403);
     } finally {
       await db.auth.admin.deleteUser(userId);
     }
@@ -121,7 +125,7 @@ test.describe('editions admin', () => {
       await block.getByRole('button', { name: '+ Добави категория' }).click();
       await block.getByLabel('Категория').selectOption({ label: categoryName });
       await block.getByLabel('Брой').fill('2');
-      await page.getByRole('button', { name: 'Запази' }).click();
+      await page.getByRole('button', { name: 'Запази', exact: true }).click();
 
       await page.waitForURL((url) => url.pathname === '/admin/editions');
       const row = page.getByRole('row').filter({ hasText: name });
@@ -153,22 +157,22 @@ test.describe('editions admin', () => {
     await login(page, staff.email);
     await page.goto('/admin/editions/new');
     await fillBasics(page, `Тест кутия ${unique}`, `test-${unique}`);
-    await page.getByRole('button', { name: 'Запази' }).click();
+    await page.getByRole('button', { name: 'Запази', exact: true }).click();
     await expect(page.locator('form').getByRole('alert')).toHaveText('Изберете поне един вид кутия.');
 
     await page.getByLabel('Адрес (slug)').fill('Koleda 2');
-    await page.getByRole('button', { name: 'Запази' }).click();
+    await page.getByRole('button', { name: 'Запази', exact: true }).click();
     await expect(page.locator('form').getByRole('alert')).toHaveText(
       'Адресът може да съдържа само малки латински букви, цифри и тирета.',
     );
 
     // `koleda` comes from the local seed data
     await page.getByLabel('Адрес (slug)').fill('koleda');
-    await page.getByRole('button', { name: 'Запази' }).click();
+    await page.getByRole('button', { name: 'Запази', exact: true }).click();
     await expect(page.locator('form').getByRole('alert')).toHaveText('Вече има специална кутия с този адрес.');
 
     await page.getByLabel('Адрес (slug)').fill('mystery');
-    await page.getByRole('button', { name: 'Запази' }).click();
+    await page.getByRole('button', { name: 'Запази', exact: true }).click();
     await expect(page.locator('form').getByRole('alert')).toHaveText('Вече има специална кутия с този адрес.');
 
     // Slugs kept for other pages and for the public edition API
@@ -177,7 +181,7 @@ test.describe('editions admin', () => {
       const response = page.waitForResponse(
         (r) => new URL(r.url()).pathname === '/api/admin/editions' && r.request().method() === 'POST',
       );
-      await page.getByRole('button', { name: 'Запази' }).click();
+      await page.getByRole('button', { name: 'Запази', exact: true }).click();
       const result = await response;
       expect(result.status(), reserved).toBe(400);
       expect((await result.json()).error, reserved).toBe('Вече има специална кутия с този адрес.');
@@ -185,7 +189,7 @@ test.describe('editions admin', () => {
 
     await page.getByLabel('Адрес (slug)').fill(`test-${unique}`);
     await page.getByLabel('Премиум', { exact: true }).check();
-    await page.getByRole('button', { name: 'Запази' }).click();
+    await page.getByRole('button', { name: 'Запази', exact: true }).click();
     await expect(page.locator('form').getByRole('alert')).toHaveText('Добавете поне една категория за „Премиум“.');
 
     const { data } = await db.from('editions').select('id').eq('slug', `test-${unique}`);
@@ -215,7 +219,7 @@ test.describe('editions admin', () => {
       const block = page.getByRole('group', { name: 'Съдържание – Стандартна' });
       await block.getByRole('button', { name: '+ Добави категория' }).click();
       await block.getByLabel('Категория').selectOption({ label: firstName });
-      await page.getByRole('button', { name: 'Запази' }).click();
+      await page.getByRole('button', { name: 'Запази', exact: true }).click();
       await page.waitForURL((url) => url.pathname === '/admin/editions');
 
       const { data: edition } = await db.from('editions').select('id').eq('slug', slug).single();
@@ -233,7 +237,7 @@ test.describe('editions admin', () => {
       const saveResponse = page.waitForResponse(
         (r) => r.url().endsWith(`/api/admin/editions/${editionId}`) && r.request().method() === 'PATCH',
       );
-      await page.getByRole('button', { name: 'Запази' }).click();
+      await page.getByRole('button', { name: 'Запази', exact: true }).click();
       expect((await saveResponse).status()).toBe(200);
 
       const { data: after } = await db
@@ -258,6 +262,110 @@ test.describe('editions admin', () => {
       expect(limited).toHaveLength(0);
     } finally {
       await cleanUp([slug], [firstId, secondId, otherId]);
+    }
+  });
+
+  test('customer messages are saved apart from the edition and checked', async ({ page }) => {
+    const unique = uniqueSuffix();
+    const slug = `test-msg-${unique}`;
+    const categoryId = await createCategory(`Тест категория ${unique}`);
+    const text = 'Възможна замяна на размер до 05.01.2027.';
+
+    try {
+      await login(page, staff.email);
+      const created = await page.request.post('/api/admin/editions', {
+        data: {
+          slug,
+          name: `Тест съобщения ${unique}`,
+          modes: ['self_pick', 'staff_pick'],
+          tiers: ['standard', 'premium'],
+          slots: [
+            { tier: 'standard', category_id: categoryId, quantity: 1 },
+            { tier: 'premium', category_id: categoryId, quantity: 1 },
+          ],
+        },
+      });
+      expect(created.status()).toBe(201);
+      const edition = (await created.json()).edition;
+      const editionId: string = edition.id;
+      const revision: string = edition.updated_at;
+
+      await page.goto(`/admin/editions/${editionId}`);
+      const messages = page.getByRole('region', { name: 'Съобщения към клиента' });
+      await expect(messages.getByText('Няма съобщения.')).toBeVisible();
+
+      // Every rule has its own reason
+      await messages.getByRole('button', { name: '+ Добави съобщение' }).click();
+      const first = messages.getByRole('group', { name: 'Съобщение 1' });
+      await messages.getByRole('button', { name: 'Запази съобщенията' }).click();
+      await expect(messages.getByRole('alert')).toHaveText('Въведете текст на съобщението.');
+      await first.getByLabel('Текст').fill(text);
+      await first.getByLabel('Стандартна').uncheck();
+      await first.getByLabel('Премиум').uncheck();
+      await messages.getByRole('button', { name: 'Запази съобщенията' }).click();
+      await expect(messages.getByRole('alert')).toHaveText('Изберете поне един вид кутия за съобщението.');
+      await first.getByLabel('Премиум').check();
+      await first.getByLabel('Избери сам').uncheck();
+      await first.getByLabel('Остави избора на нас').uncheck();
+      await messages.getByRole('button', { name: 'Запази съобщенията' }).click();
+      await expect(messages.getByRole('alert')).toHaveText('Изберете поне един начин на поръчка за съобщението.');
+      await first.getByLabel('Избери сам').check();
+      await first.getByLabel('Остави избора на нас').check();
+      for (const place of ['На страницата на кутията', 'При поръчката', 'В имейла за потвърждение']) {
+        await first.getByLabel(place).uncheck();
+      }
+      await messages.getByRole('button', { name: 'Запази съобщенията' }).click();
+      await expect(messages.getByRole('alert')).toHaveText('Изберете къде да се показва съобщението.');
+      const { data: none } = await db.from('edition_messages').select('id').eq('edition_id', editionId);
+      expect(none).toHaveLength(0);
+
+      for (const place of ['На страницата на кутията', 'При поръчката', 'В имейла за потвърждение']) {
+        await first.getByLabel(place).check();
+      }
+      await messages.getByRole('button', { name: 'Запази съобщенията' }).click();
+      await expect(messages.getByText('Съобщенията са запазени.')).toBeVisible();
+
+      await page.reload();
+      const reloaded = page.getByRole('region', { name: 'Съобщения към клиента' }).getByRole('group', { name: 'Съобщение 1' });
+      await expect(reloaded.getByLabel('Текст')).toHaveValue(text);
+      await expect(reloaded.getByLabel('Стандартна')).not.toBeChecked();
+      await expect(reloaded.getByLabel('Премиум')).toBeChecked();
+      await expect(reloaded.getByLabel('В имейла за потвърждение')).toBeChecked();
+
+      // The edition itself did not change: customers mid-checkout are not refused
+      const { data: after } = await db.from('editions').select('updated_at').eq('id', editionId).single();
+      expect(Date.parse(after!.updated_at)).toBe(Date.parse(revision));
+
+      // Limits the form does not let through
+      const message = {
+        body: text,
+        tiers: ['premium'],
+        modes: ['self_pick'],
+        show_on_page: true,
+        show_in_checkout: false,
+        show_in_email: false,
+      };
+      const tooLong = await page.request.put(`/api/admin/editions/${editionId}/messages`, {
+        data: { messages: [{ ...message, body: 'а'.repeat(1001) }] },
+      });
+      expect(tooLong.status()).toBe(400);
+      expect((await tooLong.json()).error).toBe('Съобщението може да е до 1000 знака.');
+      const tooMany = await page.request.put(`/api/admin/editions/${editionId}/messages`, {
+        data: { messages: Array.from({ length: 11 }, () => message) },
+      });
+      expect(tooMany.status()).toBe(400);
+      expect((await tooMany.json()).error).toBe('Може да има най-много 10 съобщения.');
+      const { data: kept } = await db.from('edition_messages').select('body').eq('edition_id', editionId);
+      expect(kept).toEqual([{ body: text }]);
+
+      // Removing and saving deletes it
+      await reloaded.getByRole('button', { name: 'Премахни' }).click();
+      await page.getByRole('button', { name: 'Запази съобщенията' }).click();
+      await expect(page.getByText('Съобщенията са запазени.')).toBeVisible();
+      const { data: gone } = await db.from('edition_messages').select('id').eq('edition_id', editionId);
+      expect(gone).toHaveLength(0);
+    } finally {
+      await cleanUp([slug], [categoryId]);
     }
   });
 
@@ -303,7 +411,7 @@ test.describe('editions admin', () => {
       const saveResponse = page.waitForResponse(
         (r) => r.url().endsWith(`/api/admin/editions/${editionId}`) && r.request().method() === 'PATCH',
       );
-      await page.getByRole('button', { name: 'Запази' }).click();
+      await page.getByRole('button', { name: 'Запази', exact: true }).click();
       expect((await saveResponse).status()).toBe(409);
       await expect(page.locator('form').getByRole('alert')).toHaveText(
         'Специалната кутия е променена от друг служител. Презаредете страницата.',

@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import EditionForm from '@/components/admin/editions/EditionForm';
+import EditionMessagesForm from '@/components/admin/editions/EditionMessagesForm';
 import { UUID_REGEX } from '@/components/admin/inventory/shared';
 import { getEditionById } from '@/lib/data/editions';
 import { requireEditionAccess } from '../access';
@@ -57,6 +58,22 @@ export default async function EditEditionPage({ params }: EditEditionPageProps) 
           categories={categories}
           products={products}
           prices={prices}
+        />
+      </div>
+
+      <div className="bg-white rounded-xl shadow-sm p-6 mt-6">
+        <EditionMessagesForm
+          editionId={edition.id}
+          messages={edition.messages.map((m) => ({
+            body: m.body,
+            tiers: m.tiers,
+            modes: m.modes,
+            show_on_page: m.show_on_page,
+            show_in_checkout: m.show_in_checkout,
+            show_in_email: m.show_in_email,
+          }))}
+          editionTiers={edition.tiers}
+          editionModes={edition.modes}
         />
       </div>
     </div>
