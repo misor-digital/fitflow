@@ -42,7 +42,7 @@ pnpm test       # Playwright end-to-end tests in tests/e2e, against the local st
 
 Linked worktrees need `pnpm worktree:slot auto` before `pnpm dev`, `pnpm db:*` or `pnpm test`. Agents may assign a slot in their own worktree and must report doing so; never choose slot 0 in a linked worktree or run database commands in another worktree. See `docs/worktrees.md`; two simultaneous test runs need `--workers=2` each.
 
-The tests cover the public pages, access checks, guest and logged-in one-time orders, promo codes, registration and login, and the admin orders list. They do not cover subscriptions, Speedy offices, waybills, email content, campaigns or cron jobs. Passing them does not show that a feature outside that list works. Say exactly which commands were run and how they ended.
+The tests cover the public pages, access checks, guest and logged-in one-time orders, promo codes, registration and login, the admin orders list, and changes after checkout (customer and guest edits, cancellation, the staff review queue, the waybill reservation). They do not cover subscriptions (beyond carrying an order change over), Speedy offices, creating real waybills, email content, campaigns or cron jobs. Passing them does not show that a feature outside that list works. Say exactly which commands were run and how they ended.
 
 Rules for tests in `tests/e2e/`:
 
