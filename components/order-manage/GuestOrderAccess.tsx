@@ -14,6 +14,18 @@ interface GuestOrderAccessProps {
 
 type Step = 'start' | 'code' | 'unlocked';
 
+async function fetchGuestView(orderNumber: string, signal?: AbortSignal) {
+  const startedAt = Date.now();
+  const res = await fetch(`/api/order/manage/${encodeURIComponent(orderNumber)}`, { signal, cache: 'no-store' });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('Не успяхме да заредим данните за поръчката. Моля, опитай отново.');
+  const data = (await res.json()) as { order: OrderManageView; sessionExpiresInMs?: number };
+  if (typeof data.sessionExpiresInMs !== 'number' || !Number.isFinite(data.sessionExpiresInMs)) {
+    throw new Error('Не успяхме да заредим времето за достъп. Моля, опитай отново.');
+  }
+  return { order: data.order, deadline: startedAt + data.sessionExpiresInMs };
+}
+
 /**
  * Tracking page: a guest proves access with a one-time code sent to the
  * order's email, then may change (or cancel) the order for a short time.
@@ -25,32 +37,49 @@ export default function GuestOrderAccess({ orderNumber, email, onChanged }: Gues
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const [deadline, setDeadline] = useState<number | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
 
   async function loadView(): Promise<boolean> {
-    const res = await fetch(`/api/order/manage/${encodeURIComponent(orderNumber)}`);
-    if (!res.ok) return false;
-    const data = (await res.json()) as { order: OrderManageView };
+    const data = await fetchGuestView(orderNumber);
+    if (!data) return false;
     setView(data.order);
+    setDeadline(data.deadline);
+    setRemainingSeconds(Math.max(0, Math.ceil((data.deadline - Date.now()) / 1000)));
     setStep('unlocked');
     return true;
   }
 
-  // A browser unlocked a few minutes ago does not need a new code.
   useEffect(() => {
     let active = true;
-    fetch(`/api/order/manage/${encodeURIComponent(orderNumber)}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { order: OrderManageView } | null) => {
+    const controller = new AbortController();
+    fetchGuestView(orderNumber, controller.signal)
+      .then((data) => {
         if (active && data) {
           setView(data.order);
+          setDeadline(data.deadline);
+          setRemainingSeconds(Math.max(0, Math.ceil((data.deadline - Date.now()) / 1000)));
           setStep('unlocked');
         }
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        if (active) {
+          console.error('Error loading guest order access:', err);
+          setError(err instanceof Error ? err.message : 'Възникна грешка. Моля, опитай отново.');
+        }
+      });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [orderNumber]);
+
+  useEffect(() => {
+    if (deadline === null) return;
+    const tick = () => setRemainingSeconds(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [deadline]);
 
   async function requestCode() {
     setBusy(true);
@@ -68,7 +97,12 @@ export default function GuestOrderAccess({ orderNumber, email, onChanged }: Gues
       }
       setDigits(EMPTY_OTP_DIGITS);
       setInfo(data.message ?? null);
+      setDeadline(null);
+      setRemainingSeconds(null);
       setStep('code');
+    } catch (err) {
+      console.error('Error requesting guest order code:', err);
+      setError('Не успяхме да изпратим кода. Моля, опитай отново.');
     } finally {
       setBusy(false);
     }
@@ -90,20 +124,38 @@ export default function GuestOrderAccess({ orderNumber, email, onChanged }: Gues
         return;
       }
       if (!(await loadView())) setError('Възникна грешка. Моля, опитайте отново.');
+    } catch (err) {
+      console.error('Error verifying guest order access:', err);
+      setError(err instanceof Error ? err.message : 'Възникна грешка. Моля, опитайте отново.');
     } finally {
       setBusy(false);
     }
   }
 
-  if (step === 'unlocked' && view) {
+  if (step === 'unlocked' && view && remainingSeconds !== null) {
+    const time = `${String(Math.floor(remainingSeconds / 60)).padStart(2, '0')}:${String(remainingSeconds % 60).padStart(2, '0')}`;
     return (
-      <OrderManagePanel
-        initialView={view}
-        onChanged={(next) => {
-          setView(next);
-          onChanged(next);
-        }}
-      />
+      <>
+        <div className="bg-orange-50 border border-orange-200 rounded-xl p-4 mb-4 text-sm text-[var(--color-brand-navy)]">
+          <p>Оставащо време за промени: <time>{time}</time></p>
+          {remainingSeconds === 0 && (
+            <div role="alert" className="mt-2">
+              <p>Времето за достъп изтече. Поискай нов код, за да запазиш промени.</p>
+              <button type="button" onClick={requestCode} disabled={busy} className="mt-2 font-semibold text-[var(--color-brand-orange)] hover:underline disabled:opacity-50">
+                {busy ? 'Изпращане...' : 'Изпрати ми нов код'}
+              </button>
+              {error && <p className="mt-2 text-red-600">{error}</p>}
+            </div>
+          )}
+        </div>
+        <OrderManagePanel
+          initialView={view}
+          onChanged={(next) => {
+            setView(next);
+            onChanged(next);
+          }}
+        />
+      </>
     );
   }
 

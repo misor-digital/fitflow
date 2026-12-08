@@ -38,7 +38,13 @@ export async function GET(
     const { orderNumber } = await params;
     const access = await resolveOrderAccess(orderNumber);
     if (!access) return NextResponse.json(NO_ACCESS, { status: 404 });
-    return NextResponse.json({ order: await buildOrderManageView(access) });
+    const order = await buildOrderManageView(access);
+    return NextResponse.json({
+      order,
+      ...(access.mode === 'guest' && {
+        sessionExpiresInMs: Math.max(0, new Date(access.sessionExpiresAt).getTime() - Date.now()),
+      }),
+    });
   } catch (error) {
     console.error('Error loading order for editing:', error);
     return NextResponse.json({ error: 'Възникна грешка. Моля, опитайте отново.' }, { status: 500 });

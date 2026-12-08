@@ -12,6 +12,40 @@ import {
 } from './order-edit-helpers';
 
 test.describe('guest order changes', () => {
+  test('the guest countdown follows the session expiry after verification and reload', async ({ page }) => {
+    const order = await seedEditableOrder();
+    await page.goto(`/order/track?order=${order.orderNumber}`);
+    await page.locator('#email').fill(order.email);
+    await page.getByRole('button', { name: 'Проследи' }).click();
+    await page.getByRole('button', { name: 'Изпрати ми код' }).click();
+    await expect(page.getByText('Изпратихме 6-цифрен код')).toBeVisible();
+    const code = await latestGuestCode(order.id);
+    for (const [i, digit] of [...code].entries()) {
+      await page.getByLabel(`Цифра ${i + 1} от 6`).fill(digit);
+    }
+
+    const countdown = page.locator('time');
+    await expect(countdown).toHaveText(/^(29:\d{2}|30:00)$/);
+    const response = await page.request.get(`/api/order/manage/${order.orderNumber}`);
+    expect(response.status()).toBe(200);
+    const { sessionExpiresInMs } = await response.json();
+    expect(sessionExpiresInMs).toBeGreaterThan(29 * 60_000);
+    expect(sessionExpiresInMs).toBeLessThanOrEqual(30 * 60_000);
+
+    const { error } = await testDb().from('order_guest_sessions')
+      .update({ expires_at: new Date(Date.now() + 10_000).toISOString() }).eq('order_id', order.id);
+    expect(error).toBeNull();
+    await page.reload();
+    await page.locator('#email').fill(order.email);
+    await page.getByRole('button', { name: 'Проследи' }).click();
+    await expect(countdown).toHaveText(/^00:0\d$/);
+    await expect(countdown).toHaveText('00:00', { timeout: 15_000 });
+    await expect(page.getByText('Времето за достъп изтече.')).toBeVisible();
+    await expect.poll(async () => (await page.request.get(`/api/order/manage/${order.orderNumber}`)).status()).toBe(404);
+    await page.getByRole('button', { name: 'Изпрати ми нов код' }).click();
+    await expect(page.getByText('Изпратихме 6-цифрен код')).toBeVisible();
+  });
+
   test('a guest unlocks the order with the emailed code and changes the contact on the tracking page', async ({ page }) => {
     const order = await seedEditableOrder();
 

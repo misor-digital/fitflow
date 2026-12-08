@@ -298,6 +298,9 @@ database and check email content in the staff previews
   enter the code and make the same changes (address form, or Speedy office
   where safely available). A wrong code shows "Грешен код. Опитай отново.";
   five wrong codes make it stop working. Another browser stays locked.
+- [ ] After a correct guest code, the remaining edit time counts down from
+  30 minutes. Reload and track the order again: it continues from the same
+  expiry. At zero, a message offers a new code.
 - [ ] Set the order to "В обработка" (or add a waybill): the account page and
   the tracking page no longer offer changes; with only a waybill, delivery
   changes and cancellation are refused but other changes still work.

@@ -11,7 +11,7 @@ import 'server-only';
 import { cookies } from 'next/headers';
 import { verifySession } from '@/lib/auth/dal';
 import { getOrderByNumber } from '@/lib/data';
-import { isGuestSessionValid, GUEST_SESSION_TTL_MINUTES } from '@/lib/data/order-changes';
+import { getGuestSessionExpiry, GUEST_SESSION_TTL_MINUTES } from '@/lib/data/order-changes';
 import { getDeliveryPricingMap } from '@/lib/delivery/pricing';
 import { isPremiumBox, type BoxTypeId } from '@/lib/catalog';
 import {
@@ -40,12 +40,10 @@ export const GUEST_COOKIE_OPTIONS = {
   maxAge: GUEST_SESSION_TTL_MINUTES * 60,
 };
 
-export interface OrderAccess {
-  order: OrderRow;
-  mode: 'customer' | 'guest';
-  /** The logged-in owner; null for guests. */
-  userId: string | null;
-}
+export type OrderAccess = { order: OrderRow } & (
+  | { mode: 'customer'; userId: string }
+  | { mode: 'guest'; userId: null; sessionExpiresAt: string }
+);
 
 /** The order and how the caller may act on it, or null when they may not. */
 export async function resolveOrderAccess(orderNumber: string): Promise<OrderAccess | null> {
@@ -61,8 +59,9 @@ export async function resolveOrderAccess(orderNumber: string): Promise<OrderAcce
   }
 
   const token = (await cookies()).get(guestCookieName(order.id))?.value;
-  if (token && (await isGuestSessionValid(order.id, token))) {
-    return { order, mode: 'guest', userId: null };
+  const sessionExpiresAt = token ? await getGuestSessionExpiry(order.id, token) : null;
+  if (sessionExpiresAt) {
+    return { order, mode: 'guest', userId: null, sessionExpiresAt };
   }
   return null;
 }

@@ -343,14 +343,18 @@ export async function createGuestSession(orderId: string): Promise<{ token: stri
   return { token, expiresAt };
 }
 
-/** True when the cookie value unlocks this order and has not expired. */
-export async function isGuestSessionValid(orderId: string, token: string): Promise<boolean> {
-  if (!token) return false;
+/** Return the expiry when the cookie value unlocks this order and has not expired. */
+export async function getGuestSessionExpiry(orderId: string, token: string): Promise<string | null> {
+  if (!token) return null;
   const { data, error } = await supabaseAdmin
     .from('order_guest_sessions')
     .select('order_id, expires_at')
     .eq('token_hash', hashToken(token))
     .maybeSingle();
-  if (error || !data) return false;
-  return data.order_id === orderId && new Date(data.expires_at) > new Date();
+  if (error) {
+    console.error('Error reading guest session:', error);
+    throw new Error('Failed to check order access.');
+  }
+  if (!data || data.order_id !== orderId || new Date(data.expires_at) <= new Date()) return null;
+  return data.expires_at;
 }
