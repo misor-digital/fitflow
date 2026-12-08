@@ -146,9 +146,6 @@ export default function OrderManagePanel({ initialView, refreshOnChange = false,
             {loadingCatalog ? 'Зареждане...' : 'Промени предпочитанията'}
           </button>
         )}
-        <button type="button" className={buttonClass} onClick={() => { setMessage(null); setOpen('contact'); }}>
-          Промени контакта
-        </button>
         <button
           type="button"
           className={buttonClass}

@@ -282,7 +282,7 @@ database and check email content in the staff previews
 `order-cancelled-staff`).
 
 - [ ] As the owner, open a pending order at `/account/orders/<number>` and use
-  "Промени предпочитанията", "Промени контакта" and "Промени доставката"
+  "Промени предпочитанията" and "Промени доставката"
   (pick another saved address or add one with "+ Добави нов адрес"). Each save
   shows "Потвърди промените" with old → new values; "Назад" saves nothing.
   After "Потвърди промените" the page shows the new values and
