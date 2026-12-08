@@ -60,7 +60,8 @@ test('conversion of a notes-only order shows the notes and lets the customer cle
   await notes.fill('Променена бележка');
   await page.getByRole('button', { name: 'Напред', exact: true }).click();
   await expect(page.locator('main')).toContainText('Променена бележка');
-  await page.getByRole('button', { name: 'Редактирай' }).last().click();
+  await page.getByRole('button', { name: 'Назад', exact: true }).click();
+  await expect(page).toHaveURL(/\/order$/);
   await expect(notes).toHaveValue('Променена бележка');
   await notes.fill('');
   await page.getByRole('button', { name: 'Напред', exact: true }).click();

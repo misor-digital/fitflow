@@ -9,7 +9,6 @@ import { trackFunnelStep } from '@/lib/analytics';
 import PriceDisplay from '@/components/PriceDisplay';
 import type { PricesMap, CatalogData, PriceInfo } from '@/lib/catalog';
 import { formatPriceEur, formatSavings, isPremiumBox, isSubscriptionBox } from '@/lib/catalog';
-import type { OrderStep } from '@/lib/order';
 import { formatDeliveryMethodLabel } from '@/lib/order';
 
 interface OrderStepConfirmProps {
@@ -19,8 +18,6 @@ interface OrderStepConfirmProps {
   onSubmit: () => Promise<void>;
   isSubmitting: boolean;
   isRevealedBox?: boolean;
-  /** Navigate back to the order page to edit any section. */
-  onEdit?: () => void;
 }
 
 export default function OrderStepConfirm({
@@ -30,7 +27,6 @@ export default function OrderStepConfirm({
   onSubmit,
   isSubmitting,
   isRevealedBox = false,
-  onEdit,
 }: OrderStepConfirmProps) {
   const store = useOrderStore();
   const { upcomingDelivery, fetchUpcomingDelivery } = useDeliveryStore();
@@ -59,12 +55,6 @@ export default function OrderStepConfirm({
 
   const isPremium = isPremiumBox(store.boxType);
   const isSubscription = isSubscriptionBox(store.boxType);
-
-  // Navigate back to the order page to edit a section
-  const handleEdit = () => {
-    if (onEdit) onEdit();
-    else store.setStep(1 as OrderStep);
-  };
 
   // Format full address
   const formatAddress = () => {
@@ -100,13 +90,6 @@ export default function OrderStepConfirm({
         <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg">
           <div className="flex justify-between items-start mb-3 sm:mb-4 border-b pb-2">
             <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Кутия</h3>
-            <button
-              onClick={handleEdit}
-                          disabled={isSubmitting}
-                          className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
-            >
-              Редактирай
-            </button>
           </div>
           <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2 sm:gap-0">
             <div>
@@ -180,20 +163,12 @@ export default function OrderStepConfirm({
             </div>
           </div>
         ) : (
-        <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg">
-          <div className="flex justify-between items-start mb-3 sm:mb-4 border-b pb-2">
-            <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">            {isPremium ? 'Хранителни ограничения и размери' : 'Хранителни ограничения'}</h3>
-            <button
-              onClick={handleEdit}
-                          disabled={isSubmitting}
-                          className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
-            >
-              Редактирай
-            </button>
-          </div>
-
+          <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg">
+            <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)] mb-3 sm:mb-4 border-b pb-2">
+              Данни за поръчката
+            </h3>
             <div className="space-y-3 sm:space-y-4">
-                          {isPremium && (store.sizeUpper || store.sizeLower) && (
+              {isPremium && (store.sizeUpper || store.sizeLower) && (
                 <div>
                   <div className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-0.5 sm:mb-1">Размери:</div>
                   <div className="text-sm sm:text-base text-gray-600">
@@ -212,19 +187,17 @@ export default function OrderStepConfirm({
                   </div>
                 </div>
               )}
+              {!isRevealedBox && store.additionalNotes.trim() && (
+                <div>
+                  <h4 className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-0.5 sm:mb-1">
+                    Бележки към поръчката:
+                  </h4>
+                  <p className="text-sm sm:text-base text-gray-600 whitespace-pre-wrap break-words">
+                    {store.additionalNotes}
+                  </p>
+                </div>
+              )}
             </div>
-        </div>
-        )}
-
-        {/* Order notes (not offered for revealed boxes; no card without notes) */}
-        {!isRevealedBox && store.additionalNotes.trim() && (
-          <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg">
-            <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)] mb-3 sm:mb-4 border-b pb-2">
-              Бележки към поръчката
-            </h3>
-            <p className="text-sm sm:text-base text-gray-600 whitespace-pre-wrap break-words">
-              {store.additionalNotes}
-            </p>
           </div>
         )}
 
@@ -232,13 +205,6 @@ export default function OrderStepConfirm({
         <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg">
           <div className="flex justify-between items-start mb-3 sm:mb-4 border-b pb-2">
             <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Данни за доставка</h3>
-            <button
-              onClick={handleEdit}
-                          disabled={isSubmitting}
-                          className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
-            >
-              Редактирай
-            </button>
           </div>
           <div className="space-y-2 sm:space-y-3">
             <div className="text-sm sm:text-base">

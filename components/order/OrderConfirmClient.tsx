@@ -120,7 +120,6 @@ export default function OrderConfirmClient({ initialPrices, catalogData }: Order
         prices={prices}
         catalogData={catalogData}
         onBack={() => router.push('/order')}
-        onEdit={() => router.push('/order')}
         onSubmit={submit}
         isSubmitting={isSubmitting}
         isRevealedBox={isRevealedBox}

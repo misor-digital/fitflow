@@ -18,9 +18,10 @@ test('mobile checkout displays review without horizontal overflow', async ({ pag
 test('review shows dietary and sizes in a plain section for premium boxes', async ({ page }) => {
   await chooseBox(page, 'onetime-premium', false, 'Без ядки');
   await fillDetails(page, 'address', `review.${randomUUID()}@fitflow.test`);
-  const card = page.locator('div.shadow-lg').filter({ has: page.getByRole('heading', { name: 'Хранителни ограничения и размери', exact: true }) }).last();
+  const card = page.locator('div.shadow-lg').filter({ has: page.getByRole('heading', { name: 'Данни за поръчката', exact: true }) }).last();
   await expect(card).toContainText('Други (Без ядки)');
   await expect(card).toContainText('Горна: M / Долна: L');
+  await expect(page.getByRole('button', { name: 'Редактирай', exact: true })).toHaveCount(0);
   await expectNoPersonalizationCopy(page);
 });
 
@@ -33,12 +34,13 @@ test('review shows only dietary for standard boxes, even after premium sizes wer
   await page.getByText('Не', { exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Данни за доставка' })).toBeVisible();
   await fillDetails(page, 'address', `review.${randomUUID()}@fitflow.test`);
-  const card = page.locator('div.shadow-lg').filter({ has: page.getByRole('heading', { name: 'Хранителни ограничения', exact: true }) }).last();
+  const card = page.locator('div.shadow-lg').filter({ has: page.getByRole('heading', { name: 'Данни за поръчката', exact: true }) }).last();
   await expect(card).toContainText('Хранителни ограничения:');
   await expect(card.getByText('Хранителни ограничения:', { exact: true }).locator('xpath=following-sibling::div')).toHaveText('Не');
   await expect(page.getByText('Размери:')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Редактирай', exact: true })).toHaveCount(0);
   await expectNoPersonalizationCopy(page);
-  await page.getByRole('button', { name: 'Редактирай', exact: true }).nth(1).click();
+  await page.getByRole('button', { name: 'Назад', exact: true }).click();
   await expect(page).toHaveURL(/\/order$/);
 });
 
@@ -85,7 +87,8 @@ test('changing the saved delivery address from review updates the order', async 
   await chooseBox(page, 'onetime-standard', true);
   await page.getByRole('button', { name: 'Напред', exact: true }).click();
   await expect(page.locator('main')).toContainText('ул. Първа 1');
-  await page.getByRole('button', { name: 'Редактирай', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Назад', exact: true }).click();
+  await expect(page).toHaveURL(/\/order$/);
   await page.getByText('ул. Втора 2', { exact: true }).click();
   await page.getByRole('button', { name: 'Напред', exact: true }).click();
   await expect(page.locator('main')).toContainText('ул. Втора 2');

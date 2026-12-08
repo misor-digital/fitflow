@@ -7,23 +7,22 @@ import { PASSWORD, staff } from './test-data';
 const NOTES = 'Моля, кутията да е без допълнителна опаковка.';
 const NOTES_LABEL = 'Бележки към поръчката';
 
-/** The "Бележки към поръчката" card on the review page (a heading, unlike the form label). */
+/** The notes subsection within "Данни за поръчката" on the review page. */
 function reviewNotesHeading(page: Page) {
-  return page.getByRole('heading', { level: 3, name: NOTES_LABEL, exact: true });
+  return page.getByRole('heading', { level: 4, name: NOTES_LABEL, exact: true });
 }
 
 test('a guest order keeps the typed notes without counting as personalization', async ({ page }) => {
   const email = `notes.${randomUUID()}@fitflow.test`;
   await fillOneTimeOrder(page, { guestEmail: email, notes: NOTES });
 
-  const card = page.locator('div.shadow-lg').filter({ has: reviewNotesHeading(page) }).last();
+  const card = page.locator('div.shadow-lg').filter({ has: page.getByRole('heading', { name: 'Данни за поръчката', exact: true }) }).last();
   await expect(card).toContainText(NOTES);
-  await expect(card.getByRole('button', { name: 'Редактирай' })).toHaveCount(0);
-  // After "Хранителни ограничения", before "Данни за доставка"
+  await expect(card.getByRole('heading', { level: 4, name: NOTES_LABEL, exact: true })).toBeVisible();
+  // Notes are inside the order-data section, before delivery details.
   const headings = await page.getByRole('heading', { level: 3 }).allInnerTexts();
-  expect(headings.indexOf('Хранителни ограничения')).toBeGreaterThan(-1);
-  expect(headings.indexOf(NOTES_LABEL)).toBe(headings.indexOf('Хранителни ограничения') + 1);
-  expect(headings.indexOf('Данни за доставка')).toBe(headings.indexOf(NOTES_LABEL) + 1);
+  expect(headings.indexOf('Данни за поръчката')).toBeGreaterThan(-1);
+  expect(headings.indexOf('Данни за доставка')).toBe(headings.indexOf('Данни за поръчката') + 1);
 
   const number = await confirmOrder(page);
   const { data, error } = await testDb().from('orders')
@@ -65,6 +64,7 @@ test('notes of a placed order are not prefilled in the next order after followin
 test('an order without notes has no notes card on the review page', async ({ page }) => {
   await fillOneTimeOrder(page, { guestEmail: `nonotes.${randomUUID()}@fitflow.test` });
   await expect(reviewNotesHeading(page)).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Данни за поръчката', exact: true })).toBeVisible();
   const number = await confirmOrder(page);
   const { data } = await testDb().from('orders').select('additional_notes').eq('order_number', number).single();
   expect(data!.additional_notes).toBeNull();
