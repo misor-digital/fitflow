@@ -61,11 +61,11 @@ export default function OrderStepConfirm({
     const addr = store.address;
     const parts: string[] = [];
     if (addr.streetAddress) parts.push(addr.streetAddress);
-    if (addr.buildingEntrance) parts.push(`Вход ${addr.buildingEntrance}`);
+    if (addr.buildingEntrance) parts.push(`вход ${addr.buildingEntrance}`);
     if (addr.floor) parts.push(`ет. ${addr.floor}`);
     if (addr.apartment) parts.push(`ап. ${addr.apartment}`);
     const line1 = parts.join(', ');
-    const line2 = `${addr.postalCode} ${addr.city}`;
+    const line2 = `${addr.city} ${addr.postalCode}`;
     return { line1, line2 };
   };
 
@@ -224,36 +224,36 @@ export default function OrderStepConfirm({
 
             {/* Delivery method label */}
             <div className="text-sm sm:text-base">
-              <span className="font-semibold text-[var(--color-brand-navy)]">Доставка:</span>
+              <span className="font-semibold text-[var(--color-brand-navy)]">Метод на доставка:</span>
               <span className="ml-1.5 sm:ml-2 text-gray-600">
                 {formatDeliveryMethodLabel(store.deliveryMethod)}
               </span>
             </div>
 
             {/* Address / Office display */}
-            {(store.deliveryMethod === 'speedy_office' || store.deliveryMethod === 'speedy_automat') && store.speedyOffice ? (
-              <div className="mt-2 pt-2 border-t border-gray-100">
-                <div className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-1">
-                  {store.deliveryMethod === 'speedy_automat' ? 'Speedy автомат:' : 'Speedy офис:'}
-                </div>
-                <div className="text-sm sm:text-base text-gray-600">
-                  <div className="font-medium">{store.speedyOffice.name}</div>
-                  {store.speedyOffice.address && (
-                    <div className="text-sm text-gray-500 mt-0.5">{store.speedyOffice.address}</div>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="mt-2 pt-2 border-t border-gray-100">
-                <div className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-1">Адрес:</div>
-                <div className="text-sm sm:text-base text-gray-600">
-                  <div>{formatAddress().line1}</div>
-                  <div>{formatAddress().line2}</div>
-                  {store.address.deliveryNotes && (
-                    <div className="text-xs text-gray-400 mt-1">
-                      Бележки: {store.address.deliveryNotes}
-                    </div>
-                  )}
+            <div className="my-2 mb-2 pt-2 border-t border-gray-100">
+              <span className="text-sm sm:text-base text-gray-600">
+                {(store.deliveryMethod === 'speedy_office' || store.deliveryMethod === 'speedy_automat') && store.speedyOffice ? (
+                  <>
+                    <span className="font-medium">{store.speedyOffice.name}</span>
+                    {store.speedyOffice.address && (
+                      <div className="text-sm text-gray-500 mt-0.5">{store.speedyOffice.address}</div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div>{formatAddress().line1}</div>
+                    <div>{formatAddress().line2}</div>
+                  </>
+                )}
+              </span>
+            </div>
+              
+            {store.address.deliveryNotes && (
+              <div className="pt-2 border-t border-gray-100">
+                <div className="text-sm sm:text-base">
+                  <span className="font-semibold text-[var(--color-brand-navy)]">Бележки:</span>
+                  <span className="ml-1.5 sm:ml-2 text-gray-600">{store.address.deliveryNotes}</span>
                 </div>
               </div>
             )}
