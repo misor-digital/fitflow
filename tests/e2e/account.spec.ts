@@ -7,6 +7,7 @@ test.describe('customer account', () => {
     const email = `nova.klientka.${Date.now()}@fitflow.test`;
 
     await page.goto('/register');
+    await page.getByRole('button', { name: 'С парола', exact: true }).click();
     await page.locator('#firstName').fill('Нова');
     await page.locator('#lastName').fill('Клиентка');
     await page.locator('#email').fill(email);
@@ -33,6 +34,7 @@ test.describe('customer account', () => {
     const email = `nepotvardena.${Date.now()}@fitflow.test`;
 
     await page.goto('/register');
+    await page.getByRole('button', { name: 'С парола', exact: true }).click();
     await page.locator('#firstName').fill('Непотвърдена');
     await page.locator('#lastName').fill('Клиентка');
     await page.locator('#email').fill(email);
@@ -42,6 +44,7 @@ test.describe('customer account', () => {
     await expect(page.getByText('Регистрацията е успешна!')).toBeVisible();
 
     await page.goto('/login');
+    await page.getByRole('button', { name: 'Вход с парола' }).click();
     await page.locator('#email').fill(email);
     await page.locator('#password').fill(PASSWORD);
     await page.locator('button[type="submit"]').click();

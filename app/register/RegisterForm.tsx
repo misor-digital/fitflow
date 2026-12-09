@@ -7,7 +7,7 @@ import { validatePassword } from '@/lib/auth/passwordPolicy';
 import PasswordInput from '@/components/PasswordInput';
 
 export default function RegisterForm() {
-  const [mode, setMode] = useState<'password' | 'magic'>('password');
+  const [mode, setMode] = useState<'password' | 'magic'>('magic');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
@@ -159,17 +159,6 @@ export default function RegisterForm() {
       <div className="flex rounded-lg overflow-hidden border border-gray-200 mb-6">
         <button
           type="button"
-          onClick={() => switchMode('password')}
-          className={`flex-1 py-2 text-sm font-medium text-center transition-colors ${
-            mode === 'password'
-              ? 'bg-[var(--color-brand-navy)] text-white'
-              : 'bg-white text-gray-600 hover:bg-gray-50'
-          }`}
-        >
-          С парола
-        </button>
-        <button
-          type="button"
           onClick={() => switchMode('magic')}
           className={`flex-1 py-2 text-sm font-medium text-center transition-colors ${
             mode === 'magic'
@@ -178,6 +167,17 @@ export default function RegisterForm() {
           }`}
         >
           С магически линк
+        </button>
+        <button
+          type="button"
+          onClick={() => switchMode('password')}
+          className={`flex-1 py-2 text-sm font-medium text-center transition-colors ${
+            mode === 'password'
+              ? 'bg-[var(--color-brand-navy)] text-white'
+              : 'bg-white text-gray-600 hover:bg-gray-50'
+          }`}
+        >
+          С парола
         </button>
       </div>
 

@@ -20,12 +20,15 @@ test.describe('public pages', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Често задавани въпроси' })).toBeVisible();
   });
 
-  test('login page shows the email and password fields', async ({ page }) => {
+  test('login page defaults to magic link and offers password login', async ({ page }) => {
     const response = await page.goto('/login');
 
     expect(response?.status()).toBe(200);
     await expect(page.getByRole('heading', { level: 1, name: 'Вход' })).toBeVisible();
     await expect(page.locator('#email')).toBeVisible();
+    await expect(page.locator('#password')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Вход с магически линк' })).toBeVisible();
+    await page.getByRole('button', { name: 'Вход с парола' }).click();
     await expect(page.locator('#password')).toBeVisible();
   });
 
@@ -37,6 +40,8 @@ test.describe('public pages', () => {
     await expect(page.locator('#firstName')).toBeVisible();
     await expect(page.locator('#lastName')).toBeVisible();
     await expect(page.locator('#email')).toBeVisible();
+    await expect(page.locator('#password')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Изпрати линк за активация' })).toBeVisible();
   });
 });
 

@@ -27,6 +27,7 @@ export function field(page: Page, label: string, nth = 0) {
 
 export async function login(page: Page, email: string, password = PASSWORD) {
   await page.goto('/login');
+  await page.getByRole('button', { name: 'Вход с парола' }).click();
   await page.locator('#email').fill(email);
   await page.locator('#password').fill(password);
   await page.locator('button[type="submit"]').click();
