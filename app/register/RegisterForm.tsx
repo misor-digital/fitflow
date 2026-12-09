@@ -131,7 +131,7 @@ export default function RegisterForm() {
       <div className="bg-green-50 text-green-700 p-6 rounded-lg text-center">
         <p className="font-semibold mb-2">Проверете имейла си!</p>
         <p className="text-sm">
-          Изпратихме линк за активация на {email}. Кликнете линка, за да активирате акаунта си.
+          Изпратихме линк на {email}. Кликнете линка, за да продължите.
         </p>
       </div>
     );
