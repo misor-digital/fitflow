@@ -372,6 +372,7 @@ export async function PATCH(
         // Fire-and-forget email
         if (session.email) {
           const oldPrefs = {
+            wants_personalization: sub.wants_personalization,
             sports: sub.sports, colors: sub.colors, flavors: sub.flavors,
             dietary: sub.dietary, size_upper: sub.size_upper, size_lower: sub.size_lower,
             additional_notes: sub.additional_notes,

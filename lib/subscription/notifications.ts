@@ -8,6 +8,8 @@
 
 import { sendTransactionalEmail } from '@/lib/email/brevo';
 import { resolveEmailLabels, FREQUENCY_LABELS, buildPersonalizationLines } from '@/lib/email/labels';
+import { displayLabels, getLabelOrKey } from '@/lib/utils/labels';
+import type { EmailLabelMaps } from '@/lib/email/templates';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatAddressOneLine, type AddressDisplayFields } from '@/lib/order/format';
 import { getDeliveryFee } from '@/lib/delivery/pricing';
@@ -340,7 +342,7 @@ export async function sendSubscriptionPreferencesUpdatedEmail(
   try {
     const labels = await resolveEmailLabels();
     const boxTypeName = labels.boxTypes[subscription.box_type] ?? subscription.box_type;
-    const summaryLines = formatPreferencesSummary(oldPrefs, newPrefs);
+    const summaryLines = formatPreferencesSummary(oldPrefs, newPrefs, labels);
 
     const htmlContent = generatePreferencesUpdatedEmail({
       subscriptionNumber: subscription.subscription_number,
@@ -377,6 +379,7 @@ export function formatAddressForEmail(addr: AddressDisplayFields | null): string
 function formatPreferencesSummary(
   oldPrefs: Record<string, unknown>,
   newPrefs: Record<string, unknown>,
+  labels: EmailLabelMaps,
 ): string[] {
   const lines: string[] = [];
   const labelMap: Record<string, string> = {
@@ -387,13 +390,28 @@ function formatPreferencesSummary(
     size_upper: '👕 Размер горе',
     size_lower: '👖 Размер долу',
     additional_notes: '📝 Бележки',
+    wants_personalization: '🎯 Персонализация',
+  };
+
+  const formatValue = (key: string, value: unknown): string => {
+    if (key === 'wants_personalization') {
+      return value === true ? 'Да' : value === false ? 'Не' : '—';
+    }
+    if (key === 'sports') return displayLabels(value, labels.sports).join(', ') || '—';
+    if (key === 'colors') return displayLabels(value, labels.colors).join(', ') || '—';
+    if (key === 'flavors') return displayLabels(value, labels.flavors).join(', ') || '—';
+    if (key === 'dietary') return displayLabels(value, labels.dietary).join(', ') || '—';
+    if (key === 'size_upper' || key === 'size_lower') {
+      return typeof value === 'string' && value
+        ? getLabelOrKey(labels.sizes, value)
+        : '—';
+    }
+    return typeof value === 'string' ? value : '—';
   };
 
   for (const [key, label] of Object.entries(labelMap)) {
-    const oldVal = oldPrefs[key];
-    const newVal = newPrefs[key];
-    const oldStr = Array.isArray(oldVal) ? oldVal.join(', ') : String(oldVal ?? '—');
-    const newStr = Array.isArray(newVal) ? newVal.join(', ') : String(newVal ?? '—');
+    const oldStr = formatValue(key, oldPrefs[key]);
+    const newStr = formatValue(key, newPrefs[key]);
     if (oldStr !== newStr) {
       lines.push(`${label}: ${oldStr} → ${newStr}`);
     }
