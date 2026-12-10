@@ -12,6 +12,7 @@ import {
   formatSavings,
 } from '@/lib/catalog';
 import { escapeHtml } from '@/lib/utils/sanitize';
+import { getLabelOrKey } from '@/lib/utils/labels';
 import { formatDateShort, formatDateLong } from '@/lib/utils/date';
 import { EMAIL } from './constants';
 import { wrapInEmailLayout, emailCtaButton, emailContactLine } from './layout';
@@ -70,7 +71,7 @@ export function formatOptionsWithOther(
   otherValue: string | undefined,
   labelMap: LabelMap
 ): string {
-  const labels = options.map(opt => labelMap[opt] ?? opt);
+  const labels = options.map(opt => getLabelOrKey(labelMap, opt));
   const result = labels.join(', ');
   
   if (options.includes('other') && otherValue?.trim()) {
@@ -84,13 +85,6 @@ export function formatOptionsWithOther(
 // Label Lookup Functions
 // These require label maps to be passed in - no hardcoded fallbacks
 // ============================================================================
-
-/**
- * Get display name from a label map, returning the key if not found
- */
-function getLabelOrKey(labelMap: LabelMap, key: string): string {
-  return labelMap[key] ?? key;
-}
 
 /**
  * Map an array of IDs to display names using a label map
@@ -107,17 +101,23 @@ function printOtherOption(array: string[] | undefined, otherValue: string | unde
   return '';
 }
 
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+
 /**
  * Generate color swatches HTML for email
  */
 function generateColorSwatchesHtml(colors: string[], colorLabels: LabelMap): string {
   if (!colors || colors.length === 0) return '';
   
-  const swatches = colors.map(color => {
-    const colorName = getLabelOrKey(colorLabels, color);
-    const borderStyle = color === '#FFFFFF' ? 'border: 1px solid #e0e0e0;' : '';
+  // Catalog colours are stored as #RRGGBB. The submitted value is not restricted, so
+  // anything else is skipped rather than written into the inline style.
+  const swatches = colors.filter(color => HEX_COLOR_PATTERN.test(color)).map(color => {
+    const colorName = escapeHtml(getLabelOrKey(colorLabels, color));
+    const borderStyle = color.toUpperCase() === '#FFFFFF' ? 'border: 1px solid #e0e0e0;' : '';
     return `<span title="${colorName}" style="display: inline-block; width: 24px; height: 24px; background-color: ${color}; border-radius: 4px; margin-right: 6px; ${borderStyle}"></span>`;
   }).join('');
+  
+  if (!swatches) return '';
   
   return `<p style="margin: 5px 0;"><strong>Любими цветове:</strong></p><p style="margin: 5px 0;">${swatches}</p>`;
 }
@@ -221,22 +221,57 @@ export function generateConfirmationEmail(
   const dietaryLabels = labels?.dietary ?? {};
   const colorLabels = labels?.colors ?? {};
 
-  // Convert raw values to display names
-  const sportsDisplay = data.sports?.length ? mapToDisplayNames(data.sports, sportLabels) : [];
-  const flavorsDisplay = data.flavors?.length ? mapToDisplayNames(data.flavors, flavorLabels) : [];
-  const dietaryDisplay = data.dietary?.length ? mapToDisplayNames(data.dietary, dietaryLabels) : [];
+  // Convert raw values to display names. Labels fall back to the raw value when the
+  // catalog has no match, and the raw value can be browser-supplied, so every display
+  // name is HTML-escaped here.
+  // Saved rows can hold non-string entries (the database allows null array elements), so
+  // only string entries and non-empty string fields are used.
+  const stringsOnly = (items: unknown): string[] =>
+    Array.isArray(items) ? items.filter((item): item is string => typeof item === 'string') : [];
+  const textOrEmpty = (value: unknown): string =>
+    typeof value === 'string' ? value : '';
+  const sports = stringsOnly(data.sports);
+  const flavors = stringsOnly(data.flavors);
+  const colors = stringsOnly(data.colors);
+  const dietary = stringsOnly(data.dietary);
+  const sportOther = textOrEmpty(data.sportOther);
+  const flavorOther = textOrEmpty(data.flavorOther);
+  const dietaryOther = textOrEmpty(data.dietaryOther);
+  const sizeUpper = textOrEmpty(data.sizeUpper);
+  const sizeLower = textOrEmpty(data.sizeLower);
+  const additionalNotes = textOrEmpty(data.additionalNotes);
 
-  const personalizationSection = data.wantsPersonalization
+  const toSafeDisplay = (items: string[], labelMap: LabelMap): string[] =>
+    mapToDisplayNames(items, labelMap).map(escapeHtml);
+  const sportsDisplay = toSafeDisplay(sports, sportLabels);
+  const flavorsDisplay = toSafeDisplay(flavors, flavorLabels);
+  const dietaryDisplay = toSafeDisplay(dietary, dietaryLabels);
+  const sizeUpperDisplay = sizeUpper ? escapeHtml(getLabelOrKey(labels?.sizes ?? {}, sizeUpper)) : '';
+  const sizeLowerDisplay = sizeLower ? escapeHtml(getLabelOrKey(labels?.sizes ?? {}, sizeLower)) : '';
+
+  // Sports, colours and flavours are shown only when the customer asked for personalization.
+  // Dietary, sizes and notes are order data and are always shown when present.
+  const preferenceLines = [
+    data.wantsPersonalization && sportsDisplay.length
+      ? `<p><strong>Спортове:</strong> ${sportsDisplay.join(', ')}  ${printOtherOption(sports, sportOther)}</p>`
+      : '',
+    data.wantsPersonalization && colors.length ? generateColorSwatchesHtml(colors, colorLabels) : '',
+    data.wantsPersonalization && flavorsDisplay.length
+      ? `<p><strong>Вкусове:</strong> ${flavorsDisplay.join(', ')}  ${printOtherOption(flavors, flavorOther)}</p>`
+      : '',
+    sizeUpper ? `<p><strong>Размер (горна част):</strong> ${sizeUpperDisplay}</p>` : '',
+    sizeLower ? `<p><strong>Размер (долна част):</strong> ${sizeLowerDisplay}</p>` : '',
+    dietaryDisplay.length
+      ? `<p><strong>Диетични предпочитания:</strong> ${dietaryDisplay.join(', ')}  ${printOtherOption(dietary, dietaryOther)}</p>`
+      : '',
+    additionalNotes ? `<p><strong>Допълнителни бележки:</strong> ${escapeHtml(additionalNotes)}</p>` : '',
+  ].filter(Boolean);
+
+  const personalizationSection = preferenceLines.length
     ? `
       <div style="background-color: ${EMAIL.sections.personalization}; padding: 20px; border-radius: 8px; margin: 20px 0;">
         <h3 style="color: ${EMAIL.colors.textHeading}; margin-top: 0;">🎯 Твоите предпочитания</h3>
-        ${sportsDisplay.length ? `<p><strong>Спортове:</strong> ${sportsDisplay.join(', ')}  ${printOtherOption(data.sports, data.sportOther)}</p>` : ''}
-        ${data.colors?.length ? generateColorSwatchesHtml(data.colors, colorLabels) : ''}
-        ${flavorsDisplay.length ? `<p><strong>Вкусове:</strong> ${flavorsDisplay.join(', ')}  ${printOtherOption(data.flavors, data.flavorOther)}</p>` : ''}
-        ${data.sizeUpper ? `<p><strong>Размер (горна част):</strong> ${labels?.sizes?.[data.sizeUpper] ?? data.sizeUpper}</p>` : ''}
-        ${data.sizeLower ? `<p><strong>Размер (долна част):</strong> ${labels?.sizes?.[data.sizeLower] ?? data.sizeLower}</p>` : ''}
-        ${dietaryDisplay.length ? `<p><strong>Диетични предпочитания:</strong> ${dietaryDisplay.join(', ')}  ${printOtherOption(data.dietary, data.dietaryOther)}</p>` : ''}
-        ${data.additionalNotes ? `<p><strong>Допълнителни бележки:</strong> ${escapeHtml(data.additionalNotes)}</p>` : ''}
+        ${preferenceLines.join('\n        ')}
       </div>
     `
     : '';

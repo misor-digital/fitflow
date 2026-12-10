@@ -16,3 +16,5 @@ Each file here is a problem found while working on something else and left out o
 | [bug/order-refused-without-profile-phone.md](./bug/order-refused-without-profile-phone.md) | Bug | #270 |
 | [tech-dept/reference-schema-behind-migrations.md](./tech-dept/reference-schema-behind-migrations.md) | Tech Debt | #270 |
 | [tech-dept/end-to-end-test-coverage-gaps.md](./tech-dept/end-to-end-test-coverage-gaps.md) | Tech Debt | #270 |
+| [bug/order-draft-survives-sign-out.md](./bug/order-draft-survives-sign-out.md) | Bug | Order flow improvements, run 1 (branch `agents/order-flow-improvements-run1`) |
+| [bug/standard-order-keeps-premium-sizes.md](./bug/standard-order-keeps-premium-sizes.md) | Bug | Order flow improvements, run 2 (branch `agents/order-flow-improvements-run2`) |

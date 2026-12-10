@@ -11,6 +11,11 @@ import {
   setUserProperties,
 } from '@/lib/analytics';
 import { trackSubscriptionCreated } from '@/lib/analytics/subscription';
+import PreferencesModal, {
+  type PersonalizationPreferences,
+  type PersonalizationInitialValues,
+} from '@/components/account/modals/PreferencesModal';
+import type { CatalogData } from '@/lib/catalog';
 
 interface LastOrderInfo {
   orderNumber: string | null;
@@ -22,6 +27,7 @@ interface LastOrderInfo {
   boxType?: string | null;
   finalPriceEur?: number | null;
   capiEventId?: string | null;
+  personalizationToken?: string | null;
 }
 
 export default function OrderThankYou() {
@@ -29,6 +35,9 @@ export default function OrderThankYou() {
   const hasTracked = useRef(false);
   const orderInfoRef = useRef<LastOrderInfo | null>(null);
   const [orderInfo, setOrderInfo] = useState<LastOrderInfo | null>(null);
+  const [showPrefsModal, setShowPrefsModal] = useState(false);
+  const [catalogOptions, setCatalogOptions] = useState<CatalogData | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
 
   // Read order info from sessionStorage on mount
   useEffect(() => {
@@ -106,6 +115,77 @@ export default function OrderThankYou() {
     router.push('/');
   };
 
+  // Whether a personalization popup can be offered for this result.
+  const canPersonalize = Boolean(
+    (orderInfo?.isSubscription && orderInfo.subscriptionId) ||
+      (orderInfo?.orderId && orderInfo.personalizationToken),
+  );
+
+  // Seed the popup with the values already chosen in the order wizard.
+  const buildInitialValues = (): PersonalizationInitialValues => {
+    const s = useOrderStore.getState();
+    return {
+      sports: s.sports,
+      sport_other: s.sportOther,
+      colors: s.colors,
+      flavors: s.flavors,
+      flavor_other: s.flavorOther,
+      dietary: s.dietary,
+      dietary_other: s.dietaryOther,
+      size_upper: s.sizeUpper,
+      size_lower: s.sizeLower,
+    };
+  };
+
+  // Open the popup, lazily fetching the catalog option sets it needs.
+  const openPrefsModal = async () => {
+    if (!catalogOptions && !catalogLoading) {
+      setCatalogLoading(true);
+      try {
+        const res = await fetch('/api/catalog?type=all');
+        if (res.ok) {
+          setCatalogOptions((await res.json()) as CatalogData);
+        }
+      } catch {
+        /* modal will show empty option sets */
+      } finally {
+        setCatalogLoading(false);
+      }
+    }
+    setShowPrefsModal(true);
+  };
+
+  // Save handler for the post-checkout personalization step. Subscriptions use
+  // the session-authorized subscription endpoint; direct (one-time) orders use
+  // the token-authorized order endpoint (guest-safe).
+  const handleSavePersonalization = async (preferences: PersonalizationPreferences) => {
+    let url: string;
+    let payload: Record<string, unknown>;
+    if (orderInfo?.isSubscription && orderInfo.subscriptionId) {
+      url = `/api/subscription/${orderInfo.subscriptionId}`;
+      payload = { action: 'update_preferences', preferences };
+    } else if (orderInfo?.orderId && orderInfo.personalizationToken) {
+      url = `/api/order/${orderInfo.orderId}`;
+      payload = {
+        action: 'update_preferences',
+        token: orderInfo.personalizationToken,
+        preferences,
+      };
+    } else {
+      throw new Error('Невъзможно е да се запази персонализацията.');
+    }
+
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || 'Грешка при запазване на предпочитанията');
+    }
+  };
+
   // Loading state
   if (!orderInfo) {
     return (
@@ -168,6 +248,38 @@ export default function OrderThankYou() {
             </div>
           ) : null}
 
+          {/* Divider */}
+          <div className="w-12 sm:w-16 h-1 bg-black mx-auto my-4 sm:my-5 md:my-6 rounded" />
+
+          {/* Go home / Post-checkout personalization */}
+          {canPersonalize ? (
+            <div className="space-y-3 sm:space-y-4">
+              <button
+                onClick={openPrefsModal}
+                disabled={catalogLoading}
+                className="w-full bg-[#FB7D00] text-white py-3 sm:py-4 px-4 rounded-full text-sm sm:text-base font-semibold shadow-lg hover:bg-[#e67100] transition-all hover:-translate-y-0.5 hover:shadow-xl disabled:opacity-60"
+              >
+                {catalogLoading ? 'Зареждане...' : 'Помогни ни - персонализирай'}
+              </button>
+              <button
+                onClick={handleGoHome}
+                className="w-full bg-white text-[var(--color-brand-navy)] border-2 border-gray-300 py-3 sm:py-4 px-4 rounded-full text-sm sm:text-base font-semibold hover:border-gray-400 transition-all"
+              >
+                Към начална страница
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={handleGoHome}
+              className="w-full bg-[#FB7D00] text-white py-3 sm:py-4 rounded-full text-base sm:text-lg font-semibold uppercase tracking-wide shadow-lg hover:bg-[#e67100] transition-all hover:-translate-y-0.5 hover:shadow-xl"
+            >
+              Към начална страница
+            </button>
+          )}
+
+          {/* Divider */}
+          <div className="w-12 sm:w-16 h-1 bg-black mx-auto my-4 sm:my-5 md:my-6 rounded" />
+
           {/* Email confirmation */}
           {orderInfo.email && (
             <p className="text-gray-600 text-base sm:text-lg mb-4 sm:mb-5 leading-relaxed">
@@ -220,7 +332,7 @@ export default function OrderThankYou() {
           )}
 
           {/* Divider */}
-          <div className="w-12 sm:w-16 h-1 bg-[#FB7D00] mx-auto mb-5 sm:mb-6 md:mb-8 rounded" />
+          <div className="w-12 sm:w-16 h-1 bg-black mx-auto mb-5 sm:mb-6 md:mb-8 rounded" />
 
           {/* Contact info */}
           <div className="bg-gradient-to-br from-[#FB7D00]/10 to-[#FB7D00]/5 rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 mb-5 sm:mb-6 md:mb-8">
@@ -234,16 +346,21 @@ export default function OrderThankYou() {
               </a>
             </p>
           </div>
-
-          {/* Go home button */}
-          <button
-            onClick={handleGoHome}
-            className="w-full bg-[#FB7D00] text-white py-3 sm:py-4 rounded-full text-base sm:text-lg font-semibold uppercase tracking-wide shadow-lg hover:bg-[#e67100] transition-all hover:-translate-y-0.5 hover:shadow-xl"
-          >
-            Към начална страница
-          </button>
+          
         </div>
       </div>
+
+      {showPrefsModal && catalogOptions && orderInfo.boxType && (
+        <PreferencesModal
+          boxType={orderInfo.boxType}
+          initialValues={buildInitialValues()}
+          catalogOptions={catalogOptions}
+          showNotes={false}
+          onSave={handleSavePersonalization}
+          onSuccess={handleGoHome}
+          onClose={() => setShowPrefsModal(false)}
+        />
+      )}
     </div>
   );
 }

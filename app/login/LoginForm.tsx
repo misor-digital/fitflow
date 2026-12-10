@@ -16,6 +16,7 @@ interface LoginFormProps {
 export default function LoginForm({ callbackError, next }: LoginFormProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [mode, setMode] = useState<'password' | 'magic'>('magic');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [magicLinkSent, setMagicLinkSent] = useState(false);
@@ -39,7 +40,8 @@ export default function LoginForm({ callbackError, next }: LoginFormProps) {
     router.refresh();
   }
 
-  async function handleMagicLink() {
+  async function handleMagicLink(e: React.FormEvent) {
+    e.preventDefault();
     if (!email) {
       setError('Моля, въведете имейл адрес');
       return;
@@ -95,7 +97,7 @@ export default function LoginForm({ callbackError, next }: LoginFormProps) {
   }
 
   return (
-    <form onSubmit={handleEmailLogin} className="space-y-6">
+    <form onSubmit={mode === 'password' ? handleEmailLogin : handleMagicLink} className="space-y-6">
       {callbackError && !error && (
         <div className="bg-amber-50 border border-amber-200 text-amber-800 p-3 rounded-lg text-sm">
           {callbackError}
@@ -123,36 +125,41 @@ export default function LoginForm({ callbackError, next }: LoginFormProps) {
         />
       </div>
 
-      <div>
-        <label htmlFor="password" className="block text-sm font-medium text-gray-700 mb-1">
-          Парола
-        </label>
-        <PasswordInput
-          id="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-          minLength={8}
-          className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-[var(--color-brand-orange)] focus:outline-none"
-        />
-      </div>
+      {mode === 'password' && (
+        <div>
+          <label htmlFor="password" className="block text-sm font-medium text-gray-700 mb-1">
+            Парола
+          </label>
+          <PasswordInput
+            id="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            minLength={8}
+            className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-[var(--color-brand-orange)] focus:outline-none"
+          />
+        </div>
+      )}
 
       <button
         type="submit"
         disabled={loading}
         className="w-full bg-[var(--color-brand-navy)] text-white py-3 rounded-lg font-semibold hover:bg-[var(--color-brand-orange)] transition-colors disabled:opacity-50"
       >
-        {loading ? 'Зареждане...' : 'Вход'}
+        {loading ? 'Зареждане...' : mode === 'magic' ? 'Вход с магически линк' : 'Вход'}
       </button>
 
       <div className="text-center">
         <button
           type="button"
-          onClick={handleMagicLink}
+          onClick={() => {
+            setMode(mode === 'magic' ? 'password' : 'magic');
+            setError(null);
+          }}
           disabled={loading}
           className="text-sm text-[var(--color-brand-orange)] hover:underline"
         >
-          Вход с магически линк
+          {mode === 'magic' ? 'Вход с парола' : 'Вход с магически линк'}
         </button>
       </div>
 
@@ -163,11 +170,13 @@ export default function LoginForm({ callbackError, next }: LoginFormProps) {
         </Link>
       </div>
 
-      <div className="text-center text-sm">
-        <Link href="/forgot-password" className="text-gray-500 hover:underline">
-          Забравена парола?
-        </Link>
-      </div>
+      {mode === 'password' && (
+        <div className="text-center text-sm">
+          <Link href="/forgot-password" className="text-gray-500 hover:underline">
+            Забравена парола?
+          </Link>
+        </div>
+      )}
     </form>
   );
 }

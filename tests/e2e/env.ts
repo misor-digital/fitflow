@@ -1,6 +1,7 @@
 import { execSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { applySlotEnvironment, localSupabaseStatus } from '../../scripts/worktree-slot.cjs';
 
 /**
  * Environment for the app when it runs under the end-to-end tests.
@@ -22,9 +23,18 @@ import { pathToFileURL } from 'node:url';
  *
  * When the app starts reading a new variable that reaches an outside service,
  * add it to `blockedServices` below.
+ *
+ * Each worktree has a slot (scripts/worktree-slot.cjs): its own Supabase stack
+ * and its own test port, so worktrees can run the tests at the same time.
+ * Slot 0, the main checkout, keeps the original stack and port 3100. A linked
+ * worktree without a slot is refused here, before anything is reset.
  */
 
-export const APP_PORT = 3100;
+// Also points every `pnpm exec supabase ...` call below, in global-setup.ts and
+// in the workers at this slot's stack, through environment variables.
+const slot = applySlotEnvironment();
+
+export const APP_PORT = slot.testPort;
 export const APP_URL = `http://localhost:${APP_PORT}`;
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost']);
@@ -41,6 +51,7 @@ interface LocalSupabase {
 }
 
 function readLocalSupabase(): LocalSupabase {
+  if (slot.slot > 0) return localSupabaseStatus(slot);
   let raw: string;
   try {
     raw = execSync('pnpm exec supabase status -o json', {
@@ -72,6 +83,16 @@ function readLocalSupabase(): LocalSupabase {
 
 /** Local Supabase details, read once and shared with the worker processes. */
 export function localSupabase(): LocalSupabase {
+  if (slot.slot > 0 && process.env.E2E_SUPABASE_URL) {
+    const matches = (value: string | undefined, expected: string) => {
+      try { return new URL(value ?? '').origin === expected; } catch { return false; }
+    };
+    if (!matches(process.env.E2E_SUPABASE_URL, slot.urls.api) ||
+        !matches(process.env.E2E_MAILPIT_URL, slot.urls.mailpit) ||
+        !process.env.E2E_SUPABASE_PUBLISHABLE_KEY || !process.env.E2E_SUPABASE_SECRET_KEY) {
+      delete process.env.E2E_SUPABASE_URL;
+    }
+  }
   if (!process.env.E2E_SUPABASE_URL) {
     const local = readLocalSupabase();
     process.env.E2E_SUPABASE_URL = local.url;

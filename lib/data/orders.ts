@@ -21,6 +21,8 @@ import {
   decrementPromoCodeUsage,
 } from './promo';
 import { calculatePrice } from './catalog';
+import { equalsIgnoreCase, toExactIlikePattern } from '@/lib/utils/like-pattern';
+import { staleReservationBefore } from '@/lib/delivery/speedy/reservation';
 
 // ============================================================================
 // Write operations
@@ -61,17 +63,32 @@ export async function createOrder(data: OrderInsert): Promise<OrderRow> {
   return order;
 }
 
+/** The order was not in the expected state when the status was written. */
+export class OrderStatusConflictError extends Error {
+  constructor(message = 'The order changed before its status could be updated.') {
+    super(message);
+    this.name = 'OrderStatusConflictError';
+  }
+}
+
+export interface UpdateOrderStatusOptions {
+  /** Only write while no waybill exists or is being created (cancellations). */
+  requireNoShipment?: boolean;
+}
+
 /**
  * Update an order's status and record the transition in status history.
  *
- * The DB auto-trigger has been removed so history entries are managed exclusively
- * here, giving full control over `changed_by` and `notes`.
+ * The write only succeeds while the order still has the status that was read
+ * (and, with `requireNoShipment`, has no waybill); otherwise it throws
+ * OrderStatusConflictError and records nothing.
  */
 export async function updateOrderStatus(
   orderId: string,
   newStatus: OrderStatus,
   changedBy: string | null = null,
   notes: string | null = null,
+  options: UpdateOrderStatusOptions = {},
 ): Promise<OrderRow> {
   // 1. Fetch current order to get current status
   const { data: current, error: fetchError } = await supabaseAdmin
@@ -95,17 +112,27 @@ export async function updateOrderStatus(
     updatePayload.shipped_at = new Date().toISOString();
   }
 
-  // 3. Update the order status
-  const { data: updated, error: updateError } = await supabaseAdmin
+  // 3. Update the order status, only if nothing changed since it was read
+  let update = supabaseAdmin
     .from('orders')
     .update(updatePayload)
     .eq('id', orderId)
-    .select()
-    .single();
+    .eq('status', fromStatus);
 
-  if (updateError || !updated) {
+  if (options.requireNoShipment) {
+    update = update
+      .is('speedy_waybill_id', null)
+      .or(`speedy_shipment_started_at.is.null,speedy_shipment_started_at.lt."${staleReservationBefore()}"`);
+  }
+
+  const { data: updated, error: updateError } = await update.select().maybeSingle();
+
+  if (updateError) {
     console.error('Error updating order status:', updateError);
     throw new Error('Failed to update order status.');
+  }
+  if (!updated) {
+    throw new OrderStatusConflictError();
   }
 
   // 3. Record status transition in history
@@ -127,6 +154,40 @@ export async function updateOrderStatus(
   }
 
   return updated;
+}
+
+/**
+ * Atomically update an order status and its history row, optionally requiring
+ * the status observed by the caller and the absence of an active shipment.
+ */
+export async function transitionOrderStatus(params: {
+  orderId: string;
+  newStatus: OrderStatus;
+  changedBy: string | null;
+  notes: string | null;
+  expectedStatus: OrderStatus;
+  requireNoShipment?: boolean;
+}): Promise<OrderRow> {
+  const { data, error } = await supabaseAdmin.rpc('transition_order_status', {
+    p_order_id: params.orderId,
+    p_new_status: params.newStatus,
+    p_changed_by: params.changedBy,
+    p_notes: params.notes,
+    p_expected_status: params.expectedStatus,
+    p_require_no_shipment: params.requireNoShipment ?? false,
+  });
+
+  if (error) {
+    console.error('Error updating order status:', error);
+    throw new Error('Failed to update order status.');
+  }
+
+  const updated = data?.[0];
+  if (!updated) {
+    throw new OrderStatusConflictError();
+  }
+
+  return updated as OrderRow;
 }
 
 /**
@@ -316,17 +377,24 @@ export const getOrderByNumber = cache(
 
 /**
  * Get an order by order number + email combo for guest order tracking.
- * Case-insensitive email comparison. NOT cached - security-sensitive operation.
+ * The email must match exactly, ignoring letter case and surrounding
+ * whitespace: `%`, `_` and `*` in the input are not wildcards.
+ * NOT cached - security-sensitive operation.
  */
 export async function getOrderByNumberAndEmail(
   orderNumber: string,
   email: string,
 ): Promise<OrderRow | null> {
+  const trimmedEmail = email.trim();
+  if (!trimmedEmail) {
+    return null;
+  }
+
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select('*')
     .eq('order_number', orderNumber)
-    .ilike('customer_email', email)
+    .ilike('customer_email', toExactIlikePattern(trimmedEmail))
     .single();
 
   if (error) {
@@ -334,6 +402,12 @@ export async function getOrderByNumberAndEmail(
       return null;
     }
     console.error('Error fetching order by number and email:', error);
+    return null;
+  }
+
+  // `*` is mapped to a one-character wildcard in the pattern, so only then
+  // compare exactly; otherwise the database's case-insensitive match decides.
+  if (trimmedEmail.includes('*') && !equalsIgnoreCase(data.customer_email, trimmedEmail)) {
     return null;
   }
 

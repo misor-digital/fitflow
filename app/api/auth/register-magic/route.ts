@@ -14,7 +14,7 @@ import { isValidEmail } from '@/lib/catalog';
 import { sanitizeInput } from '@/lib/utils/sanitize';
 import { checkRateLimit } from '@/lib/utils/rateLimit';
 import { sendEmail } from '@/lib/email/emailService';
-import { generateMagicRegistrationEmail } from '@/lib/email/templates';
+import { generateMagicLinkLoginEmail, generateMagicRegistrationEmail } from '@/lib/email/templates';
 import { syncNewUser } from '@/lib/email/contact-sync';
 import { getUserByEmail } from '@/lib/auth/get-user-by-email';
 
@@ -80,20 +80,11 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const isSubscriber = Boolean(wantsPromos);
 
-    // ---- Anti-enumeration check ------------------------------------------
-    const existingUser = await getUserByEmail(normalizedEmail);
+    // ---- Find or create the account --------------------------------------
+    let isNewUser = !(await getUserByEmail(normalizedEmail));
 
-    if (existingUser) {
-      console.warn(
-        '[register-magic] Registration attempt for existing email:',
-        normalizedEmail,
-      );
-      return NextResponse.json(SUCCESS_RESPONSE);
-    }
-
-    // ---- Create user -----------------------------------------------------
-    const { data: _userData, error: createError } =
-      await supabaseAdmin.auth.admin.createUser({
+    if (isNewUser) {
+      const { error: createError } = await supabaseAdmin.auth.admin.createUser({
         email: normalizedEmail,
         email_confirm: false,
         user_metadata: {
@@ -103,21 +94,18 @@ export async function POST(request: Request): Promise<NextResponse> {
         },
       });
 
-    if (createError) {
-      // Race condition: user was created between the check and createUser
-      if (createError.message?.includes('already registered')) {
-        console.warn(
-          '[register-magic] Race condition - user already registered:',
-          normalizedEmail,
-        );
-        return NextResponse.json(SUCCESS_RESPONSE);
+      if (createError) {
+        // Another request may have created the account since the lookup.
+        if (createError.message?.includes('already registered')) {
+          isNewUser = false;
+        } else {
+          console.error('[register-magic] createUser failed:', createError);
+          return NextResponse.json(
+            { error: 'Възникна грешка. Моля, опитайте по-късно.' },
+            { status: 500 },
+          );
+        }
       }
-
-      console.error('[register-magic] createUser failed:', createError);
-      return NextResponse.json(
-        { error: 'Възникна грешка. Моля, опитайте по-късно.' },
-        { status: 500 },
-      );
     }
 
     // ---- Generate magic link ---------------------------------------------
@@ -140,27 +128,35 @@ export async function POST(request: Request): Promise<NextResponse> {
     const callbackUrl = new URL('/auth/callback', siteUrl);
     callbackUrl.searchParams.set('token_hash', linkData.properties.hashed_token);
     callbackUrl.searchParams.set('type', 'magiclink');
-    callbackUrl.searchParams.set('next', '/setup-password');
-    const setupUrl: string | null = callbackUrl.toString();
+    if (isNewUser) callbackUrl.searchParams.set('next', '/setup-password');
+    const linkUrl = callbackUrl.toString();
 
     const sanitizedDisplayName = `${sanitizedFirst} ${sanitizedLast}`;
 
     // ---- Send email ------------------------------------------------------
-    if (setupUrl) {
-      await sendEmail({
-        to: { email: normalizedEmail, name: sanitizedDisplayName },
-        subject: 'Активирай акаунта си във FitFlow',
-        htmlContent: generateMagicRegistrationEmail(sanitizedDisplayName, setupUrl),
-        tags: ['magic-registration'],
-      });
+    const emailResult = await sendEmail({
+      to: isNewUser ? { email: normalizedEmail, name: sanitizedDisplayName } : { email: normalizedEmail },
+      subject: isNewUser ? 'Активирай акаунта си във FitFlow' : 'Вход във FitFlow',
+      htmlContent: isNewUser
+        ? generateMagicRegistrationEmail(sanitizedDisplayName, linkUrl)
+        : generateMagicLinkLoginEmail(linkUrl),
+      tags: [isNewUser ? 'magic-registration' : 'magic-link-login'],
+    });
+    if (!emailResult.success) {
+      return NextResponse.json(
+        { error: 'Не успяхме да изпратим линка. Моля, опитайте отново.' },
+        { status: 500 },
+      );
     }
 
     // ---- Brevo contact sync (fire-and-forget) ----------------------------
-    syncNewUser({ email: normalizedEmail, firstName: sanitizedFirst, lastName: sanitizedLast }).catch(
-      (err) => {
-        console.warn('[register-magic] syncNewUser failed:', err);
-      },
-    );
+    if (isNewUser) {
+      syncNewUser({ email: normalizedEmail, firstName: sanitizedFirst, lastName: sanitizedLast }).catch(
+        (err) => {
+          console.warn('[register-magic] syncNewUser failed:', err);
+        },
+      );
+    }
 
     // ---- Success ---------------------------------------------------------
     return NextResponse.json(SUCCESS_RESPONSE);

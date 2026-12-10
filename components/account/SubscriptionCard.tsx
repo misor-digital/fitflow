@@ -181,7 +181,11 @@ export default function SubscriptionCard({
                   )}
                   {address.delivery_method === 'address' ? (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded bg-blue-100 text-blue-800">
-                      📍 До адрес
+                      🏠 До адрес
+                    </span>
+                  ) : address.delivery_method === 'speedy_automat' ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded bg-orange-100 text-orange-800">
+                      🔒 Speedy автомат
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded bg-orange-100 text-orange-800">
@@ -418,9 +422,20 @@ export default function SubscriptionCard({
       )}
       {activeModal === 'preferences' && (
         <PreferencesModal
-          subscriptionId={subscription.id}
-          subscription={subscription}
+          boxType={subscription.box_type}
+          initialValues={subscription}
           catalogOptions={catalogOptions}
+          onSave={async (preferences) => {
+            const res = await fetch(`/api/subscription/${subscription.id}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'update_preferences', preferences }),
+            });
+            if (!res.ok) {
+              const data = await res.json().catch(() => ({}));
+              throw new Error(data.error || 'Възникна грешка.');
+            }
+          }}
           onSuccess={handleActionSuccess}
           onClose={closeModal}
         />

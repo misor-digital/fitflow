@@ -14,11 +14,14 @@ import { isPremiumBox } from '@/lib/catalog';
 // ============================================================================
 
 /**
- * Validate a preferences update for a subscription.
+ * Validate a preferences update.
  *
- * - Premium boxes require sizes when personalization is wanted.
- * - At least one sport required when personalization is wanted.
- * - Flavors and dietary are required when personalization is wanted.
+ * Mandatory (always enforced, regardless of personalization):
+ * - Dietary: at least one selection ('none' counts); 'other' requires detail.
+ * - Premium boxes: both sizes required.
+ *
+ * Optional personalization (sports / colors / flavors / notes):
+ * - Never required; only 'other' selections require accompanying detail.
  */
 export function validatePreferenceUpdate(
   prefs: SubscriptionPreferencesUpdate,
@@ -27,45 +30,30 @@ export function validatePreferenceUpdate(
   const errors: string[] = [];
   const isPremium = isPremiumBox(boxType as BoxTypeId);
 
-  if (prefs.wants_personalization) {
-    // Sports required
-    if (!prefs.sports || prefs.sports.length === 0) {
-      errors.push('Моля, изберете поне един спорт');
-    }
-    if (prefs.sports?.includes('other') && !prefs.sport_other?.trim()) {
-      errors.push('Моля, уточнете кой спорт');
-    }
+  // --- Mandatory: dietary ---
+  if (!prefs.dietary || prefs.dietary.length === 0) {
+    errors.push('Моля, изберете хранителни ограничения');
+  }
+  if (prefs.dietary?.includes('other') && !prefs.dietary_other?.trim()) {
+    errors.push('Моля, уточнете какви ограничения');
+  }
 
-    // Sizes required for premium
-    if (isPremium) {
-      if (!prefs.size_upper) {
-        errors.push('Моля, изберете размер за горна част');
-      }
-      if (!prefs.size_lower) {
-        errors.push('Моля, изберете размер за долна част');
-      }
+  // --- Mandatory: sizes (premium only) ---
+  if (isPremium) {
+    if (!prefs.size_upper) {
+      errors.push('Моля, изберете размер за горна част');
     }
+    if (!prefs.size_lower) {
+      errors.push('Моля, изберете размер за долна част');
+    }
+  }
 
-    // Colors required for premium
-    if (isPremium && (!prefs.colors || prefs.colors.length === 0)) {
-      errors.push('Моля, изберете поне един цвят');
-    }
-
-    // Flavors required
-    if (!prefs.flavors || prefs.flavors.length === 0) {
-      errors.push('Моля, изберете поне един вкус');
-    }
-    if (prefs.flavors?.includes('other') && !prefs.flavor_other?.trim()) {
-      errors.push('Моля, уточнете кой вкус');
-    }
-
-    // Dietary required
-    if (!prefs.dietary || prefs.dietary.length === 0) {
-      errors.push('Моля, изберете хранителни ограничения');
-    }
-    if (prefs.dietary?.includes('other') && !prefs.dietary_other?.trim()) {
-      errors.push('Моля, уточнете какви ограничения');
-    }
+  // --- Optional: only "other requires detail" ---
+  if (prefs.sports?.includes('other') && !prefs.sport_other?.trim()) {
+    errors.push('Моля, уточнете кой спорт');
+  }
+  if (prefs.flavors?.includes('other') && !prefs.flavor_other?.trim()) {
+    errors.push('Моля, уточнете кой вкус');
   }
 
   return {

@@ -35,6 +35,7 @@ Only `main` creates versions.
 
 ### 2. Development
 - Branch from `dev`
+- For parallel worktrees and isolated local databases, see [worktree slots](./worktrees.md).
 - Commit freely
 - Run lint and fix all problems before pushing - CI will fail otherwise
   ```bash

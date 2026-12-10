@@ -181,34 +181,59 @@ export function SubscriptionCoreInfo({
   );
 }
 
-/** Personalization tags section; renders nothing when personalization is off. */
+/**
+ * Personalization tags section. Dietary, sizes and notes are always shown when present;
+ * sports, colours and flavours only when personalization is on. Renders nothing when empty.
+ */
 export function SubscriptionPersonalization({ subscription }: { subscription: SubscriptionRow }) {
-  if (!subscription.wants_personalization) return null;
+  const showOptional = subscription.wants_personalization;
+  // "Other" free text only counts while the matching list still includes 'other'
+  const sportOther = subscription.sports?.includes('other') ? subscription.sport_other : null;
+  const flavorOther = subscription.flavors?.includes('other') ? subscription.flavor_other : null;
+  const dietaryOther = subscription.dietary?.includes('other') ? subscription.dietary_other : null;
+  const hasContent =
+    (showOptional &&
+      !!(
+        subscription.sports?.length ||
+        sportOther ||
+        subscription.colors?.length ||
+        subscription.flavors?.length ||
+        flavorOther
+      )) ||
+    !!(
+      subscription.dietary?.length ||
+      dietaryOther ||
+      subscription.size_upper ||
+      subscription.size_lower ||
+      subscription.additional_notes
+    );
+
+  if (!hasContent) return null;
 
   return (
     <div className="border-t border-gray-100 pt-4">
       <h3 className="text-sm font-semibold text-gray-600 mb-3">Персонализация</h3>
       <div className="flex flex-wrap gap-2">
-        {subscription.sports?.map((s) => (
+        {showOptional && subscription.sports?.map((s) => (
           <Tag key={s} label={s} color="bg-blue-100 text-blue-800" />
         ))}
-        {subscription.sport_other && (
-          <Tag label={`Друг: ${subscription.sport_other}`} color="bg-blue-50 text-blue-700" />
+        {showOptional && sportOther && (
+          <Tag label={`Друг: ${sportOther}`} color="bg-blue-50 text-blue-700" />
         )}
-        {subscription.colors?.map((c) => (
+        {showOptional && subscription.colors?.map((c) => (
           <Tag key={c} label={c} color="bg-pink-100 text-pink-800" />
         ))}
-        {subscription.flavors?.map((f) => (
+        {showOptional && subscription.flavors?.map((f) => (
           <Tag key={f} label={f} color="bg-amber-100 text-amber-800" />
         ))}
-        {subscription.flavor_other && (
-          <Tag label={`Друг: ${subscription.flavor_other}`} color="bg-amber-50 text-amber-700" />
+        {showOptional && flavorOther && (
+          <Tag label={`Друг: ${flavorOther}`} color="bg-amber-50 text-amber-700" />
         )}
         {subscription.dietary?.map((d) => (
           <Tag key={d} label={d} color="bg-green-100 text-green-800" />
         ))}
-        {subscription.dietary_other && (
-          <Tag label={`Друго: ${subscription.dietary_other}`} color="bg-green-50 text-green-700" />
+        {dietaryOther && (
+          <Tag label={`Друго: ${dietaryOther}`} color="bg-green-50 text-green-700" />
         )}
         {subscription.size_upper && (
           <Tag label={`Горе: ${subscription.size_upper}`} color="bg-purple-100 text-purple-800" />

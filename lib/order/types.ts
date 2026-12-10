@@ -240,6 +240,7 @@ export interface SubscriptionApiRequest {
   sizes?: { upper?: string; lower?: string };
   addressId: string;
   promoCode?: string | null;
+  onBehalfOfUserId?: string | null;
 }
 
 // ============================================================================
@@ -259,6 +260,7 @@ export interface OrderTrackingData {
   deliveryFeeEur: number | null;
   deliveryCycleName: string | null;
   createdAt: string;
+  preferences: Array<{ label: string; value: string }>;
   statusHistory: Array<{
     fromStatus: OrderStatus | null;
     toStatus: OrderStatus;

@@ -31,6 +31,50 @@ export function canCheckoutAsGuest(boxType: BoxTypeId | null): boolean {
 }
 
 // ============================================================================
+// Personalization
+// ============================================================================
+
+/**
+ * Presence-based derivation of the personalization flag.
+ *
+ * `dietary`, `sizes` and the order notes are NOT personalization, so they are
+ * intentionally excluded. The flag is true when the customer has provided any
+ * of the truly-optional values: sports / colors / flavors (or an "other" text).
+ */
+export function deriveWantsPersonalization(p: {
+  sports?: string[] | null;
+  sportOther?: string | null;
+  colors?: string[] | null;
+  flavors?: string[] | null;
+  flavorOther?: string | null;
+}): boolean {
+  return Boolean(
+    (p.sports && p.sports.length) ||
+      (p.colors && p.colors.length) ||
+      (p.flavors && p.flavors.length) ||
+      p.sportOther?.trim() ||
+      p.flavorOther?.trim(),
+  );
+}
+
+/** Snake_case adapter for {@link deriveWantsPersonalization}. */
+export function deriveWantsPersonalizationSnake(p: {
+  sports?: string[] | null;
+  sport_other?: string | null;
+  colors?: string[] | null;
+  flavors?: string[] | null;
+  flavor_other?: string | null;
+}): boolean {
+  return deriveWantsPersonalization({
+    sports: p.sports,
+    sportOther: p.sport_other,
+    colors: p.colors,
+    flavors: p.flavors,
+    flavorOther: p.flavor_other,
+  });
+}
+
+// ============================================================================
 // Full Derived State
 // ============================================================================
 

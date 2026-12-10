@@ -35,6 +35,11 @@ import {
 import {
   generateSubscriptionConversionEmail,
 } from '@/lib/email/order-subscription-conversion-email';
+import {
+  generateOrderUpdatedEmail,
+  generateOrderCancelledEmail,
+  generateOrderCancelledStaffEmail,
+} from '@/lib/email/order-change-templates';
 
 const PREVIEW_ROLES = ['super_admin', 'admin', 'marketing', 'content'] as const;
 
@@ -76,7 +81,7 @@ export async function GET(request: NextRequest) {
           wantsPersonalization: true,
           orderId: SAMPLE_ORDER_NUMBER,
           sports: ['running', 'yoga'],
-          colors: ['blue', 'black'],
+          colors: ['#0A1A33', '#000000'],
           flavors: ['chocolate', 'vanilla'],
           sizeUpper: 'M',
           sizeLower: 'S',
@@ -123,6 +128,10 @@ export async function GET(request: NextRequest) {
           boxTypeDisplay: 'Wellness кутия',
           wantsPersonalization: false,
           orderId: 'FF-010526-B3X9',
+          dietary: ['other'],
+          dietaryOther: 'Без ядки',
+          sizeUpper: 'M',
+          sizeLower: 'L',
           hasPromoCode: false,
           originalPriceEur: 39,
           finalPriceEur: 39,
@@ -399,6 +408,48 @@ export async function GET(request: NextRequest) {
 
     case 'account-deleted':
       html = generateAccountDeletedEmail();
+      break;
+
+    // -----------------------------------------------------------------------
+    // Order changes after checkout
+    // -----------------------------------------------------------------------
+    case 'order-updated':
+      html = generateOrderUpdatedEmail({
+        customerName: 'Мария',
+        orderNumber: SAMPLE_ORDER_NUMBER,
+        lines: [
+          { label: 'Хранителни ограничения', old: 'Без ограничения', new: 'Веган' },
+          { label: 'Начин на доставка', old: 'До адрес', new: 'Speedy офис' },
+          { label: 'Адрес', old: 'ул. Витоша 1, 1000 София', new: 'Speedy офис: София Център' },
+          { label: 'Цена на доставката', old: '5,00 €', new: '3,50 €' },
+        ],
+        totalBefore: '34,90 €',
+        totalAfter: '33,40 €',
+        subscriptionNumber: SAMPLE_SUB_NUMBER,
+        manageUrl: `https://fitflow.bg/account/orders/${SAMPLE_ORDER_NUMBER}`,
+      });
+      break;
+
+    case 'order-cancelled':
+      html = generateOrderCancelledEmail({
+        customerName: 'Мария',
+        orderNumber: SAMPLE_ORDER_NUMBER,
+        cancelledBy: 'customer',
+        shopUrl: 'https://fitflow.bg/order',
+      });
+      break;
+
+    case 'order-cancelled-staff':
+      html = generateOrderCancelledStaffEmail({
+        orderNumber: SAMPLE_ORDER_NUMBER,
+        customerName: 'Мария Иванова',
+        customerEmail: 'maria@example.com',
+        cancelledByLabel: 'клиента (гост)',
+        boxTypeName: 'Еднократна - Стандартна',
+        totalLabel: '34,90 €',
+        promoCode: 'FITFLOW10',
+        queueUrl: 'https://fitflow.bg/admin/orders/changes',
+      });
       break;
 
     default:

@@ -71,6 +71,7 @@ export {
   getOrderByNumberAndEmail,
   getOrdersByUser,
   updateOrderStatus,
+  OrderStatusConflictError,
   applyPromoToOrder,
   getOrderStatusHistory,
   getOrderStatusHistoryBatch,

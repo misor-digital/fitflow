@@ -91,7 +91,10 @@ export async function GET(request: NextRequest) {
 
   // Redirect to the intended destination
   const forwardedHost = request.headers.get('x-forwarded-host');
-  const isLocalEnv = process.env.NODE_ENV === 'development';
+  const isLocalEnv = process.env.NODE_ENV === 'development' || (
+    process.env.NEXT_PUBLIC_SITE_URL === origin &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(new URL(origin).hostname)
+  );
 
   if (isLocalEnv) {
     return NextResponse.redirect(`${origin}${next}`);

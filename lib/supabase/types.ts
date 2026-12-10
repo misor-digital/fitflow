@@ -431,6 +431,8 @@ export interface OrderRow {
   subscription_conversion_token_expires_at: string | null;
   subscription_conversion_status: string | null; // NULL | 'pending' | 'converted' | 'expired'
   converted_to_subscription_id: string | null;
+  personalization_token: string | null;
+  personalization_token_expires_at: string | null;
   shipped_at: string | null;       // TIMESTAMPTZ as ISO string, set when status → shipped
   delivery_fee_eur: number;
   delivery_fee_actual_eur: number | null;
@@ -443,6 +445,8 @@ export interface OrderRow {
   speedy_sender_mode: SpeedySenderMode | null;
   speedy_pickup_request_id: string | null;
   speedy_pickup_requested_at: string | null;
+  /** Set while a waybill is being created; older than 15 minutes counts as abandoned. */
+  speedy_shipment_started_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -481,6 +485,8 @@ export interface OrderInsert {
   subscription_conversion_token_expires_at?: string | null;
   subscription_conversion_status?: string | null;
   converted_to_subscription_id?: string | null;
+  personalization_token?: string | null;
+  personalization_token_expires_at?: string | null;
   delivery_fee_eur?: number;
   speedy_waybill_id?: string | null;
   speedy_parcel_ids?: string[] | null;
@@ -510,6 +516,21 @@ export interface OrderUpdate {
   subscription_conversion_token_expires_at?: string | null;
   subscription_conversion_status?: string | null;
   converted_to_subscription_id?: string | null;
+  // Post-checkout personalization (thank-you page)
+  personalization_token?: string | null;
+  personalization_token_expires_at?: string | null;
+  // Personalization preference columns (updated post-checkout)
+  wants_personalization?: boolean;
+  sports?: string[] | null;
+  sport_other?: string | null;
+  colors?: string[] | null;
+  flavors?: string[] | null;
+  flavor_other?: string | null;
+  dietary?: string[] | null;
+  dietary_other?: string | null;
+  size_upper?: string | null;
+  size_lower?: string | null;
+  additional_notes?: string | null;
   delivery_fee_eur?: number;
   delivery_fee_actual_eur?: number | null;
   speedy_waybill_id?: string | null;
@@ -521,6 +542,7 @@ export interface OrderUpdate {
   speedy_sender_mode?: SpeedySenderMode | null;
   speedy_pickup_request_id?: string | null;
   speedy_pickup_requested_at?: string | null;
+  speedy_shipment_started_at?: string | null;
 }
 
 // ============================================================================
@@ -633,6 +655,95 @@ export interface OrderStatusHistoryInsert {
   to_status: OrderStatus;
   changed_by?: string | null;
   notes?: string | null;
+}
+
+// ============================================================================
+// Order Changes Table (post-checkout changes, reviewed by staff)
+// ============================================================================
+
+export type OrderChangeType =
+  | 'cancellation'
+  | 'delivery'
+  | 'dietary_sizes'
+  | 'personalization'
+  | 'notes'
+  | 'contact';
+
+export type OrderChangeAuthorType = 'guest' | 'customer' | 'staff';
+
+/** One displayed line of a change: field label with old and new value. */
+export interface OrderChangeLine {
+  label: string;
+  old: string;
+  new: string;
+}
+
+export interface OrderChangeRow {
+  id: string;
+  order_id: string;
+  change_type: OrderChangeType;
+  lines: OrderChangeLine[];
+  old_values: Record<string, unknown>;
+  new_values: Record<string, unknown>;
+  author_type: OrderChangeAuthorType;
+  author_user_id: string | null;
+  author_name: string;
+  author_email: string;
+  applied_to_subscription_id: string | null;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  created_at: string;
+}
+
+export interface OrderChangeInsert {
+  order_id: string;
+  change_type: OrderChangeType;
+  lines?: OrderChangeLine[];
+  old_values?: Record<string, unknown>;
+  new_values?: Record<string, unknown>;
+  author_type: OrderChangeAuthorType;
+  author_user_id?: string | null;
+  author_name: string;
+  author_email: string;
+  applied_to_subscription_id?: string | null;
+  reviewed_at?: string | null;
+  reviewed_by?: string | null;
+}
+
+export interface OrderChangeUpdate {
+  applied_to_subscription_id?: string | null;
+  reviewed_at?: string | null;
+  reviewed_by?: string | null;
+}
+
+export interface OrderGuestCodeRow {
+  id: string;
+  order_id: string;
+  code: string;
+  attempts: number;
+  expires_at: string;
+  used_at: string | null;
+  created_at: string;
+}
+
+export interface OrderGuestCodeInsert {
+  order_id: string;
+  code: string;
+  expires_at: string;
+}
+
+export interface OrderGuestSessionRow {
+  id: string;
+  order_id: string;
+  token_hash: string;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface OrderGuestSessionInsert {
+  order_id: string;
+  token_hash: string;
+  expires_at: string;
 }
 
 // ============================================================================
@@ -1405,6 +1516,39 @@ export interface Database {
           referencedColumns: ['id'];
         }];
       };
+      order_changes: {
+        Row: ToRecord<OrderChangeRow>;
+        Insert: ToRecord<OrderChangeInsert>;
+        Update: ToRecord<OrderChangeUpdate>;
+        Relationships: [{
+          foreignKeyName: 'order_changes_order_id_fkey';
+          columns: ['order_id'];
+          referencedRelation: 'orders';
+          referencedColumns: ['id'];
+        }];
+      };
+      order_guest_codes: {
+        Row: ToRecord<OrderGuestCodeRow>;
+        Insert: ToRecord<OrderGuestCodeInsert>;
+        Update: ToRecord<Partial<OrderGuestCodeRow>>;
+        Relationships: [{
+          foreignKeyName: 'order_guest_codes_order_id_fkey';
+          columns: ['order_id'];
+          referencedRelation: 'orders';
+          referencedColumns: ['id'];
+        }];
+      };
+      order_guest_sessions: {
+        Row: ToRecord<OrderGuestSessionRow>;
+        Insert: ToRecord<OrderGuestSessionInsert>;
+        Update: ToRecord<Partial<OrderGuestSessionRow>>;
+        Relationships: [{
+          foreignKeyName: 'order_guest_sessions_order_id_fkey';
+          columns: ['order_id'];
+          referencedRelation: 'orders';
+          referencedColumns: ['id'];
+        }];
+      };
       delivery_confirmation_reminders: {
         Row: ToRecord<DeliveryConfirmationReminderRow>;
         Insert: ToRecord<DeliveryConfirmationReminderInsert>;
@@ -1654,6 +1798,28 @@ export interface Database {
       get_orders_needing_delivery_action: {
         Args: { delay_days: number };
         Returns: { order_id: string; reminder_count: number; last_sent_at: string | null }[];
+      };
+      transition_order_status: {
+        Args: {
+          p_order_id: string;
+          p_new_status: OrderStatus;
+          p_changed_by: string | null;
+          p_notes: string | null;
+          p_expected_status: OrderStatus | null;
+          p_require_no_shipment: boolean;
+        };
+        Returns: ToRecord<OrderRow>[];
+      };
+      apply_order_change: {
+        Args: {
+          p_order_id: string;
+          p_expected_updated_at: string;
+          p_updates: Record<string, unknown>;
+          p_changes: Record<string, unknown>[];
+          p_requires_no_shipment?: boolean;
+          p_personalization_token?: string | null;
+        };
+        Returns: ToRecord<OrderRow>[];
       };
     };
     Enums: {

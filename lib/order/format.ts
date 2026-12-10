@@ -5,6 +5,7 @@
  */
 
 import type { AddressRow, OrderStatus, ShippingAddressSnapshot } from '@/lib/supabase/types';
+import { getLabelOrKey, displayLabels, nonEmptyString } from '@/lib/utils/labels';
 
 /** Compose a display name from first + last name parts. */
 export function displayName(firstName: string, lastName: string): string {
@@ -73,7 +74,7 @@ export function formatShippingAddress(address: ShippingAddressSnapshot): string 
   if ((address.delivery_method === 'speedy_office' || address.delivery_method === 'speedy_automat') && address.speedy_office_name) {
     const lines: string[] = [];
     lines.push(`${address.first_name} ${address.last_name}`.trim());
-    const label = address.delivery_method === 'speedy_automat' ? 'Автомат на Speedy' : 'Офис на Speedy';
+    const label = address.delivery_method === 'speedy_automat' ? 'Speedy автомат' : 'Speedy офис';
     lines.push(`${label}: ${address.speedy_office_name}`);
     if (address.speedy_office_address) {
       lines.push(address.speedy_office_address);
@@ -112,7 +113,7 @@ export function formatShippingAddress(address: ShippingAddressSnapshot): string 
 export function formatShippingAddressOneLine(address: ShippingAddressSnapshot): string {
   // Speedy office / automat delivery
   if ((address.delivery_method === 'speedy_office' || address.delivery_method === 'speedy_automat') && address.speedy_office_name) {
-    const label = address.delivery_method === 'speedy_automat' ? 'Автомат на Speedy' : 'Офис на Speedy';
+    const label = address.delivery_method === 'speedy_automat' ? 'Speedy автомат' : 'Speedy офис';
     return `${label}: ${address.speedy_office_name}`;
   }
 
@@ -123,6 +124,83 @@ export function formatShippingAddressOneLine(address: ShippingAddressSnapshot): 
   if (address.apartment) parts.push(`ап. ${address.apartment}`);
   parts.push(`${address.postal_code} ${address.city}`);
   return parts.join(', ');
+}
+
+// ============================================================================
+// Preference Rows (tracking page / account order page)
+// ============================================================================
+
+/** Label maps needed to display an order's preferences. */
+export interface OrderPreferenceLabels {
+  sports: Record<string, string>;
+  flavors: Record<string, string>;
+  dietary: Record<string, string>;
+  colors: Record<string, string>;
+  sizes: Record<string, string>;
+}
+
+/** Snake_case order fields that describe the customer's preferences. */
+export interface OrderPreferenceFields {
+  wants_personalization?: boolean | null;
+  dietary?: string[] | null;
+  dietary_other?: string | null;
+  size_upper?: string | null;
+  size_lower?: string | null;
+  sports?: string[] | null;
+  sport_other?: string | null;
+  colors?: string[] | null;
+  flavors?: string[] | null;
+  flavor_other?: string | null;
+  additional_notes?: string | null;
+}
+
+export interface OrderPreferenceRow {
+  label: string;
+  value: string;
+}
+
+/** Labels of the string entries, with the "other" text in brackets after the "other" entry. */
+function joinLabelsWithOther(list: unknown, map: Record<string, string>, other: unknown): string {
+  const otherText = nonEmptyString(other);
+  return displayLabels(list, map, (id, label) =>
+    id === 'other' && otherText && label.trim() ? `${label} (${otherText})` : label,
+  ).join(', ');
+}
+
+/**
+ * Build the ordered label/value rows shown to the customer for an order's preferences.
+ * Dietary, sizes and notes are always shown when present; sports, colours and flavours
+ * only when `wants_personalization` is true. Empty rows are skipped.
+ */
+export function buildOrderPreferenceRows(
+  order: OrderPreferenceFields,
+  labels: OrderPreferenceLabels,
+): OrderPreferenceRow[] {
+  const rows: OrderPreferenceRow[] = [];
+  const add = (label: string, value: string) => {
+    if (value) rows.push({ label, value });
+  };
+
+  add('Хранителни ограничения', joinLabelsWithOther(order.dietary, labels.dietary, order.dietary_other));
+
+  const sizeUpper = nonEmptyString(order.size_upper);
+  const sizeLower = nonEmptyString(order.size_lower);
+  add(
+    'Размери',
+    [
+      sizeUpper && `Горна част: ${getLabelOrKey(labels.sizes, sizeUpper)}`,
+      sizeLower && `Долна част: ${getLabelOrKey(labels.sizes, sizeLower)}`,
+    ].filter(Boolean).join(' / '),
+  );
+
+  if (order.wants_personalization === true) {
+    add('Спорт', joinLabelsWithOther(order.sports, labels.sports, order.sport_other));
+    add('Цветове', displayLabels(order.colors, labels.colors).join(', '));
+    add('Вкусове', joinLabelsWithOther(order.flavors, labels.flavors, order.flavor_other));
+  }
+
+  add('Бележки към поръчката', nonEmptyString(order.additional_notes));
+  return rows;
 }
 
 // ============================================================================
@@ -257,11 +335,34 @@ export const ORDER_TYPE_COLORS: Record<string, string> = {
 export function formatDeliveryMethodLabel(method: 'address' | 'speedy_office' | 'speedy_automat' | undefined): string {
   switch (method) {
     case 'speedy_office':
-      return 'До офис на Speedy';
+      return 'Speedy офис';
     case 'speedy_automat':
-      return 'До автомат на Speedy';
+      return 'Speedy автомат';
     case 'address':
     default:
-      return 'Доставка до адрес';
+      return 'До адрес';
   }
+}
+
+/**
+ * Compute a display label for a saved address. Uses the user-set label if
+ * present, otherwise derives one from the address data (office name or
+ * city/street). This ensures the displayed name always reflects the current
+ * address content, even when the address is edited.
+ */
+export function getAddressDisplayLabel(addr: {
+  label?: string | null;
+  delivery_method: 'address' | 'speedy_office' | 'speedy_automat';
+  speedy_office_name?: string | null;
+  city?: string | null;
+  street_address?: string | null;
+}): string {
+  if (addr.label) return addr.label;
+
+  if (addr.delivery_method === 'speedy_office' || addr.delivery_method === 'speedy_automat') {
+    return addr.speedy_office_name || 'Speedy';
+  }
+
+  const parts = [addr.city, addr.street_address].filter(Boolean);
+  return parts.join(' - ') || 'Адрес';
 }

@@ -12,8 +12,8 @@ You do not change application code, even to fix something small. If you fixed it
 
 1. Confirm the branch and commit you were given are checked out.
 2. Run `pnpm lint` and `pnpm build`. Record how each ended.
-3. Run `pnpm test`. It needs the local database (`pnpm db:start`, which needs Docker) and starts its own copy of the app on port 3100. Record how many tests passed, failed and were skipped, and for a failure, which test and the error shown. If the local stack cannot be started, report the tests as **not run** and say why.
-4. Start the app with `pnpm dev` and wait until it answers on port 3000.
+3. In a linked worktree, assign a slot with `pnpm worktree:slot auto` and report it. Run `pnpm test`. It needs that slot's local database (`pnpm db:start`, which needs Docker) and starts its own app on the slot's test port. Record how many tests passed, failed and were skipped, and for a failure, which test and the error shown. If the local stack cannot be started, report the tests as **not run** and say why.
+4. Start the app with `pnpm dev` and wait until it answers at the dev URL shown by `pnpm worktree:slot`.
 5. Check every acceptance criterion in the phase file, one at a time, in the running app with the browser tools. Look at what the page actually shows; do not infer a result from reading the code.
 6. Check that the things listed under **Do NOT change** still behave as before, and take a quick look at the pages around the change for anything obviously broken.
 7. Stop the dev server you started.

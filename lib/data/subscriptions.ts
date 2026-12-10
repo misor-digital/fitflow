@@ -531,12 +531,16 @@ export async function expireSubscription(
 
 /**
  * Update subscription preferences with ownership verification and history logging.
+ *
+ * `additional_notes` is only written when `prefs` has the key (`undefined`
+ * leaves the stored value alone, `null` clears it). Returns the notes as they
+ * are stored after the update.
  */
 export async function updateSubscriptionPreferences(
   id: string,
   userId: string,
   prefs: SubscriptionPreferencesUpdate,
-): Promise<void> {
+): Promise<{ additional_notes: string | null }> {
   // Verify ownership
   const sub = await getSubscriptionById(id, userId);
   if (!sub) throw new Error('Subscription not found or access denied.');
@@ -559,7 +563,7 @@ export async function updateSubscriptionPreferences(
     additional_notes: sub.additional_notes,
   };
 
-  const { error } = await supabaseAdmin
+  const { data: updated, error } = await supabaseAdmin
     .from('subscriptions')
     .update({
       wants_personalization: prefs.wants_personalization,
@@ -572,11 +576,15 @@ export async function updateSubscriptionPreferences(
       dietary_other: prefs.dietary_other,
       size_upper: prefs.size_upper,
       size_lower: prefs.size_lower,
-      additional_notes: prefs.additional_notes,
+      ...(prefs.additional_notes !== undefined
+        ? { additional_notes: prefs.additional_notes }
+        : {}),
     } satisfies SubscriptionUpdate)
-    .eq('id', id);
+    .eq('id', id)
+    .select('additional_notes')
+    .single();
 
-  if (error) {
+  if (error || !updated) {
     console.error('Error updating subscription preferences:', error);
     throw new Error('Failed to update preferences.');
   }
@@ -584,9 +592,14 @@ export async function updateSubscriptionPreferences(
   await insertHistory({
     subscription_id: id,
     action: 'preferences_updated',
-    details: { before: oldPrefs, after: prefs },
+    details: {
+      before: oldPrefs,
+      after: { ...prefs, additional_notes: updated.additional_notes },
+    },
     performed_by: userId,
   });
+
+  return { additional_notes: updated.additional_notes };
 }
 
 /**

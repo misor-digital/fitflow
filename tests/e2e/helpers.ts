@@ -27,6 +27,7 @@ export function field(page: Page, label: string, nth = 0) {
 
 export async function login(page: Page, email: string, password = PASSWORD) {
   await page.goto('/login');
+  await page.getByRole('button', { name: 'Вход с парола' }).click();
   await page.locator('#email').fill(email);
   await page.locator('#password').fill(password);
   await page.locator('button[type="submit"]').click();
@@ -61,11 +62,11 @@ async function fillField(page: Page, label: string, value: string, nth = 0) {
 /**
  * Goes through the order steps for a one-time standard box delivered to an
  * address, and stops on the confirmation step. Pass `guestEmail` when no one
- * is logged in.
+ * is logged in, and `notes` to type order notes before continuing.
  */
 export async function fillOneTimeOrder(
   page: Page,
-  options: { guestEmail?: string; recipient?: Recipient } = {},
+  options: { guestEmail?: string; recipient?: Recipient; notes?: string } = {},
 ) {
   const recipient = options.recipient ?? defaultRecipient;
   const isGuest = Boolean(options.guestEmail);
@@ -73,19 +74,15 @@ export async function fillOneTimeOrder(
   await page.goto('/order');
   await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
   await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
-  await page.getByRole('button', { name: 'Напред' }).click();
-
-  await page.getByText('Не, оставам загадка за вас').click();
-
-  // For a logged-in customer the details step loads their saved addresses and
-  // then re-renders the form. Typing before that finishes can lose a value.
+  await expect(page.getByRole('heading', { level: 2, name: 'Имаш ли хранителни ограничения?' })).toBeVisible();
   const savedAddressesLoaded = isGuest
     ? null
     : page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === '/api/address' && response.request().method() === 'GET',
       );
-  await page.getByRole('button', { name: 'Напред' }).click();
+  await page.getByText('Не', { exact: true }).click();
+
   await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
   await savedAddressesLoaded;
 
@@ -97,7 +94,7 @@ export async function fillOneTimeOrder(
     await fillField(page, 'Телефон', recipient.phone, 0);
   }
 
-  await page.getByRole('button', { name: /Доставка до адрес/ }).click();
+  await page.getByRole('button', { name: /До адрес/ }).click();
 
   // A customer who has ordered before is offered their saved addresses instead of the empty form.
   const addNewAddress = page.getByRole('button', { name: '+ Добави нов адрес' });
@@ -106,12 +103,16 @@ export async function fillOneTimeOrder(
     await addNewAddress.click();
   }
 
-  await fillField(page, 'Име на получател', recipient.firstName);
-  await fillField(page, 'Фамилия на получател', recipient.lastName);
-  await fillField(page, 'Телефон', recipient.phone, isGuest ? 1 : 0);
+  // A guest's recipient is the contact, so only logged-in customers fill the recipient fields.
+  if (!isGuest) {
+    await fillField(page, 'Име на получател', recipient.firstName);
+    await fillField(page, 'Фамилия на получател', recipient.lastName);
+    await fillField(page, 'Телефон', recipient.phone, 0);
+  }
   await fillField(page, 'Град', recipient.city);
   await fillField(page, 'Пощенски код', recipient.postalCode);
   await fillField(page, 'Адрес (улица, номер)', recipient.street);
+  if (options.notes !== undefined) await fillField(page, 'Бележки към поръчката', options.notes);
   await page.getByRole('button', { name: 'Напред' }).click();
 
   await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
@@ -136,6 +137,27 @@ export async function confirmOrder(page: Page): Promise<string> {
   const orderNumber = (await page.locator('p.font-mono').innerText()).trim();
   expect(orderNumber).not.toBe('');
   return orderNumber;
+}
+
+/**
+ * Emails the app tried to send about an order. Outgoing email is blocked in
+ * the tests, so each attempt is logged as failed; what counts is how many
+ * were attempted, and to whom. Logging happens after the response, so wait
+ * until `expected` rows are there and then a little longer for extra ones.
+ */
+export async function emailsAboutOrder(orderId: string, category: string, expected: number) {
+  const read = async () => {
+    const { data, error } = await testDb()
+      .from('email_send_log')
+      .select('recipient_email, subject')
+      .eq('related_entity_id', orderId)
+      .eq('email_category', category);
+    expect(error).toBeNull();
+    return data ?? [];
+  };
+  await expect.poll(async () => (await read()).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(expected);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  return read();
 }
 
 /** Reads the confirmation link from the email the local auth service sent to `email`. */
