@@ -27,9 +27,15 @@ export interface ConversionInput {
   speedyOfficeAddress?: string;
   wantsPersonalization?: boolean;
   sports?: string[];
+  sportOther?: string;
   colors?: string[];
   flavors?: string[];
+  flavorOther?: string;
   dietary?: string[];
+  dietaryOther?: string;
+  sizeUpper?: string;
+  sizeLower?: string;
+  additionalNotes?: string;
 }
 
 // ============================================================================
@@ -93,21 +99,26 @@ export function validateConversionInput(
     }
   }
 
-  // 5. Personalization preferences
-  if (input.wantsPersonalization) {
-    const prefResult = validatePreferenceUpdate(
-      {
-        wants_personalization: true,
-        sports: input.sports ?? null,
-        colors: input.colors ?? null,
-        flavors: input.flavors ?? null,
-        dietary: input.dietary ?? null,
-      },
-      boxType,
-    );
-    if (!prefResult.valid) {
-      errors.push(...prefResult.errors);
-    }
+  // 5. Preferences — dietary + premium size are mandatory; sports/colors/
+  //    flavors/notes are optional (validator enforces this split).
+  const prefResult = validatePreferenceUpdate(
+    {
+      wants_personalization: input.wantsPersonalization ?? false,
+      sports: input.sports ?? null,
+      sport_other: input.sportOther ?? null,
+      colors: input.colors ?? null,
+      flavors: input.flavors ?? null,
+      flavor_other: input.flavorOther ?? null,
+      dietary: input.dietary ?? null,
+      dietary_other: input.dietaryOther ?? null,
+      size_upper: input.sizeUpper ?? null,
+      size_lower: input.sizeLower ?? null,
+      additional_notes: input.additionalNotes ?? null,
+    },
+    boxType,
+  );
+  if (!prefResult.valid) {
+    errors.push(...prefResult.errors);
   }
 
   if (errors.length > 0) {

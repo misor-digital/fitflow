@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { APP_URL, localSupabase } from './env';
@@ -19,6 +19,8 @@ export default async function globalSetup() {
 
   if (!process.env.E2E_SKIP_DB_RESET) {
     execSync('pnpm exec supabase db reset', { stdio: ['ignore', 'ignore', 'inherit'] });
+    rmSync(path.resolve('.next-e2e', 'dev', 'cache', 'fetch-cache'), { recursive: true, force: true });
+    rmSync(path.resolve('.next-e2e', 'cache', 'fetch-cache'), { recursive: true, force: true });
   }
 
   const admin = createClient(supabase.url, supabase.secretKey, {

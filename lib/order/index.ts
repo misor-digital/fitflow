@@ -54,6 +54,10 @@ export {
   requiresAuth,
   canCheckoutAsGuest,
 
+  // Personalization
+  deriveWantsPersonalization,
+  deriveWantsPersonalizationSnake,
+
   // Full derived state
   computeOrderDerivedState,
 } from './derived';
@@ -118,6 +122,15 @@ export {
   // Delivery method formatting
   formatDeliveryMethodLabel,
 
+  // Address display label helper
+  getAddressDisplayLabel,
+
+  // Preference rows
+  buildOrderPreferenceRows,
+  type OrderPreferenceRow,
+  type OrderPreferenceLabels,
+  type OrderPreferenceFields,
+
   // Name display helper
   displayName,
 } from './format';
@@ -152,6 +165,27 @@ export {
 } from './preorder-format';
 
 export { getStatusIcon } from './status-icons';
+
+// ============================================================================
+// Changes after checkout
+// ============================================================================
+
+export {
+  EDITABLE_ORDER_STATUSES,
+  isOrderEditable,
+  SHIPMENT_RESERVATION_MINUTES,
+  hasShipmentInProgress,
+  ORDER_NOTES_MAX_LENGTH,
+  ORDER_CHANGE_TYPE_LABELS,
+  ORDER_CHANGE_TYPE_ORDER,
+  ORDER_CHANGE_TYPE_COLORS,
+  describeChangeAuthor,
+  ORDER_CHANGE_FIELDS,
+  buildOrderChanges,
+  toEditableOrderFields,
+  type EditableOrderFields,
+  type OrderChangeEntry,
+} from './changes';
 
 // ============================================================================
 // Transformation

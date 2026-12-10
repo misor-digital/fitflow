@@ -19,12 +19,16 @@ import {
   formatShippingAddress,
   formatDeliveryMethodLabel,
   isImmediateOrderType,
+  buildOrderPreferenceRows,
 } from '@/lib/order';
 import { formatItemLine } from '@/lib/editions/wizard';
+import { resolveEmailLabelsSafe } from '@/lib/email/labels';
+import { OrderPreferencesCard } from '@/components/account/OrderPreferencesCard';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateLong } from '@/lib/utils/date';
 import { StatusTimeline } from '@/components/account/StatusTimeline';
-import { CancelRequestButton } from '@/components/account/CancelRequestButton';
+import OrderManagePanel from '@/components/order-manage/OrderManagePanel';
+import { buildOrderManageView } from '@/lib/order-edit/access';
 import type { OrderStatus } from '@/lib/supabase/types';
 import type { Metadata } from 'next';
 
@@ -67,10 +71,13 @@ export default async function OrderDetailPage({
   }
 
   // Fetch related data in parallel
-  const [statusHistory, boxTypeNames] = await Promise.all([
+  const [statusHistory, boxTypeNames, emailLabels, manageView] = await Promise.all([
     getOrderStatusHistory(order.id),
     getBoxTypeNames(),
+    resolveEmailLabelsSafe(),
+    buildOrderManageView({ order, mode: 'customer', userId }),
   ]);
+  const preferenceRows = buildOrderPreferenceRows(order, emailLabels);
 
   // Secondary parallel fetches (depend on order data)
   const isImmediate = isImmediateOrderType(order.order_type);
@@ -99,8 +106,6 @@ export default async function OrderDetailPage({
     order.order_type === 'subscription' && upcomingCycle?.delivery_date
       ? formatDateLong(upcomingCycle.delivery_date)
       : null;
-
-  const canCancel = statusKey === 'pending' || statusKey === 'confirmed';
 
   // Transform status history for the timeline component
   const timelineEntries = statusHistory.map((h) => ({
@@ -255,13 +260,11 @@ export default async function OrderDetailPage({
           </ul>
         </div>
       )}
+      {/* Preferences */}
+      <OrderPreferencesCard rows={preferenceRows} />
 
-      {/* Cancel request */}
-      {canCancel && (
-        <div className="mb-6">
-          <CancelRequestButton orderNumber={order.order_number} />
-        </div>
-      )}
+      {/* Changes and cancellation while pending or confirmed */}
+      <OrderManagePanel initialView={manageView} refreshOnChange />
 
       {/* Shipping Address Card */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">
@@ -269,7 +272,7 @@ export default async function OrderDetailPage({
         {(order.delivery_method === 'speedy_office' || order.delivery_method === 'speedy_automat') && (
           <div className="flex items-center gap-2 mb-2">
             <span className="inline-block text-xs px-2 py-0.5 rounded-full font-semibold bg-blue-100 text-blue-700">
-              📦 {order.delivery_method === 'speedy_automat' ? 'До автомат на Speedy' : 'До офис на Speedy'}
+              📦 {order.delivery_method === 'speedy_automat' ? 'Speedy автомат' : 'Speedy офис'}
             </span>
           </div>
         )}
@@ -277,6 +280,9 @@ export default async function OrderDetailPage({
           {addressLines.map((line, i) => (
             <p key={i}>{line}</p>
           ))}
+          {order.shipping_address.delivery_notes && (
+            <p className="whitespace-pre-line break-words">Бележки за доставка: {order.shipping_address.delivery_notes}</p>
+          )}
         </div>
         <div className="mt-3 text-xs text-gray-500">
           {formatDeliveryMethodLabel(order.delivery_method)}

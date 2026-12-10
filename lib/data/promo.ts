@@ -7,6 +7,7 @@ import 'server-only';
 import { cache } from 'react';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import type { PromoCodeRow, PromoCodeInsert, PromoCodeUpdate, PromoCodeUsageRow } from '@/lib/supabase';
+import { equalsIgnoreCase, toExactIlikePattern } from '@/lib/utils/like-pattern';
 
 /**
  * Validate a promo code and return the promo data if valid
@@ -28,7 +29,7 @@ export async function validatePromoCode(
   const { data, error } = await supabaseAdmin
     .from('promo_codes')
     .select('*')
-    .ilike('code', normalizedCode)
+    .ilike('code', toExactIlikePattern(normalizedCode))
     .eq('is_enabled', true)
     .single();
 
@@ -37,6 +38,12 @@ export async function validatePromoCode(
   }
 
   const promo = data;
+
+  // `*` is mapped to a one-character wildcard in the pattern, so only then
+  // compare exactly; otherwise the database's case-insensitive match decides.
+  if (normalizedCode.includes('*') && !equalsIgnoreCase(promo.code, normalizedCode)) {
+    return null;
+  }
 
   // Check date range
   const now = new Date();
@@ -399,7 +406,7 @@ export async function getPromoCodeStats(
       ? supabaseAdmin
           .from('subscriptions')
           .select('id', { count: 'exact', head: true })
-          .ilike('promo_code', promoCodeString)
+          .ilike('promo_code', toExactIlikePattern(promoCodeString))
           .eq('status', 'active')
       : Promise.resolve({ count: 0, error: null }),
   ]);

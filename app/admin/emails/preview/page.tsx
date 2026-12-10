@@ -6,6 +6,9 @@ const TEMPLATES: { key: string; label: string; group: string }[] = [
   // Order
   { key: 'order-confirmation', label: 'Потвърждение на поръчка (с персонализация + промо)', group: 'Поръчки' },
   { key: 'order-confirmation-simple', label: 'Потвърждение на поръчка (без персонализация)', group: 'Поръчки' },
+  { key: 'order-updated', label: 'Поръчката е променена', group: 'Поръчки' },
+  { key: 'order-cancelled', label: 'Поръчката е отказана (клиент)', group: 'Поръчки' },
+  { key: 'order-cancelled-staff', label: 'Отказана поръчка (известие за екипа)', group: 'Поръчки' },
   // Subscription
   { key: 'sub-created', label: 'Нов абонамент', group: 'Абонаменти' },
   { key: 'sub-conversion', label: 'Конвертиране на поръчка в абонамент', group: 'Абонаменти' },

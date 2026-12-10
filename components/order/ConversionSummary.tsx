@@ -132,7 +132,12 @@ export default function ConversionSummary({
           Персонализация
         </h3>
 
-        {source.wantsPersonalization ? (
+        {source.sizeUpper || source.sizeLower ||
+        (source.dietary && source.dietary.length > 0) ||
+        (source.sports && source.sports.length > 0) ||
+        (source.colors && source.colors.length > 0) ||
+        (source.flavors && source.flavors.length > 0) ||
+        (source.additionalNotes && source.additionalNotes.trim() !== '') ? (
           <div className="space-y-3 sm:space-y-4">
             {source.sports && source.sports.length > 0 && (
               <div>

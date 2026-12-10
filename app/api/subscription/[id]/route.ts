@@ -24,6 +24,7 @@ import {
   validateCancellationReason,
   findNextCycleForSubscription,
 } from '@/lib/subscription';
+import { deriveWantsPersonalizationSnake } from '@/lib/order';
 import { checkRateLimit } from '@/lib/utils/rateLimit';
 import {
   sendSubscriptionPausedEmail,
@@ -330,8 +331,22 @@ export async function PATCH(
           );
         }
 
+        // Notes are only changed when the request carries the key (a string
+        // sets them, an explicit null clears them). Without it the stored
+        // notes stay, e.g. when the thank-you popup saves other preferences.
+        const notesUpdate: { additional_notes?: string | null } =
+          'additional_notes' in prefs
+            ? { additional_notes: typeof prefs.additional_notes === 'string' ? prefs.additional_notes : null }
+            : {};
+
         const prefsUpdate: SubscriptionPreferencesUpdate = {
-          wants_personalization: prefs.wants_personalization === true,
+          wants_personalization: deriveWantsPersonalizationSnake({
+            sports: Array.isArray(prefs.sports) ? prefs.sports : null,
+            sport_other: typeof prefs.sport_other === 'string' ? prefs.sport_other : null,
+            colors: Array.isArray(prefs.colors) ? prefs.colors : null,
+            flavors: Array.isArray(prefs.flavors) ? prefs.flavors : null,
+            flavor_other: typeof prefs.flavor_other === 'string' ? prefs.flavor_other : null,
+          }),
           sports: Array.isArray(prefs.sports) ? prefs.sports : null,
           sport_other: typeof prefs.sport_other === 'string' ? prefs.sport_other : null,
           colors: Array.isArray(prefs.colors) ? prefs.colors : null,
@@ -341,7 +356,7 @@ export async function PATCH(
           dietary_other: typeof prefs.dietary_other === 'string' ? prefs.dietary_other : null,
           size_upper: typeof prefs.size_upper === 'string' ? prefs.size_upper : null,
           size_lower: typeof prefs.size_lower === 'string' ? prefs.size_lower : null,
-          additional_notes: typeof prefs.additional_notes === 'string' ? prefs.additional_notes : null,
+          ...notesUpdate,
         };
 
         const validation = validatePreferenceUpdate(prefsUpdate, sub.box_type);
@@ -352,16 +367,20 @@ export async function PATCH(
           );
         }
 
-        await updateSubscriptionPreferences(id, session.userId, prefsUpdate);
+        const saved = await updateSubscriptionPreferences(id, session.userId, prefsUpdate);
 
         // Fire-and-forget email
         if (session.email) {
           const oldPrefs = {
+            wants_personalization: sub.wants_personalization,
             sports: sub.sports, colors: sub.colors, flavors: sub.flavors,
             dietary: sub.dietary, size_upper: sub.size_upper, size_lower: sub.size_lower,
             additional_notes: sub.additional_notes,
           };
-          sendSubscriptionPreferencesUpdatedEmail(session.email, sub, oldPrefs, prefsUpdate as unknown as Record<string, unknown>)
+          // New notes come from the stored row, so an omitted key never shows
+          // as a change (or restores an older value) in the email.
+          const newPrefs = { ...prefsUpdate, additional_notes: saved.additional_notes };
+          sendSubscriptionPreferencesUpdatedEmail(session.email, sub, oldPrefs, newPrefs as unknown as Record<string, unknown>)
             .catch(() => {});
         }
 

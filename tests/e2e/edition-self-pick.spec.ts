@@ -842,6 +842,7 @@ test.describe('"Избери сам": special box', () => {
 
     await page.getByRole('link', { name: 'Вход в акаунт' }).click();
     await expect(page).toHaveURL(/\/login\?next=/);
+    await page.getByRole('button', { name: 'Вход с парола' }).click();
     await page.locator('#email').fill(customer.email);
     await page.locator('#password').fill(PASSWORD);
     // Back in the checkout the customer's saved addresses load; typing before that can lose the form
@@ -875,6 +876,7 @@ test.describe('"Избери сам": special box', () => {
   for (const next of ['//evil.example.com/x', '/.//evil.example.com/x']) {
     test(`the login page follows only a path on this site (${next})`, async ({ page }) => {
       await page.goto(`/login?next=${encodeURIComponent(next)}`);
+      await page.getByRole('button', { name: 'Вход с парола' }).click();
       await page.locator('#email').fill(customer.email);
       await page.locator('#password').fill(PASSWORD);
       await page.locator('button[type="submit"]').click();

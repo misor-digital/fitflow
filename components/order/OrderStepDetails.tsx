@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
 import { useOrderStore } from '@/store/orderStore';
 import { useAuthStore } from '@/store/authStore';
 import {
@@ -25,6 +25,18 @@ import { usePathname, useSearchParams } from 'next/navigation';
 interface OrderStepDetailsProps {
   onNext: () => void;
   onBack: () => void;
+  /**
+   * Optional extra check run on every "Напред" click, before this section's own
+   * validation. Returns false when something outside this section is invalid
+   * (the caller shows its own messages); `onNext` is then not called, but this
+   * section still validates and shows its own errors.
+   */
+  onCheck?: () => boolean;
+  /**
+   * Optional content shown just above the "Назад"/"Напред" buttons in every
+   * branch that has a "Напред" button (e.g. the order notes field).
+   */
+  beforeNav?: ReactNode;
 }
 
 /** Saved address shape from API */
@@ -34,17 +46,44 @@ interface SavedAddress {
   first_name: string;
   last_name: string;
   phone: string | null;
-  city: string;
-  postal_code: string;
-  street_address: string;
+  city: string | null;
+  postal_code: string | null;
+  street_address: string | null;
   building_entrance: string | null;
   floor: string | null;
   apartment: string | null;
   delivery_notes: string | null;
+  delivery_method: 'address' | 'speedy_office' | 'speedy_automat';
+  speedy_office_id: string | null;
+  speedy_office_name: string | null;
+  speedy_office_address: string | null;
   is_default: boolean;
 }
 
-export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsProps) {
+/** Build a one-line summary for a saved address card */
+function formatAddressSummary(addr: SavedAddress): string {
+  if (addr.delivery_method === 'speedy_office' || addr.delivery_method === 'speedy_automat') {
+    return addr.speedy_office_name || 'Speedy';
+  }
+  return [addr.street_address, addr.city].filter(Boolean).join(', ')
+    || `${addr.first_name} ${addr.last_name}`.trim();
+}
+
+/** Delivery method icon for a saved address */
+function addressMethodIcon(method: SavedAddress['delivery_method']): string {
+  if (method === 'speedy_automat') return '🔒';
+  if (method === 'speedy_office') return '📦';
+  return '🏠';
+}
+
+/** Delivery method label for a saved address */
+function addressMethodLabel(method: SavedAddress['delivery_method']): string {
+  if (method === 'speedy_automat') return 'Speedy автомат';
+  if (method === 'speedy_office') return 'Speedy офис';
+  return 'До адрес';
+}
+
+export default function OrderStepDetails({ onNext, onBack, onCheck, beforeNav }: OrderStepDetailsProps) {
   const store = useOrderStore();
   const { user } = useAuthStore();
   const isAuthenticated = !!user;
@@ -107,7 +146,24 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
   // Saved addresses (for authenticated users)
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(store.selectedAddressId);
-  const [showNewAddressForm, setShowNewAddressForm] = useState(false);
+  // The new-address form opens on mount when it was open (even if empty or
+  // partly filled), or when there is no chosen saved address but the stored
+  // draft already holds a typed location field or a Speedy office: a guest's
+  // typed delivery is kept through an in-page sign-in, and a reload or coming
+  // back from the review reopens the draft, not the saved list. Recipient
+  // name/phone and notes alone do not count (the guest's contact is mirrored
+  // into the recipient fields).
+  const [showNewAddressForm, setShowNewAddressForm] = useState(
+    !store.selectedAddressId && (
+      store.newAddressFormOpen
+      || !!store.speedyOffice
+      || (['city', 'postalCode', 'streetAddress', 'buildingEntrance', 'floor', 'apartment'] as const).some(
+        (key) => !!store.address[key]?.trim(),
+      )
+    ),
+  );
+  const [showAllAddresses, setShowAllAddresses] = useState(false);
+  const [expandSingleAddress, setExpandSingleAddress] = useState(false);
   const [loadingAddresses, setLoadingAddresses] = useState(false);
 
   // Delivery method state
@@ -115,10 +171,20 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
   const [speedyOffice, setSpeedyOfficeLocal] = useState<SpeedyOfficeSelection | null>(store.speedyOffice);
   const [officeError, setOfficeError] = useState<string | null>(null);
 
-  // Track whether the guest has directly edited the address name/phone fields.
-  // When untouched, these are auto-synced from the contact section above.
-  const addressNameTouched = useRef(false);
-  const addressPhoneTouched = useRef(false);
+  // Guest only: "Получателят е друг човек". Unticked, the recipient name and
+  // phone are the contact's and stay equal to them; ticked, the recipient
+  // fields are shown and edited independently. It is not stored: a recipient
+  // that already differs from the contact (restored from the store after a
+  // reload or coming back from the review page) opens it ticked. Compared
+  // trimmed: "Напред" saves the contact trimmed, so a stray space alone is not
+  // a different recipient.
+  const [recipientIsOther, setRecipientIsOther] = useState(() => {
+    const differs = (recipient: string, contact: string) =>
+      !!recipient.trim() && recipient.trim() !== contact.trim();
+    return differs(store.address.firstName, store.firstName)
+      || differs(store.address.lastName, store.lastName)
+      || differs(store.address.phone, store.phone);
+  });
 
   // Validation state
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
@@ -140,11 +206,15 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
           const addrs: SavedAddress[] = data.addresses || [];
           setSavedAddresses(addrs);
 
-          // Pre-select default address if none selected yet
+          // Pre-select the saved address the customer chose last (it survives
+          // the new-address form and a reload) if it still exists, otherwise
+          // the default address, when none is selected yet
+          const lastChosenId = useOrderStore.getState().lastSavedAddressId;
           setSelectedAddressId((prev) => {
             if (!prev && addrs.length > 0) {
+              const lastChosen = lastChosenId ? addrs.find(a => a.id === lastChosenId) : undefined;
               const defaultAddr = addrs.find(a => a.is_default) || addrs[0];
-              return defaultAddr.id;
+              return (lastChosen ?? defaultAddr).id;
             }
             return prev;
           });
@@ -183,29 +253,30 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
     }
   }, [isAuthenticated, user, conversionToken]);
 
-  // Guest flow: sync contact name/phone into the address recipient fields
-  // as the user types, so they don't have to enter the same info twice.
-  // Stops syncing once the address field has been directly edited.
+  // Guest flow, recipient is the contact: keep the (hidden) recipient name and
+  // phone equal to the contact's as the customer types. Local state only; the
+  // contact change handler mirrors typing to the store.
   useEffect(() => {
-    if (!isAuthenticated && isGuest) {
-      setAddressLocal(prev => {
-        const next = { ...prev };
-        if (!addressNameTouched.current) {
-          next.firstName = firstName;
-          next.lastName = lastName;
-        }
-        if (!addressPhoneTouched.current) next.phone = phone;
-        return next;
-      });
+    if (!isAuthenticated && isGuest && !recipientIsOther) {
+      setAddressLocal(prev => (
+        prev.firstName === firstName && prev.lastName === lastName && prev.phone === phone
+          ? prev
+          : { ...prev, firstName, lastName, phone }
+      ));
     }
-  }, [isAuthenticated, isGuest, firstName, lastName, phone]);
+  }, [isAuthenticated, isGuest, recipientIsOther, firstName, lastName, phone]);
 
   // Address field change handler
   const handleAddressChange = useCallback((field: keyof AddressInput, value: string) => {
-    // Mark address name/phone as directly edited so auto-sync stops
-    if (field === 'firstName' || field === 'lastName') addressNameTouched.current = true;
-    if (field === 'phone') addressPhoneTouched.current = true;
     setAddressLocal(prev => ({ ...prev, [field]: value }));
+    // Save while typing so the value survives unmounts and reloads. A draft
+    // edit means the delivery is no longer the saved address that was chosen
+    // earlier, so drop that selection: the review page and the submitted
+    // order must describe the same destination. Choosing a saved card and
+    // pressing "Напред" selects it again.
+    const s = useOrderStore.getState();
+    s.setSelectedAddressId(null);
+    s.setAddress({ [field]: value });
 
     // Clear error on change
     if (hasAttemptedSubmit) {
@@ -228,6 +299,12 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
     setOfficeError(null);
     // Clear selected office/locker when switching between office and automat
     setSpeedyOfficeLocal(null);
+    // Save while typing: method first (it clears the office / saved address id
+    // it makes obsolete), then the cleared office to match the local state.
+    const s = useOrderStore.getState();
+    s.setDeliveryMethod(method);
+    s.setSpeedyOffice(null);
+    s.setSelectedAddressId(null);
     // Clear address errors when switching
     setAddressErrors({});
     setHasAttemptedSubmit(false);
@@ -237,15 +314,138 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
   const handleOfficeSelect = useCallback((office: SpeedyOfficeSelection) => {
     setSpeedyOfficeLocal(office);
     setOfficeError(null);
+    const s = useOrderStore.getState();
+    s.setSelectedAddressId(null);
+    s.setSpeedyOffice(office);
   }, []);
 
-  // Auto-detect delivery method from widget selection (office vs automat)
+  // Auto-detect delivery method from widget selection (office vs automat).
+  // Runs right after handleOfficeSelect; Speedy methods never clear the office.
   const handleDeliveryMethodDetected = useCallback((method: DeliveryMethod) => {
     setDeliveryMethodLocal(method);
+    const s = useOrderStore.getState();
+    s.setDeliveryMethod(method);
+    s.setSelectedAddressId(null);
   }, []);
 
-  // Validate contact info (guest only)
-  const validateContactInfo = useCallback((): boolean => {
+  // Write a saved address's delivery (method, id, recipient and office) to the
+  // store. Used when confirming a saved address and when going back to the
+  // list from the new-address form. Method first: it clears what it makes
+  // obsolete (the saved id for Speedy, the office for an address).
+  const writeSavedAddressToStore = useCallback((saved: SavedAddress) => {
+    const s = useOrderStore.getState();
+    s.setDeliveryMethod(saved.delivery_method);
+    s.setSelectedAddressId(saved.id);
+    s.setLastSavedAddressId(saved.id);
+    s.setAddress({
+      firstName: saved.first_name,
+      lastName: saved.last_name,
+      phone: saved.phone ?? '',
+      city: saved.city ?? '',
+      postalCode: saved.postal_code ?? '',
+      streetAddress: saved.street_address ?? '',
+      buildingEntrance: saved.building_entrance ?? '',
+      floor: saved.floor ?? '',
+      apartment: saved.apartment ?? '',
+      deliveryNotes: saved.delivery_notes ?? '',
+    });
+    s.setSpeedyOffice(saved.delivery_method === 'address' ? null : {
+      id: saved.speedy_office_id ?? '',
+      name: saved.speedy_office_name ?? '',
+      address: saved.speedy_office_address ?? '',
+    });
+  }, []);
+
+  // Choosing a saved card only changes the local selection until "Напред",
+  // but the delivery the customer confirmed earlier is no longer what is shown.
+  const handleSavedAddressSelect = useCallback((id: string) => {
+    setSelectedAddressId(id);
+    const s = useOrderStore.getState();
+    s.setLastSavedAddressId(id);
+    s.setDetailsConfirmed(false);
+  }, []);
+
+  // Open the new-address form: the store now describes the draft the form
+  // shows (not the saved address), so a reload reopens the same form.
+  const openNewAddressForm = () => {
+    const s = useOrderStore.getState();
+    s.setDeliveryMethod(deliveryMethod);
+    s.setSpeedyOffice(deliveryMethod === 'address' ? null : speedyOffice);
+    s.setSelectedAddressId(null);
+    s.setAddress(address);
+    s.setDetailsConfirmed(false);
+    s.setNewAddressFormOpen(true);
+    setShowNewAddressForm(true);
+  };
+
+  // Leave the new-address form for the saved list: the saved address that the
+  // list highlights becomes the stored delivery again, so the abandoned draft
+  // is neither submitted nor restored. Confirmation is cleared either way.
+  const closeNewAddressForm = () => {
+    const saved = savedAddresses.find((a) => a.id === selectedAddressId);
+    if (saved) writeSavedAddressToStore(saved);
+    useOrderStore.getState().setDetailsConfirmed(false);
+    useOrderStore.getState().setNewAddressFormOpen(false);
+    setShowNewAddressForm(false);
+    setExpandSingleAddress(false);
+  };
+
+  // Guest / login toggle (saved to the store as the customer switches)
+  const handleGuestToggle = useCallback((guest: boolean) => {
+    setIsGuest(guest);
+    useOrderStore.getState().setGuestMode(guest);
+  }, []);
+
+  // Guest contact field change handler (saved to the store while typing).
+  // Other contact fields are read from the store, not from local state, so a
+  // value set elsewhere (e.g. a conversion prefill) is never overwritten.
+  const handleContactChange = useCallback((field: 'firstName' | 'lastName' | 'email' | 'phone', value: string) => {
+    if (field === 'firstName') setFirstName(value);
+    else if (field === 'lastName') setLastName(value);
+    else if (field === 'email') setEmail(value);
+    else setPhone(value);
+
+    const s = useOrderStore.getState();
+    s.setContactInfo(
+      field === 'firstName' ? value : s.firstName,
+      field === 'lastName' ? value : s.lastName,
+      field === 'email' ? value : s.email,
+      field === 'phone' ? value : s.phone,
+    );
+
+    // Mirror the recipient name/phone (the effect above only updates local
+    // state) while the recipient is the contact, so the stored address matches.
+    if (!isAuthenticated && isGuest && !recipientIsOther) {
+      if (field === 'firstName' || field === 'lastName' || field === 'phone') {
+        s.setAddress({ [field]: value });
+      }
+    }
+  }, [isAuthenticated, isGuest, recipientIsOther]);
+
+  // "Получателят е друг човек" (guest). Ticking starts the recipient fields
+  // empty; unticking puts the contact name and phone back as the recipient.
+  const handleRecipientToggle = useCallback((other: boolean) => {
+    setRecipientIsOther(other);
+    const s = useOrderStore.getState();
+    const recipient = other
+      ? { firstName: '', lastName: '', phone: '' }
+      : { firstName, lastName, phone };
+    setAddressLocal(prev => ({ ...prev, ...recipient }));
+    s.setAddress(recipient);
+    // Errors shown for the recipient fields do not apply once they are hidden
+    setAddressErrors(prev => {
+      const next = { ...prev };
+      delete next.firstName;
+      delete next.lastName;
+      delete next.phone;
+      return next;
+    });
+  }, [firstName, lastName, phone]);
+
+  // Validate contact info (guest only). `recipientErrors` are errors reported
+  // for the recipient name/phone while those fields are hidden (the recipient
+  // is the contact): they are shown under the matching contact field.
+  const validateContactInfo = useCallback((recipientErrors: Record<string, string> = {}): boolean => {
     const errors: Record<string, string> = {};
 
     if (!firstName.trim() || firstName.trim().length < 2) {
@@ -265,34 +465,46 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
       errors.phone = 'Телефонният номер е задължителен';
     }
 
+    for (const key of ['firstName', 'lastName', 'phone']) {
+      if (!errors[key] && recipientErrors[key]) errors[key] = recipientErrors[key];
+    }
+
     setContactErrors(errors);
     return Object.keys(errors).length === 0;
   }, [firstName, lastName, email, phone]);
 
-  // Validate address form
-  const validateAddressForm = useCallback((): boolean => {
-    const result = validateAddress(address);
+  // Validation errors of an address, by field (empty when valid)
+  const getAddressErrors = (addr: AddressInput): Record<string, string> => {
+    const result = validateAddress(addr);
     if (!result.valid) {
       const errors: Record<string, string> = {};
       result.errors.forEach(e => {
         errors[e.field] = e.message;
       });
-      setAddressErrors(errors);
-      return false;
+      return errors;
     }
 
     // Also check delivery notes length
-    if (address.deliveryNotes.length > 500) {
-      setAddressErrors({ deliveryNotes: 'Бележките не могат да надвишават 500 символа' });
-      return false;
+    if (addr.deliveryNotes.length > 500) {
+      return { deliveryNotes: 'Бележките не могат да надвишават 500 символа' };
     }
 
-    setAddressErrors({});
-    return true;
-  }, [address]);
+    return {};
+  };
+
+  // Validate address form
+  const validateAddressForm = (): boolean => {
+    const errors = getAddressErrors(address);
+    setAddressErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
 
   const handleContinue = () => {
     setHasAttemptedSubmit(true);
+
+    // Check what lives outside this section (the questions above it) on the
+    // same click, so its messages show together with this section's errors.
+    const outsideOk = onCheck ? onCheck() : true;
 
     // Branch A: Subscription + not authenticated → block
     if (isSubscription && !isAuthenticated) {
@@ -318,18 +530,59 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
         const s = useOrderStore.getState();
         return [s.firstName, s.lastName, s.email, address.phone.trim()];
       }
-      return [firstName.trim(), lastName.trim(), email.trim(), phone.trim()];
+      const selectedPhone = savedAddresses.find((saved) => saved.id === selectedAddressId)?.phone;
+      return [firstName.trim(), lastName.trim(), email.trim(), phone.trim() || selectedPhone?.trim() || address.phone.trim()];
     };
 
     // Fire Lead event once when user completes Step 3 (mid-funnel intent signal)
+    // The details are confirmed only here: after the questions and this
+    // section both passed. Every earlier write cleared the flag.
     const advanceToNext = () => {
+      if (!outsideOk) return;
+      useOrderStore.getState().setDetailsConfirmed(true);
       onNext();
+    };
+
+    if (isAuthenticated && !isAdminGuestConversion && !onBehalfOfUserId && selectedAddressId && !showNewAddressForm) {
+      const selectedAddr = savedAddresses.find((saved) => saved.id === selectedAddressId);
+      if (!selectedAddr) {
+        setAddressErrors({ address: 'Избраният адрес не е намерен.' });
+        return;
+      }
+      store.setGuestMode(false);
+      store.setContactInfo(...resolveContact());
+      writeSavedAddressToStore(selectedAddr);
+      advanceToNext();
+      return;
+    }
+
+    // Guest whose recipient is the contact: the recipient name/phone are the
+    // (trimmed) contact values, so the saved order has equal customer and
+    // recipient names. Recipient errors then belong to the contact fields.
+    const recipientIsContact = !isAuthenticated && isGuest && !recipientIsOther;
+    const effectiveAddress: AddressInput = recipientIsContact
+      ? { ...address, firstName: firstName.trim(), lastName: lastName.trim(), phone: phone.trim() }
+      : address;
+    // Splits validation errors into those shown under the address fields and
+    // those of the hidden recipient fields (shown under the contact fields).
+    const splitRecipientErrors = (errors: Record<string, string>) => {
+      const shown: Record<string, string> = {};
+      const hidden: Record<string, string> = {};
+      for (const [key, message] of Object.entries(errors)) {
+        if (recipientIsContact && (key === 'firstName' || key === 'lastName' || key === 'phone')) {
+          hidden[key] = message;
+        } else {
+          shown[key] = message;
+        }
+      }
+      return { shown, hidden };
     };
 
     // --- SPEEDY OFFICE / AUTOMAT DELIVERY ---
     if (deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') {
       // Validate office selection + required fields (firstName, lastName, phone)
-      const officeResult = validateSpeedyOffice(address, speedyOffice);
+      const officeResult = validateSpeedyOffice(effectiveAddress, speedyOffice);
+      let hiddenErrors: Record<string, string> = {};
       if (!officeResult.valid) {
         const errors: Record<string, string> = {};
         officeResult.errors.forEach(e => {
@@ -339,14 +592,16 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
             errors[e.field] = e.message;
           }
         });
-        setAddressErrors(errors);
-        return;
+        const { shown, hidden } = splitRecipientErrors(errors);
+        hiddenErrors = hidden;
+        setAddressErrors(shown);
       }
 
-      // Guest: also validate contact info
+      // Guest: also validate contact info (showing the hidden recipient errors with it)
+      const contactValid = !isAuthenticated && isGuest ? validateContactInfo(hiddenErrors) : true;
+      if (!officeResult.valid || !contactValid) return;
+
       if (!isAuthenticated && isGuest) {
-        const contactValid = validateContactInfo();
-        if (!contactValid) return;
         store.setGuestMode(true);
         store.setContactInfo(...resolveContact());
       } else if (isAdminGuestConversion) {
@@ -361,11 +616,7 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
       store.setDeliveryMethod(deliveryMethod);
       store.setSpeedyOffice(speedyOffice);
       store.setSelectedAddressId(null);
-      store.setAddress({
-        firstName: address.firstName,
-        lastName: address.lastName,
-        phone: address.phone,
-      });
+      store.setAddress(effectiveAddress);
       advanceToNext();
       return;
     }
@@ -373,16 +624,17 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
     // --- ADDRESS DELIVERY (existing logic) ---
     if (!isAuthenticated && isGuest) {
       // Branch B: Guest checkout
-      const contactValid = validateContactInfo();
-      const addressValid = validateAddressForm();
-      if (!contactValid || !addressValid) return;
+      const { shown, hidden } = splitRecipientErrors(getAddressErrors(effectiveAddress));
+      setAddressErrors(shown);
+      const contactValid = validateContactInfo(hidden);
+      if (!contactValid || Object.keys(shown).length > 0) return;
 
       store.setGuestMode(true);
       store.setContactInfo(...resolveContact());
       store.setSelectedAddressId(null);
       store.setDeliveryMethod('address');
       store.setSpeedyOffice(null);
-      store.setAddress(address);
+      store.setAddress(effectiveAddress);
       advanceToNext();
     } else if (isAdminGuestConversion) {
       // Admin converting without account → guest order with customer's info
@@ -398,25 +650,15 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
       advanceToNext();
     } else if (isAuthenticated) {
       // Branch C: Authenticated
-      if (selectedAddressId && !showNewAddressForm) {
-        store.setGuestMode(false);
-        store.setContactInfo(...resolveContact());
-        store.setSelectedAddressId(selectedAddressId);
-        store.setDeliveryMethod('address');
-        store.setSpeedyOffice(null);
-        advanceToNext();
-      } else {
-        const addressValid = validateAddressForm();
-        if (!addressValid) return;
-
-        store.setGuestMode(false);
-        store.setContactInfo(...resolveContact());
-        store.setSelectedAddressId(null);
-        store.setDeliveryMethod('address');
-        store.setSpeedyOffice(null);
-        store.setAddress(address);
-        advanceToNext();
-      }
+      const addressValid = validateAddressForm();
+      if (!addressValid) return;
+      store.setGuestMode(false);
+      store.setContactInfo(...resolveContact());
+      store.setSelectedAddressId(null);
+      store.setDeliveryMethod('address');
+      store.setSpeedyOffice(null);
+      store.setAddress(address);
+      advanceToNext();
     }
   };
 
@@ -471,18 +713,40 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
     );
   };
 
+  // Guest: the recipient name and phone are the contact's unless the customer
+  // ticks "Получателят е друг човек" (the other branches always show them).
+  const isGuestForm = !isAuthenticated && isGuest;
+  const showRecipientFields = !isGuestForm || recipientIsOther;
+
+  const renderRecipientToggle = () => (
+    <label className="flex items-center gap-3 cursor-pointer text-sm sm:text-base font-semibold text-[var(--color-brand-navy)]">
+      <input
+        type="checkbox"
+        checked={recipientIsOther}
+        onChange={(e) => handleRecipientToggle(e.target.checked)}
+        className="h-5 w-5 accent-[var(--color-brand-orange)]"
+      />
+      Получателят е друг човек
+    </label>
+  );
+
   // Speedy office delivery form
   const renderOfficeForm = () => (
     <div className="space-y-3 sm:space-y-4">
-      {/* Name + Phone (required for Speedy) */}
-      {renderField('Име на получател', 'firstName', address.firstName, (v) => handleAddressChange('firstName', v), true, addressErrors)}
-      {renderField('Фамилия на получател', 'lastName', address.lastName, (v) => handleAddressChange('lastName', v), true, addressErrors)}
-      {renderField('Телефон', 'phone', address.phone, (v) => handleAddressChange('phone', v), true, addressErrors, 'tel')}
+      {isGuestForm && renderRecipientToggle()}
 
+      {/* Name + Phone (required for Speedy) */}
+      {showRecipientFields && (
+        <>
+          {renderField('Име на получател', 'firstName', address.firstName, (v) => handleAddressChange('firstName', v), true, addressErrors)}
+          {renderField('Фамилия на получател', 'lastName', address.lastName, (v) => handleAddressChange('lastName', v), true, addressErrors)}
+          {renderField('Телефон', 'phone', address.phone, (v) => handleAddressChange('phone', v), true, addressErrors, 'tel')}
+        </>
+      )}
       {/* Speedy Office Widget */}
       <div>
         <label className="block text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-1.5">
-          {deliveryMethod === 'speedy_automat' ? 'Автомат на Speedy' : 'Офис на Speedy'} <span className="text-red-500">*</span>
+          {deliveryMethod === 'speedy_automat' ? 'Speedy автомат' : 'Speedy офис'} <span className="text-red-500">*</span>
         </label>
         <SpeedyOfficeSelector
           selectedOffice={speedyOffice}
@@ -501,9 +765,14 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
   // Address form fields
   const renderAddressForm = () => (
     <div className="space-y-3 sm:space-y-4">
-      {renderField('Име на получател', 'firstName', address.firstName, (v) => handleAddressChange('firstName', v), true, addressErrors)}
-      {renderField('Фамилия на получател', 'lastName', address.lastName, (v) => handleAddressChange('lastName', v), true, addressErrors)}
-      {renderField('Телефон', 'phone', address.phone, (v) => handleAddressChange('phone', v), true, addressErrors, 'tel')}
+      {isGuestForm && renderRecipientToggle()}
+      {showRecipientFields && (
+        <>
+          {renderField('Име на получател', 'firstName', address.firstName, (v) => handleAddressChange('firstName', v), true, addressErrors)}
+          {renderField('Фамилия на получател', 'lastName', address.lastName, (v) => handleAddressChange('lastName', v), true, addressErrors)}
+          {renderField('Телефон', 'phone', address.phone, (v) => handleAddressChange('phone', v), true, addressErrors, 'tel')}
+        </>
+      )}
       <div className="grid grid-cols-2 gap-3 sm:gap-4">
         {renderField('Град', 'city', address.city, (v) => handleAddressChange('city', v), true, addressErrors)}
         {renderField('Пощенски код', 'postalCode', address.postalCode, (v) => handleAddressChange('postalCode', v), true, addressErrors, 'text', '1000')}
@@ -553,6 +822,7 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
               </h3>
               {(deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') ? renderOfficeForm() : renderAddressForm()}
             </div>
+            {beforeNav && <div className="mt-6">{beforeNav}</div>}
 
             {/* Navigation buttons */}
             <div className="flex gap-2 sm:gap-4 justify-center mt-6 sm:mt-8">
@@ -627,6 +897,7 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
             {(deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') ? renderOfficeForm() : renderAddressForm()}
           </div>
         </div>
+        {beforeNav && <div className="mt-6">{beforeNav}</div>}
 
         {/* Navigation buttons */}
         <div className="flex gap-2 sm:gap-4 justify-center mt-6 sm:mt-8">
@@ -681,7 +952,7 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
         {/* Guest / Login toggle */}
         <div className="flex gap-2 sm:gap-3 mb-6 sm:mb-8">
           <button
-            onClick={() => setIsGuest(true)}
+            onClick={() => handleGuestToggle(true)}
             className={`flex-1 py-3 px-4 border-2 rounded-xl font-semibold text-sm sm:text-base transition-all ${
               isGuest
                 ? 'bg-[var(--color-brand-orange)] text-white border-[var(--color-brand-orange)]'
@@ -710,10 +981,10 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
                 Данни за контакт
               </h3>
               <div className="space-y-3 sm:space-y-4">
-                {renderField('Име', 'firstName', firstName, setFirstName, true, contactErrors)}
-                {renderField('Фамилия', 'lastName', lastName, setLastName, true, contactErrors)}
-                {renderField('Имейл', 'email', email, setEmail, true, contactErrors, 'email')}
-                {renderField('Телефон', 'phone', phone, setPhone, true, contactErrors, 'tel')}
+                {renderField('Име', 'firstName', firstName, (v) => handleContactChange('firstName', v), true, contactErrors)}
+                {renderField('Фамилия', 'lastName', lastName, (v) => handleContactChange('lastName', v), true, contactErrors)}
+                {renderField('Имейл', 'email', email, (v) => handleContactChange('email', v), true, contactErrors, 'email')}
+                {renderField('Телефон', 'phone', phone, (v) => handleContactChange('phone', v), true, contactErrors, 'tel')}
               </div>
             </div>
 
@@ -735,23 +1006,37 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
           </div>
         )}
 
+        {/* Login: inline OTP auth (same as subscription flow) */}
+        {!isGuest && (
+          <InlineAuth
+            onAuthenticated={() => {
+              // Auth store updates via AuthProvider → isAuthenticated becomes true
+              // → Branch C renders on next re-render (address form)
+            }}
+            onBack={onBack}
+          />
+        )}
+
+        {/* Order notes (guest form only; the login tab has no "Напред") */}
+        {isGuest && beforeNav && <div className="mt-6 sm:mt-8">{beforeNav}</div>}
+
         {/* Navigation */}
-        <div className="flex gap-2 sm:gap-4 justify-center mt-6 sm:mt-8">
-          <button
-            onClick={onBack}
-            className="bg-gray-300 text-[var(--color-brand-navy)] px-6 sm:px-8 md:px-10 py-3 sm:py-4 rounded-full text-sm sm:text-base md:text-lg font-semibold uppercase tracking-wide hover:bg-gray-400 transition-all"
-          >
-            Назад
-          </button>
-          {isGuest && (
+        {isGuest && (
+          <div className="flex gap-2 sm:gap-4 justify-center mt-6 sm:mt-8">
+            <button
+              onClick={onBack}
+              className="bg-gray-300 text-[var(--color-brand-navy)] px-6 sm:px-8 md:px-10 py-3 sm:py-4 rounded-full text-sm sm:text-base md:text-lg font-semibold uppercase tracking-wide hover:bg-gray-400 transition-all"
+            >
+              Назад
+            </button>
             <button
               onClick={handleContinue}
               className="bg-[var(--color-brand-orange)] text-white px-8 sm:px-10 md:px-12 py-3 sm:py-4 rounded-full text-sm sm:text-base md:text-lg font-semibold uppercase tracking-wide shadow-lg hover:bg-[#e67100] transition-all hover:-translate-y-0.5 hover:shadow-xl"
             >
               Напред
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -759,6 +1044,69 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
   // =========================================================================
   // Branch C: Authenticated user
   // =========================================================================
+
+  // Helper: render a saved address card (reused for single-expand & multi views)
+  const renderSavedAddressCard = (addr: SavedAddress) => {
+    const isSpeedy = addr.delivery_method === 'speedy_office' || addr.delivery_method === 'speedy_automat';
+    return (
+      <div
+        key={addr.id}
+        onClick={() => handleSavedAddressSelect(addr.id)}
+        className={`rounded-xl p-4 cursor-pointer transition-all border-3 ${
+          selectedAddressId === addr.id
+            ? 'border-[var(--color-brand-orange)] bg-gradient-to-br from-[var(--color-brand-orange)]/5 to-[var(--color-brand-orange)]/2'
+            : 'border-gray-200 hover:border-gray-300 hover:shadow-md'
+        }`}
+      >
+        <div className="flex items-start gap-3">
+          <div className={`mt-1 w-5 h-5 rounded-full border-3 flex-shrink-0 ${
+            selectedAddressId === addr.id ? 'border-[var(--color-brand-orange)]' : 'border-gray-300'
+          }`}>
+            {selectedAddressId === addr.id && (
+              <div className="w-full h-full rounded-full bg-[var(--color-brand-orange)] scale-[0.5]" />
+            )}
+          </div>
+          <div className="flex-1 min-w-0">
+            {/* Delivery method badge */}
+            <div className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">
+              {addressMethodIcon(addr.delivery_method)} {addressMethodLabel(addr.delivery_method)}
+            </div>
+            {addr.label && (
+              <div className="text-xs font-semibold text-[var(--color-brand-orange)] uppercase tracking-wide mb-1">
+                {addr.label}
+              </div>
+            )}
+            {isSpeedy ? (
+              <>
+                <div className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)]">
+                  {addr.speedy_office_name}
+                </div>
+                {addr.speedy_office_address && (
+                  <div className="text-sm text-gray-600 mt-0.5">{addr.speedy_office_address}</div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)]">
+                  {addr.street_address}
+                  {addr.building_entrance && `, Вход ${addr.building_entrance}`}
+                  {addr.floor && `, ет. ${addr.floor}`}
+                  {addr.apartment && `, ап. ${addr.apartment}`}
+                </div>
+                <div className="text-sm text-gray-600 mt-0.5">
+                  {addr.postal_code} {addr.city}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // Determine whether we're in the "new address" sub-flow
+  const hasSavedAddresses = savedAddresses.length > 0;
+
   return (
     <div>
       <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold text-[var(--color-brand-navy)] text-center mb-8 sm:mb-10 md:mb-12 relative after:content-[''] after:block after:w-12 sm:after:w-16 after:h-1 after:bg-[var(--color-brand-orange)] after:mx-auto after:mt-3 sm:after:mt-4 after:rounded">
@@ -772,16 +1120,11 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
         </p>
       </div>
 
-      {/* Delivery Method Toggle */}
-      <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg mb-6">
-        <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)] mb-4 border-b pb-2">
-          Метод на доставка
-        </h3>
-        <DeliveryMethodToggle value={deliveryMethod} onChange={handleDeliveryMethodChange} />
-      </div>
-
-      {/* Address section - only show when delivery method is 'address' */}
-      {deliveryMethod === 'address' ? (
+      {/* ----------------------------------------------------------------- */}
+      {/* Saved addresses exist + NOT creating a new one                     */}
+      {/* → No delivery method toggle; each card carries its own method      */}
+      {/* ----------------------------------------------------------------- */}
+      {hasSavedAddresses && !showNewAddressForm ? (
         <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
           <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)] mb-4 border-b pb-2">
             Адрес за доставка
@@ -791,80 +1134,105 @@ export default function OrderStepDetails({ onNext, onBack }: OrderStepDetailsPro
             <div className="flex items-center justify-center py-8">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--color-brand-orange)]"></div>
             </div>
-          ) : savedAddresses.length > 0 && !showNewAddressForm ? (
-            <div className="space-y-3">
-              {savedAddresses.map((addr) => (
-                <div
-                  key={addr.id}
-                  onClick={() => setSelectedAddressId(addr.id)}
-                  className={`rounded-xl p-4 cursor-pointer transition-all border-3 ${
-                    selectedAddressId === addr.id
-                      ? 'border-[var(--color-brand-orange)] bg-gradient-to-br from-[var(--color-brand-orange)]/5 to-[var(--color-brand-orange)]/2'
-                      : 'border-gray-200 hover:border-gray-300 hover:shadow-md'
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    <div className={`mt-1 w-5 h-5 rounded-full border-3 flex-shrink-0 ${
-                      selectedAddressId === addr.id ? 'border-[var(--color-brand-orange)]' : 'border-gray-300'
-                    }`}>
-                      {selectedAddressId === addr.id && (
-                        <div className="w-full h-full rounded-full bg-[var(--color-brand-orange)] scale-[0.5]" />
-                      )}
-                    </div>
+          ) : savedAddresses.length === 1 && !expandSingleAddress ? (
+            /* Single saved address — compact summary */
+            (() => {
+              const addr = savedAddresses[0];
+              const displayText = formatAddressSummary(addr);
+              if (!displayText) {
+                setExpandSingleAddress(true);
+                return null;
+              }
+              return (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-3 rounded-xl p-4 border-3 border-[var(--color-brand-orange)] bg-gradient-to-br from-[var(--color-brand-orange)]/5 to-[var(--color-brand-orange)]/2">
+                    <span className="text-[var(--color-brand-orange)]">{addressMethodIcon(addr.delivery_method)}</span>
                     <div className="flex-1 min-w-0">
-                      {addr.label && (
-                        <div className="text-xs font-semibold text-[var(--color-brand-orange)] uppercase tracking-wide mb-1">
-                          {addr.label}
-                        </div>
-                      )}
-                      <div className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)]">
-                        {addr.first_name} {addr.last_name}
-                      </div>
-                      <div className="text-sm text-gray-600 mt-0.5">
-                        {addr.street_address}
-                        {addr.building_entrance && `, Вход ${addr.building_entrance}`}
-                        {addr.floor && `, ет. ${addr.floor}`}
-                        {addr.apartment && `, ап. ${addr.apartment}`}
-                      </div>
-                      <div className="text-sm text-gray-600">
-                        {addr.postal_code} {addr.city}
-                      </div>
+                      <span className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)]">
+                        {addressMethodLabel(addr.delivery_method)}: {displayText}
+                      </span>
                     </div>
+                    <button
+                      onClick={() => setExpandSingleAddress(true)}
+                      className="text-sm font-semibold text-[var(--color-brand-orange)] hover:underline flex-shrink-0"
+                    >
+                      промени
+                    </button>
                   </div>
                 </div>
-              ))}
+              );
+            })()
+          ) : (
+            /* Multiple saved addresses (or single expanded) — card list */
+            <div className="space-y-3">
+              {savedAddresses.length === 1 && expandSingleAddress && (
+                <button
+                  onClick={() => setExpandSingleAddress(false)}
+                  className="text-sm text-[var(--color-brand-orange)] font-semibold mb-2 hover:underline"
+                >
+                  ← Назад
+                </button>
+              )}
+
+              {(showAllAddresses ? savedAddresses : savedAddresses.slice(0, 3)).map(
+                (addr) => renderSavedAddressCard(addr),
+              )}
+
+              {!showAllAddresses && savedAddresses.length > 3 && (
+                <button
+                  onClick={() => setShowAllAddresses(true)}
+                  className="w-full py-2 text-sm sm:text-base font-semibold text-[var(--color-brand-orange)] hover:underline transition-all"
+                >
+                  Покажи всички ({savedAddresses.length})
+                </button>
+              )}
 
               <button
-                onClick={() => setShowNewAddressForm(true)}
+                onClick={openNewAddressForm}
                 className="w-full py-3 border-2 border-dashed border-gray-300 rounded-xl text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] hover:border-[var(--color-brand-orange)] hover:text-[var(--color-brand-orange)] transition-all"
               >
                 + Добави нов адрес
               </button>
             </div>
-          ) : (
-            <div>
-              {savedAddresses.length > 0 && showNewAddressForm && (
-                <button
-                  onClick={() => setShowNewAddressForm(false)}
-                  className="text-sm text-[var(--color-brand-orange)] font-semibold mb-4 hover:underline"
-                >
-                  ← Назад към запазените адреси
-                </button>
-              )}
-              {renderAddressForm()}
-            </div>
           )}
         </div>
       ) : (
-        <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
-          <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)] mb-4 border-b pb-2">
-            Данни за получаване
-          </h3>
-          {renderOfficeForm()}
+        /* --------------------------------------------------------------- */
+        /* No saved addresses OR creating a new one                         */
+        /* → Show delivery method toggle + fresh form (like guest flow)     */
+        /* --------------------------------------------------------------- */
+        <div className="space-y-6 sm:space-y-8">
+          {hasSavedAddresses && showNewAddressForm && (
+            <button
+              onClick={closeNewAddressForm}
+              className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
+            >
+              ← Назад към запазените адреси
+            </button>
+          )}
+
+          {/* Delivery Method Toggle */}
+          <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
+            <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)] mb-4 border-b pb-2">
+              Метод на доставка
+            </h3>
+            <DeliveryMethodToggle value={deliveryMethod} onChange={handleDeliveryMethodChange} />
+          </div>
+
+          {/* Address / Office Form (fresh — no saved addresses shown) */}
+          <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
+            <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)] mb-4 border-b pb-2">
+              {(deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') ? 'Данни за получаване' : 'Адрес за доставка'}
+            </h3>
+            {(deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') ? renderOfficeForm() : renderAddressForm()}
+          </div>
         </div>
       )}
 
+      {beforeNav && <div className="mt-6 sm:mt-8">{beforeNav}</div>}
+
       {/* Navigation */}
+      {addressErrors.address && <p role="alert" className="text-red-500 mt-4">{addressErrors.address}</p>}
       <div className="flex gap-2 sm:gap-4 justify-center mt-6 sm:mt-8">
         <button
           onClick={onBack}

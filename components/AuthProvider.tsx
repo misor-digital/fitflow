@@ -17,26 +17,23 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
 
   useEffect(() => {
     const supabase = createClient();
-
-    // Check initial session
-    async function initSession() {
-      setLoading(true);
-      const { data: { session } } = await supabase.auth.getSession();
-
-      if (session?.user) {
-        await fetchAndSetProfile(session.user.id, session.user.email ?? '');
-      } else {
-        clear();
-      }
-    }
+    let authRevision = 0;
 
     // Fetch profile and update store
     async function fetchAndSetProfile(userId: string, email: string) {
+      const revision = ++authRevision;
+      setLoading(true);
       try {
         // Fetch profile from a lightweight API endpoint
         const res = await fetch('/api/auth/profile');
-        if (res.ok) {
-          const profile = await res.json();
+        if (!res.ok) {
+          console.error('[AuthProvider] Profile request failed:', res.status);
+          if (revision === authRevision) clear();
+          return;
+        }
+
+        const profile = await res.json();
+        if (revision === authRevision) {
           const authUser: AuthUser = {
             id: userId,
             email,
@@ -48,31 +45,49 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
             avatarUrl: profile.avatar_url ?? null,
           };
           setUser(authUser);
-        } else {
+        }
+      } catch (error) {
+        console.error('[AuthProvider] Could not load the profile:', error);
+        if (revision === authRevision) {
           clear();
         }
-      } catch {
-        clear();
       }
     }
 
-    initSession();
-
-    // Listen for auth state changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
+      (event, session) => {
         if (event === 'SIGNED_IN' && session?.user) {
-          await fetchAndSetProfile(session.user.id, session.user.email ?? '');
+          void fetchAndSetProfile(session.user.id, session.user.email ?? '');
         } else if (event === 'SIGNED_OUT') {
+          authRevision += 1;
           clear();
         } else if (event === 'TOKEN_REFRESHED' && session?.user) {
           // Profile might have changed - refresh
-          await fetchAndSetProfile(session.user.id, session.user.email ?? '');
+          void fetchAndSetProfile(session.user.id, session.user.email ?? '');
         }
       }
     );
 
+    async function initSession() {
+      setLoading(true);
+      const revision = authRevision;
+      const { data: { session }, error } = await supabase.auth.getSession();
+
+      if (revision !== authRevision) return;
+      if (error) {
+        console.error('[AuthProvider] Could not read the current session:', error);
+        clear();
+      } else if (session?.user) {
+        await fetchAndSetProfile(session.user.id, session.user.email ?? '');
+      } else {
+        clear();
+      }
+    }
+
+    void initSession();
+
     return () => {
+      authRevision += 1;
       subscription.unsubscribe();
     };
   }, [setUser, clear, setLoading]);

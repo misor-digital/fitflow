@@ -75,7 +75,7 @@ const EMPTY_ADDRESS: AddressInput = {
 
 export default function SubscriptionConversionFlow({
   source,
-  priceInfo,
+  priceInfo: initialPriceInfo,
   catalogData,
   boxTypeNames,
 }: SubscriptionConversionFlowProps) {
@@ -160,9 +160,16 @@ export default function SubscriptionConversionFlow({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const [promoRemoved, setPromoRemoved] = useState(false);
 
   // ── Derived ─────────────────────────────────────────────────────────────
   const boxLabel = boxTypeNames[source.boxType] ?? source.boxType;
+  // Same rule as isPremiumBox in lib/catalog (the source box type is a plain string here).
+  const isPremiumSource = source.boxType.includes('premium');
+  const appliedPromoCode = promoRemoved ? null : source.campaignPromoCode ?? initialPriceInfo.promoCode;
+  const priceInfo = promoRemoved
+    ? { ...initialPriceInfo, finalPriceEur: initialPriceInfo.originalPriceEur, discountPercent: 0, discountAmountEur: 0, promoCode: null }
+    : initialPriceInfo;
 
   // Scroll to top on step change
   useEffect(() => {
@@ -332,11 +339,11 @@ export default function SubscriptionConversionFlow({
           flavorOther: flavorOther.trim() || undefined,
           dietary,
           dietaryOther: dietaryOther.trim() || undefined,
-          additionalNotes: additionalNotes.trim() || undefined,
+          additionalNotes: additionalNotes.trim(),
         },
         sizes: { upper: sizeUpper, lower: sizeLower },
         conversionToken: source.conversionToken,
-        campaignPromoCode: source.campaignPromoCode,
+        promoCode: appliedPromoCode,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         email: source.customerEmail,
@@ -430,6 +437,7 @@ export default function SubscriptionConversionFlow({
     address,
     router,
     additionalNotes,
+    appliedPromoCode,
     dietaryOther,
     flavorOther,
     priceInfo.finalPriceEur,
@@ -505,7 +513,7 @@ export default function SubscriptionConversionFlow({
       {renderField('Телефон', 'phone', address.phone, (v) => handleAddressChange('phone', v), true, addressErrors, { type: 'tel' })}
       <div>
         <label className="block text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] mb-1.5">
-          Офис на Speedy <span className="text-red-500">*</span>
+          Speedy офис <span className="text-red-500">*</span>
         </label>
         <SpeedyOfficeSelector
           selectedOffice={speedyOffice}
@@ -561,7 +569,7 @@ export default function SubscriptionConversionFlow({
                   </div>
                   {(addr.delivery_method === 'speedy_office' || addr.delivery_method === 'speedy_automat') && addr.speedy_office_name ? (
                     <div className="text-sm text-gray-600 mt-0.5">
-                      📦 {addr.delivery_method === 'speedy_automat' ? 'Автомат на Speedy' : 'Офис на Speedy'}: {addr.speedy_office_name}
+                      📦 {addr.delivery_method === 'speedy_automat' ? 'Speedy автомат' : 'Speedy офис'}: {addr.speedy_office_name}
                     </div>
                   ) : (
                     <>
@@ -677,6 +685,46 @@ export default function SubscriptionConversionFlow({
       </div>
     );
 
+    const dietaryEditor = (
+      <>
+        {dietaryOpts.length > 0 && renderCheckboxGroup('Хранителни предпочитания', dietaryOpts, dietary, setDietary)}
+        {dietary.includes('other') && (
+          <input
+            type="text"
+            value={dietaryOther}
+            onChange={(e) => setDietaryOther(e.target.value)}
+            placeholder="Уточнете хранителни предпочитания..."
+            className="w-full p-3 border-2 border-gray-300 rounded-lg text-sm text-[var(--color-brand-navy)] focus:border-[var(--color-brand-orange)] focus:outline-none"
+          />
+        )}
+      </>
+    );
+
+    const sizesEditor = (
+      <div className="grid grid-cols-2 gap-4">
+        {renderSizeSelect('Размер горе', sizeUpper, setSizeUpper)}
+        {renderSizeSelect('Размер долу', sizeLower, setSizeLower)}
+      </div>
+    );
+
+    // Dietary, premium sizes and notes are always editable; sports, colours
+    // and flavours only exist for orders that asked for personalization.
+    if (!source.wantsPersonalization) {
+      const showSizes = isPremiumSource;
+      return (
+        <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
+          <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)] mb-4 border-b pb-2">
+            {showSizes ? 'Хранителни ограничения и размери' : 'Хранителни ограничения'}
+          </h3>
+          <div className="space-y-4">
+            {dietaryEditor}
+            {showSizes && sizesEditor}
+            <div>{renderNotesField()}</div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
         <button
@@ -720,31 +768,10 @@ export default function SubscriptionConversionFlow({
                 className="w-full p-3 border-2 border-gray-300 rounded-lg text-sm text-[var(--color-brand-navy)] focus:border-[var(--color-brand-orange)] focus:outline-none"
               />
             )}
-            {dietaryOpts.length > 0 && renderCheckboxGroup('Хранителни предпочитания', dietaryOpts, dietary, setDietary)}
-            {dietary.includes('other') && (
-              <input
-                type="text"
-                value={dietaryOther}
-                onChange={(e) => setDietaryOther(e.target.value)}
-                placeholder="Уточнете хранителни предпочитания..."
-                className="w-full p-3 border-2 border-gray-300 rounded-lg text-sm text-[var(--color-brand-navy)] focus:border-[var(--color-brand-orange)] focus:outline-none"
-              />
-            )}
-            <div className="grid grid-cols-2 gap-4">
-              {renderSizeSelect('Размер горе', sizeUpper, setSizeUpper)}
-              {renderSizeSelect('Размер долу', sizeLower, setSizeLower)}
-            </div>
+            {dietaryEditor}
+            {sizesEditor}
             <div>
-              <label className="block text-sm font-semibold text-[var(--color-brand-navy)] mb-2">
-                Има ли нещо, което забравихме да попитаме, но искаш да добавиш?
-              </label>
-              <textarea
-                value={additionalNotes}
-                onChange={(e) => setAdditionalNotes(e.target.value)}
-                placeholder="Напр. алергии, предпочитания, размери..."
-                rows={3}
-                className="w-full p-3 border-2 border-gray-300 rounded-lg text-sm text-[var(--color-brand-navy)] focus:border-[var(--color-brand-orange)] focus:outline-none resize-none"
-              />
+              {renderNotesField()}
             </div>
           </div>
         )}
@@ -752,12 +779,30 @@ export default function SubscriptionConversionFlow({
     );
   };
 
+  // Notes are shown whatever the source order's personalization flag says:
+  // they are submitted with the subscription, so the customer must be able
+  // to see and remove them.
+  const renderNotesField = () => (
+    <>
+      <label className="block text-sm font-semibold text-[var(--color-brand-navy)] mb-2">
+        Има ли нещо, което забравихме да попитаме, но искаш да добавиш?
+      </label>
+      <textarea
+        value={additionalNotes}
+        onChange={(e) => setAdditionalNotes(e.target.value)}
+        placeholder="Напр. алергии, предпочитания, размери..."
+        rows={3}
+        className="w-full p-3 border-2 border-gray-300 rounded-lg text-sm text-[var(--color-brand-navy)] focus:border-[var(--color-brand-orange)] focus:outline-none resize-none"
+      />
+    </>
+  );
+
   const resolveDisplayAddress = (): { line1: string; line2: string } => {
     if (isAuthenticated && !isAdmin && selectedAddressId && !showNewAddressForm) {
       const addr = savedAddresses.find((a) => a.id === selectedAddressId);
       if (addr) {
         if ((addr.delivery_method === 'speedy_office' || addr.delivery_method === 'speedy_automat') && addr.speedy_office_name) {
-          const label = addr.delivery_method === 'speedy_automat' ? 'Автомат на Speedy' : 'Офис на Speedy';
+          const label = addr.delivery_method === 'speedy_automat' ? 'Speedy автомат' : 'Speedy офис';
           return {
             line1: `📦 ${label}: ${addr.speedy_office_name}`,
             line2: addr.speedy_office_address ?? '',
@@ -774,7 +819,7 @@ export default function SubscriptionConversionFlow({
 
     if ((deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') && speedyOffice) {
       return {
-        line1: `📦 Офис на Speedy: ${speedyOffice.name}`,
+        line1: `📦 Speedy офис: ${speedyOffice.name}`,
         line2: speedyOffice.address,
       };
     }
@@ -939,12 +984,12 @@ export default function SubscriptionConversionFlow({
             </div>
 
             {/* Campaign promo badge */}
-            {source.campaignPromoCode && priceInfo.discountPercent > 0 && (
+            {appliedPromoCode && priceInfo.discountPercent > 0 && (
               <div className="inline-flex items-center gap-1.5 bg-green-50 border border-green-200 text-green-700 px-3 py-1.5 rounded-full text-sm font-medium">
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
                 </svg>
-                Код {source.campaignPromoCode} приложен - {priceInfo.discountPercent}% отстъпка
+                Код {appliedPromoCode} приложен - {priceInfo.discountPercent}% отстъпка
               </div>
             )}
 
@@ -1111,7 +1156,7 @@ export default function SubscriptionConversionFlow({
               )}
 
               {/* Personalization overrides */}
-              {source.wantsPersonalization && renderPersonalizationOverrides()}
+              {renderPersonalizationOverrides()}
             </>
           )}
         </div>
@@ -1193,9 +1238,9 @@ export default function SubscriptionConversionFlow({
               )}
             </div>
           </div>
-          {source.campaignPromoCode && priceInfo.discountPercent > 0 && (
+          {appliedPromoCode && priceInfo.discountPercent > 0 && (
             <div className="inline-flex items-center gap-1.5 bg-green-50 border border-green-200 text-green-700 px-3 py-1.5 rounded-full text-xs font-medium mt-3">
-              Код {source.campaignPromoCode} - {priceInfo.discountPercent}% отстъпка
+              Код {appliedPromoCode} - {priceInfo.discountPercent}% отстъпка
             </div>
           )}
 
@@ -1286,11 +1331,62 @@ export default function SubscriptionConversionFlow({
             </div>
           </div>
         )}
+
+        {/* Dietary, sizes and notes of a source order without personalization */}
+        {!source.wantsPersonalization && (dietary.length > 0 || (isPremiumSource && (sizeUpper || sizeLower)) || additionalNotes.trim()) && (
+          <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg">
+            <div className="flex justify-between items-start mb-3 border-b pb-2">
+              <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Предпочитания</h3>
+              <button
+                onClick={() => setStep('details')}
+                className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
+              >
+                Редактирай
+              </button>
+            </div>
+            <div className="space-y-2 text-sm text-gray-700">
+              {dietary.length > 0 && (
+                <p>
+                  <span className="font-medium">Диетични:</span>{' '}
+                  {dietary.map((v) => catalogData.labels.dietary[v] ?? v).join(', ')}
+                  {dietary.includes('other') && dietaryOther && ` (${dietaryOther})`}
+                </p>
+              )}
+              {isPremiumSource && (sizeUpper || sizeLower) && (
+                <p>
+                  <span className="font-medium">Размери:</span>{' '}
+                  {[
+                    sizeUpper && `Горе: ${catalogData.labels.sizes[sizeUpper] ?? sizeUpper}`,
+                    sizeLower && `Долу: ${catalogData.labels.sizes[sizeLower] ?? sizeLower}`,
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
+                </p>
+              )}
+              {additionalNotes.trim() && (
+                <p className="whitespace-pre-wrap">
+                  <span className="font-medium">Бележки:</span>{' '}
+                  {additionalNotes}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Submit error */}
       {submitError && (
-        <div className="mb-4 p-4 bg-red-50 text-red-700 rounded-lg text-sm">{submitError}</div>
+        <div className="mb-4 p-4 bg-red-50 text-red-700 rounded-lg text-sm">
+          {submitError}
+          {appliedPromoCode && (
+            <button type="button" className="block mt-2 underline" onClick={() => {
+              setPromoRemoved(true);
+              setSubmitError(null);
+            }}>
+              Премахни промо кода
+            </button>
+          )}
+        </div>
       )}
 
       {/* Navigation */}

@@ -24,6 +24,7 @@ import {
   type Edition,
 } from '@/lib/data';
 import { validateAddress, addressInputToSnapshot, isImmediateOrderType } from '@/lib/order';
+import { deriveWantsPersonalization } from '@/lib/order';
 import { isSubscriptionBox, EMAIL_REGEX, isValidPhone } from '@/lib/catalog';
 import { checkRateLimit } from '@/lib/utils/rateLimit';
 import { trackPurchaseCapi, buildCapiUserData, generateEventId } from '@/lib/analytics';
@@ -49,8 +50,11 @@ import { todaySofia } from '@/lib/utils/sofia-time';
 const MAX_NAME = 200;
 const MAX_EMAIL = 254;
 const MAX_PHONE = 30;
-const MAX_NOTES = 2000;
+const MAX_NOTES = 500;
 const MAX_OTHER = 200;
+
+// Post-checkout personalization token lifetime (short-lived, single-use).
+const PERSONALIZATION_TOKEN_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 
 const VALID_BOX_TYPES = new Set([
   'monthly-standard',
@@ -339,6 +343,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         { status: 400 },
       );
     }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return NextResponse.json({ error: 'Невалиден формат на заявката.' }, { status: 400 });
+    }
 
     const {
       firstName,
@@ -351,7 +358,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       deliveryMethod,
       speedyOffice,
       boxType,
-      wantsPersonalization,
       preferences,
       sizes,
       promoCode,
@@ -431,14 +437,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    // Validate phone format (required)
-    if (!phone || typeof phone !== 'string' || !phone.trim()) {
+    // Validate phone format (required). For Speedy office/automat delivery the
+    // recipient phone is entered on the delivery form (address.phone) and the
+    // top-level contact field can legitimately be empty, so fall back to it.
+    const contactPhone =
+      typeof phone === 'string' && phone.trim()
+        ? phone.trim()
+        : address?.phone?.trim() ?? '';
+    if (!contactPhone) {
       return NextResponse.json(
         { error: 'Телефонният номер е задължителен.' },
         { status: 400 },
       );
     }
-    if (!isValidPhone(phone)) {
+    if (!isValidPhone(contactPhone)) {
       return NextResponse.json(
         { error: 'Невалиден телефонен номер.' },
         { status: 400 },
@@ -465,7 +477,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         { status: 400 },
       );
     }
+    // Conversions take their notes from the preorder record, so the limit for
+    // new notes only applies without a conversion token.
     if (
+      !conversionToken &&
       preferences?.additionalNotes &&
       typeof preferences.additionalNotes === 'string' &&
       preferences.additionalNotes.length > MAX_NOTES
@@ -495,6 +510,27 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       preferences.dietaryOther.length > MAX_OTHER
     ) {
       return NextResponse.json({ error: 'Полето е прекалено дълго.' }, { status: 400 });
+    }
+
+    // Preference lists must be arrays of strings and sizes must be strings. Option names
+    // are not checked against the catalog; only the shape is validated.
+    const isStringArray = (value: unknown): boolean =>
+      Array.isArray(value) && value.every(item => typeof item === 'string');
+    const preferenceLists: unknown[] = [
+      preferences?.sports,
+      preferences?.colors,
+      preferences?.flavors,
+      preferences?.dietary,
+    ];
+    const sizeValues: unknown[] = [sizes?.upper, sizes?.lower];
+    if (
+      preferenceLists.some(list => list != null && !isStringArray(list)) ||
+      sizeValues.some(size => size != null && typeof size !== 'string')
+    ) {
+      return NextResponse.json(
+        { error: 'Невалидни данни за предпочитания.' },
+        { status: 400 },
+      );
     }
 
     // Subscription box types must go through POST /api/subscription
@@ -706,14 +742,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // ------------------------------------------------------------------
     let preorder: Preorder | null = null;
     let effectiveBoxType: BoxType = validatedBoxType;
-    let effectiveWantsPersonalization = wantsPersonalization ?? false;
     let effectivePreferences = preferences;
     let effectiveSizes = sizes;
 
     if (immediate) {
       // Personalization does not apply to a special box. A self-pick box takes its sizes
       // from the reservation inside the database; a staff-pick box uses the validated sizes.
-      effectiveWantsPersonalization = false;
       effectivePreferences = undefined;
       effectiveSizes =
         immediate.mode === 'staff_pick'
@@ -732,7 +766,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
       // Override client data from preorder record - prevents tampering
       effectiveBoxType = preorder.box_type as BoxType;
-      effectiveWantsPersonalization = preorder.wants_personalization;
       effectivePreferences = {
         sports: preorder.sports ?? undefined,
         sportOther: preorder.sport_other ?? undefined,
@@ -749,6 +782,22 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       };
     }
 
+    // Personalization is derived from the optional fields, never a client flag.
+    const effectiveWantsPersonalization = deriveWantsPersonalization({
+      sports: effectivePreferences?.sports ?? null,
+      sportOther: effectivePreferences?.sportOther ?? null,
+      colors: effectivePreferences?.colors ?? null,
+      flavors: effectivePreferences?.flavors ?? null,
+      flavorOther: effectivePreferences?.flavorOther ?? null,
+    });
+
+    if (promoCode && !await validatePromoCode(promoCode, userId ?? undefined)) {
+      return NextResponse.json(
+        { error: 'Промо кодът вече не е валиден. Премахнете го и опитайте отново.' },
+        { status: 400 },
+      );
+    }
+
     // ------------------------------------------------------------------
     // Step 5: Resolve Address
     // ------------------------------------------------------------------
@@ -759,7 +808,39 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const effectiveDeliveryMethod: 'address' | 'speedy_office' | 'speedy_automat' =
       (deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') ? deliveryMethod : 'address';
 
-    if (effectiveDeliveryMethod === 'speedy_office' || effectiveDeliveryMethod === 'speedy_automat') {
+    if (userId && selectedAddressId) {
+      const savedAddress = await getAddressById(selectedAddressId, userId);
+      if (!savedAddress) {
+        return NextResponse.json(
+          { error: 'Избраният адрес не е намерен.' },
+          { status: 400 },
+        );
+      }
+      if (savedAddress.delivery_method !== effectiveDeliveryMethod) {
+        return NextResponse.json(
+          { error: 'Методът на доставка не съответства на избрания адрес.' },
+          { status: 400 },
+        );
+      }
+
+      addressSnapshot = {
+        first_name: savedAddress.first_name,
+        last_name: savedAddress.last_name,
+        phone: savedAddress.phone,
+        city: savedAddress.city ?? '',
+        postal_code: savedAddress.postal_code ?? '',
+        street_address: savedAddress.street_address ?? '',
+        building_entrance: savedAddress.building_entrance,
+        floor: savedAddress.floor,
+        apartment: savedAddress.apartment,
+        delivery_notes: savedAddress.delivery_notes,
+        delivery_method: savedAddress.delivery_method,
+        speedy_office_id: savedAddress.speedy_office_id ?? undefined,
+        speedy_office_name: savedAddress.speedy_office_name ?? undefined,
+        speedy_office_address: savedAddress.speedy_office_address ?? undefined,
+      };
+      addressId = selectedAddressId;
+    } else if (effectiveDeliveryMethod === 'speedy_office' || effectiveDeliveryMethod === 'speedy_automat') {
       // ── Office delivery ──────────────────────────────────────────
       if (!speedyOffice || !speedyOffice.id || !speedyOffice.name) {
         return NextResponse.json(
@@ -769,16 +850,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       }
 
       // Phone is required for Speedy office
-      const recipientPhone = phone?.trim() || address?.phone?.trim();
-      if (!recipientPhone) {
+      const recipientPhone = address?.phone?.trim() || phone?.trim();
+      if (!recipientPhone || !isValidPhone(recipientPhone)) {
         return NextResponse.json(
-          { error: 'Телефонът е задължителен за доставка до офис на Speedy.' },
+          { error: 'Въведете валиден телефон на получателя за доставка до офис на Speedy.' },
           { status: 400 },
         );
       }
 
-      const recipientFirstName = firstName?.trim() || address?.firstName?.trim();
-      const recipientLastName = lastName?.trim() || address?.lastName?.trim();
+      const recipientFirstName = address?.firstName?.trim() || firstName?.trim();
+      const recipientLastName = address?.lastName?.trim() || lastName?.trim();
       if (!recipientFirstName || !recipientLastName) {
         return NextResponse.json(
           { error: 'Името на получателя е задължително.' },
@@ -804,34 +885,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       };
       // No address to save for office delivery
       addressId = null;
-
-    } else if (userId && selectedAddressId) {
-      // ── Authenticated user with saved address ────────────────────
-      const savedAddress = await getAddressById(selectedAddressId, userId);
-      if (!savedAddress) {
-        return NextResponse.json(
-          { error: 'Избраният адрес не е намерен.' },
-          { status: 400 },
-        );
-      }
-
-      addressSnapshot = {
-        first_name: savedAddress.first_name,
-        last_name: savedAddress.last_name,
-        phone: savedAddress.phone,
-        city: savedAddress.city ?? '',
-        postal_code: savedAddress.postal_code ?? '',
-        street_address: savedAddress.street_address ?? '',
-        building_entrance: savedAddress.building_entrance,
-        floor: savedAddress.floor,
-        apartment: savedAddress.apartment,
-        delivery_notes: savedAddress.delivery_notes,
-        delivery_method: savedAddress.delivery_method,
-        speedy_office_id: savedAddress.speedy_office_id ?? undefined,
-        speedy_office_name: savedAddress.speedy_office_name ?? undefined,
-        speedy_office_address: savedAddress.speedy_office_address ?? undefined,
-      };
-      addressId = selectedAddressId;
 
     } else if (address) {
       // ── Inline address ───────────────────────────────────────────
@@ -872,15 +925,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // ------------------------------------------------------------------
     // Step 6: Server-Side Price Calculation (with per-user promo validation)
     // ------------------------------------------------------------------
-    let effectivePromoCode = promoCode ?? undefined;
-    if (effectivePromoCode && userId) {
-      const promoValid = await validatePromoCode(effectivePromoCode, userId);
-      if (!promoValid) {
-        effectivePromoCode = undefined;
-      }
-    }
-
-    const priceInfo = await calculatePrice(effectiveBoxType, effectivePromoCode);
+    const priceInfo = await calculatePrice(effectiveBoxType, promoCode ?? undefined);
 
     // ------------------------------------------------------------------
     // Step 6b: Server-Side Delivery Fee Lookup (never trust client)
@@ -895,7 +940,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       customer_email: email.trim().toLowerCase(),
       customer_first_name: firstName.trim(),
       customer_last_name: lastName.trim(),
-      customer_phone: phone?.trim() || profilePhone || null,
+      customer_phone: contactPhone || profilePhone || null,
       shipping_address: addressSnapshot,
       address_id: addressId,
       delivery_method: effectiveDeliveryMethod,
@@ -934,6 +979,17 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       orderData.size_upper = null;
       orderData.size_lower = null;
       orderData.additional_notes = null;
+    }
+
+    // Let customers finish personalizing a standard one-time order from the
+    // thank-you page. Special and revealed boxes have fixed contents.
+    let personalizationToken: string | null = null;
+    if (!immediate && orderType !== 'onetime-revealed') {
+      personalizationToken = crypto.randomUUID();
+      orderData.personalization_token = personalizationToken;
+      orderData.personalization_token_expires_at = new Date(
+        Date.now() + PERSONALIZATION_TOKEN_TTL_MS,
+      ).toISOString();
     }
 
     let order: OrderRow;
@@ -1047,18 +1103,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         email: email.trim().toLowerCase(),
         boxType: effectiveBoxType,
         boxTypeDisplay,
-        wantsPersonalization: effectiveWantsPersonalization,
+        wantsPersonalization: orderData.wants_personalization ?? false,
         orderId: order.order_number,
-        sports: effectivePreferences?.sports ?? undefined,
-        sportOther: effectivePreferences?.sportOther ?? undefined,
-        colors: effectivePreferences?.colors ?? undefined,
-        flavors: effectivePreferences?.flavors ?? undefined,
-        flavorOther: effectivePreferences?.flavorOther ?? undefined,
-        sizeUpper: effectiveSizes?.upper ?? undefined,
-        sizeLower: effectiveSizes?.lower ?? undefined,
-        dietary: effectivePreferences?.dietary ?? undefined,
-        dietaryOther: effectivePreferences?.dietaryOther ?? undefined,
-        additionalNotes: effectivePreferences?.additionalNotes ?? undefined,
+        // Preference fields come from what was actually saved (orderData, after the
+        // revealed-box clearing), so the email matches the placed order.
+        sports: orderData.sports ?? undefined,
+        sportOther: orderData.sport_other ?? undefined,
+        colors: orderData.colors ?? undefined,
+        flavors: orderData.flavors ?? undefined,
+        flavorOther: orderData.flavor_other ?? undefined,
+        sizeUpper: orderData.size_upper ?? undefined,
+        sizeLower: orderData.size_lower ?? undefined,
+        dietary: orderData.dietary ?? undefined,
+        dietaryOther: orderData.dietary_other ?? undefined,
+        additionalNotes: orderData.additional_notes ?? undefined,
         hasPromoCode: !!priceInfo.promoCode,
         promoCode: priceInfo.promoCode ?? undefined,
         discountPercent: priceInfo.discountPercent ?? undefined,
@@ -1210,6 +1268,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         // Immediate boxes: the day the parcel must arrive by
         ...(immediate ? { deliverByDate: order.deliver_by_date } : {}),
         capiEventId: capiEventId ?? null,
+        personalizationToken,
         _meta: {
           emailSent,
           conversionCompleted,

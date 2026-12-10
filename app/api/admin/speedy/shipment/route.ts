@@ -7,6 +7,7 @@ import { createWaybillForOrder, SpeedyApiError } from '@/lib/delivery/speedy';
 import { bgnToEur } from '@/lib/delivery/speedy/config';
 import { isValidYmd, todaySofia } from '@/lib/delivery/speedy/dates';
 import { toOrderForShipment } from '@/lib/delivery/speedy/shipments';
+import { reserveOrderForShipment, releaseShipmentReservation } from '@/lib/delivery/speedy/reservation';
 
 /**
  * POST /api/admin/speedy/shipment
@@ -60,27 +61,42 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    // A staff-pick box whose items staff have not assigned yet cannot be sent: there is
-    // nothing to pack, and the label would go out for an empty box
+    // Reserve the order so customer delivery edits and cancellations wait for the result
+    const reservation = await reserveOrderForShipment(orderId);
+    if (!reservation) {
+      return NextResponse.json(
+        { error: 'Товарителница за поръчката вече се създава, или поръчката е отказана.' },
+        { status: 409 },
+      );
+    }
+
+    // Staff-pick boxes cannot be sent before staff assign their contents.
     if (
-      order.order_type === 'immediate-staff-pick' &&
-      !(await getOrderIdsWithItems([order.id])).has(order.id)
+      reservation.order.order_type === 'immediate-staff-pick' &&
+      !(await getOrderIdsWithItems([reservation.order.id])).has(reservation.order.id)
     ) {
+      await releaseShipmentReservation(reservation);
       return NextResponse.json({ error: ORDER_NOT_ASSIGNED_MESSAGE }, { status: 409 });
     }
 
-    // 4. Create waybill via Speedy API
-    const result = await createWaybillForOrder(toOrderForShipment(order), {
-      pickupDate: typeof pickupDate === 'string' ? pickupDate : undefined,
-      senderMode,
-    });
+    // 4. Create waybill via Speedy API, from the reserved (current) order data
+    let result: Awaited<ReturnType<typeof createWaybillForOrder>>;
+    try {
+      result = await createWaybillForOrder(toOrderForShipment(reservation.order), {
+        pickupDate: typeof pickupDate === 'string' ? pickupDate : undefined,
+        senderMode,
+      });
+    } catch (error) {
+      await releaseShipmentReservation(reservation);
+      throw error;
+    }
 
     // 6. Convert actual cost to EUR (Speedy returns BGN)
     const actualCostEur = result.actualCost.currency === 'BGN'
       ? bgnToEur(result.actualCost.total)
       : Math.round(result.actualCost.total * 100) / 100;
 
-    // 7. Update order with waybill data and actual cost
+    // 7. Update order with waybill data and actual cost (ends the reservation)
     const { error: updateError } = await supabaseAdmin
       .from('orders')
       .update({
@@ -90,6 +106,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         speedy_status: 'created',
         speedy_sender_mode: result.senderMode,
         delivery_fee_actual_eur: actualCostEur,
+        speedy_shipment_started_at: null,
       })
       .eq('id', orderId);
 

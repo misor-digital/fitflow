@@ -17,6 +17,7 @@ import type { ShippingAddressSnapshot } from '@/lib/supabase/types';
 import type { PriceInfo } from '@/lib/catalog';
 import { sortWithOtherAtEnd } from '@/lib/catalog';
 import { isImmediateOrderType } from './immediate';
+import { deriveWantsPersonalization } from './derived';
 
 // ============================================================================
 // Address Transformation
@@ -113,8 +114,8 @@ export function transformOrderToPersistedFormat(
     // Box selection
     box_type: input.boxType,
 
-    // Personalization
-    wants_personalization: input.wantsPersonalization ?? false,
+    // Personalization (derived — dietary/sizes are mandatory, not personalization)
+    wants_personalization: deriveWantsPersonalization(input),
 
     // Preferences (sorted with "other" at end for consistency)
     sports: input.sports.length > 0 ? sortWithOtherAtEnd(input.sports) : null,
@@ -158,7 +159,7 @@ export function transformOrderToApiRequest(input: OrderUserInput): OrderApiReque
     email: input.email.trim().toLowerCase(),
     isGuest: input.isGuest,
     boxType: input.boxType,
-    wantsPersonalization: input.wantsPersonalization ?? false,
+    wantsPersonalization: deriveWantsPersonalization(input),
   };
 
   // Optional phone
@@ -182,9 +183,10 @@ export function transformOrderToApiRequest(input: OrderUserInput): OrderApiReque
     request.speedyOffice = input.speedyOffice;
   }
 
-  // Preferences (only if personalization is wanted; never for immediate orders)
+  // Immediate orders capture their own notes and sizing; regular checkout always
+  // sends dietary preferences and includes optional personalization when selected.
   const isImmediate = isImmediateOrderType(input.orderType);
-  if (input.wantsPersonalization && !isImmediate) {
+  if (!isImmediate) {
     request.preferences = {
       sports: sortWithOtherAtEnd(input.sports),
       sportOther: input.sportOther.trim() || undefined,
@@ -282,23 +284,22 @@ export function transformOrderToSubscriptionRequest(
   const request: SubscriptionApiRequest = {
     boxType,
     frequency,
-    wantsPersonalization: input.wantsPersonalization ?? false,
+    wantsPersonalization: deriveWantsPersonalization(input),
     addressId: input.selectedAddressId,
   };
 
-  // Preferences (only if personalization is wanted)
-  if (input.wantsPersonalization) {
-    request.preferences = {
-      sports: input.sports.length > 0 ? input.sports : undefined,
-      sportOther: input.sportOther.trim() || undefined,
-      colors: input.colors.length > 0 ? input.colors : undefined,
-      flavors: input.flavors.length > 0 ? input.flavors : undefined,
-      flavorOther: input.flavorOther.trim() || undefined,
-      dietary: input.dietary.length > 0 ? input.dietary : undefined,
-      dietaryOther: input.dietaryOther.trim() || undefined,
-      additionalNotes: input.additionalNotes.trim() || undefined,
-    };
-  }
+  // Preferences: dietary is mandatory (always sent); optional personalization
+  // fields (sports/colors/flavors/notes) are sent when present.
+  request.preferences = {
+    sports: input.sports.length > 0 ? input.sports : undefined,
+    sportOther: input.sportOther.trim() || undefined,
+    colors: input.colors.length > 0 ? input.colors : undefined,
+    flavors: input.flavors.length > 0 ? input.flavors : undefined,
+    flavorOther: input.flavorOther.trim() || undefined,
+    dietary: input.dietary.length > 0 ? input.dietary : undefined,
+    dietaryOther: input.dietaryOther.trim() || undefined,
+    additionalNotes: input.additionalNotes.trim() || undefined,
+  };
 
   // Sizes (for premium boxes)
   if (input.sizeUpper || input.sizeLower) {
@@ -311,6 +312,10 @@ export function transformOrderToSubscriptionRequest(
   // Promo code
   if (input.promoCode) {
     request.promoCode = input.promoCode;
+  }
+
+  if (input.onBehalfOfUserId) {
+    request.onBehalfOfUserId = input.onBehalfOfUserId;
   }
 
   return request;

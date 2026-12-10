@@ -10,6 +10,7 @@ import OrderFlow from '@/components/order/OrderFlow';
 import { getEditionBySlug } from '@/lib/data/editions';
 import { toCustomerMessage, type CustomerMessage } from '@/lib/editions/messages';
 import { redirect } from 'next/navigation';
+import OrderPageFlow from '@/components/order/OrderPageFlow';
 import Navigation from '@/components/Navigation';
 import Footer from '@/components/Footer';
 import { CutoffCountdown } from '@/components/CutoffCountdown';
@@ -117,15 +118,26 @@ export default async function OrderPage({ searchParams }: OrderPageProps) {
     <>
       <Navigation />
       <main className="min-h-screen bg-white pt-16">
-        <OrderFlow
-          initialPrices={prices}
-          boxTypeNames={boxTypeNames}
-          catalogData={catalogData}
-          initialBoxType={params.boxType}
-          deliveryCycleId={params.cycleId}
-          orderType={params.orderType}
-          edition={edition}
-        />
+        {edition ? (
+          <OrderFlow
+            initialPrices={prices}
+            boxTypeNames={boxTypeNames}
+            catalogData={catalogData}
+            initialBoxType={params.boxType}
+            deliveryCycleId={params.cycleId}
+            orderType={params.orderType}
+            edition={edition}
+          />
+        ) : (
+          <OrderPageFlow
+            initialPrices={prices}
+            boxTypeNames={boxTypeNames}
+            catalogData={catalogData}
+            initialBoxType={params.boxType}
+            deliveryCycleId={params.cycleId}
+            orderType={params.orderType}
+          />
+        )}
       </main>
       {/* The cutoff is that of the monthly delivery cycle: it does not apply to a special box */}
       {!edition && (

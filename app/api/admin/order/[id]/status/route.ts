@@ -11,6 +11,8 @@ import {
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
 import type { OrderStatus } from '@/lib/supabase/types';
 import { isValidTransition, isImmediateOrderType, ALLOWED_TRANSITIONS } from '@/lib/order';
+import { cancelOrder } from '@/lib/order-edit/cancel';
+import { staffAuthor } from '@/lib/order-edit/service';
 
 // ============================================================================
 // PATCH /api/admin/order/:id/status - Update order status
@@ -67,20 +69,26 @@ export async function PATCH(
 
     // 6. Perform update
     let updated;
-    try {
+    if (newStatus === 'cancelled') {
+      const result = await cancelOrder({ order, author: staffAuthor(session), notes: notes || null });
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: result.status });
+      }
+      updated = result.order;
+    } else {
       // Pass the status validated above: an immediate order that moved on meanwhile is refused (409)
       updated = await updateOrderStatus(orderId, newStatus, session.userId, notes || null, order.status);
-    } catch (err) {
-      // The order's state refuses the change (cancelled, already shipped, or changed since it was read)
-      if (err instanceof OrderStatusConflictError) {
-        return NextResponse.json({ error: err.message }, { status: 409 });
-      }
-      throw err;
     }
     revalidateDataTag(TAG_ORDERS);
 
     return NextResponse.json({ success: true, order: updated });
   } catch (err) {
+    if (err instanceof OrderStatusConflictError) {
+      return NextResponse.json(
+        { error: 'Статусът на поръчката беше променен междувременно. Презаредете страницата.' },
+        { status: 409 },
+      );
+    }
     console.error('Error updating order status:', err);
     return NextResponse.json(
       { error: 'Грешка при обновяване на статуса.' },

@@ -83,6 +83,7 @@ export {
   // Regex patterns
   EMAIL_REGEX,
   PHONE_REGEX,
+  BG_MOBILE_REGEX,
   
   // Validation functions
   isValidEmail,

@@ -19,12 +19,42 @@ import { EMPTY_EDITION_MEMORY, editionDraftKey, type EditionMemory } from '@/lib
 import { isImmediateOrderType } from '@/lib/order/immediate';
 import type { EditionMode, EditionTier } from '@/lib/supabase/types';
 
+/** Same value, comparing plain objects and arrays one level deep. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  return keysA.length === keysB.length
+    && keysA.every((key) => Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
 /**
  * Order store state and actions
  */
 interface OrderStore extends OrderUserInput {
   // Navigation
   currentStep: OrderStep;
+
+  // True while the new-address form is the one shown to a customer with saved
+  // addresses, even if it is still empty or only partly filled.
+  newAddressFormOpen: boolean;
+  setNewAddressFormOpen: (open: boolean) => void;
+
+  // The saved address the customer last chose in the saved list. Kept apart
+  // from `selectedAddressId` (the active delivery, cleared while the
+  // new-address form is open) so that going back to the list, even after a
+  // reload, comes back to the customer's choice and not to the default.
+  lastSavedAddressId: string | null;
+  setLastSavedAddressId: (id: string | null) => void;
+
+  // True only while the details the review page shows were confirmed with
+  // "Напред" on /order. Any later change to the box, the answers or the
+  // delivery details clears it, so /order/confirm is reachable only with
+  // details the customer confirmed (see OrderConfirmClient).
+  detailsConfirmed: boolean;
+  setDetailsConfirmed: (confirmed: boolean) => void;
 
   // Step 1
   setBoxType: (boxType: BoxTypeId | null) => void;
@@ -157,15 +187,47 @@ interface OrderStore extends OrderUserInput {
  */
 export const useOrderStore = create<OrderStore>()(
   persist(
-    (set, get) => ({
+    (set, get) => {
+      /**
+       * Writes values that a confirmed order depends on.
+       *
+       * - Writing what is already stored changes nothing, so it does not
+       *   invalidate `detailsConfirmed` (e.g. a lookup or a "Напред" that
+       *   saves the same details again) and does not notify subscribers.
+       * - A change clears `detailsConfirmed`: it has to be confirmed again
+       *   (unless `keepConfirmation`: also used while submitting, after
+       *   confirming).
+       */
+      const write = (
+        patch: Partial<OrderStore> | ((state: OrderStore) => Partial<OrderStore>),
+        { keepConfirmation = false } = {},
+      ) =>
+        set((state) => {
+          const values = typeof patch === 'function' ? patch(state) : patch;
+          const unchanged = (Object.keys(values) as (keyof OrderStore)[])
+            .every((key) => sameValue(state[key], values[key]));
+          if (unchanged) return state;
+          return { ...values, ...(keepConfirmation ? {} : { detailsConfirmed: false }) };
+        });
+
+      return {
       // Initial state
       ...INITIAL_ORDER_INPUT,
       currentStep: 1 as OrderStep,
       reservationRenewing: null,
       editionMemory: EMPTY_EDITION_MEMORY,
+      detailsConfirmed: false,
+      newAddressFormOpen: false,
+      setNewAddressFormOpen: (open) => set({ newAddressFormOpen: open }),
+      lastSavedAddressId: null,
+      setLastSavedAddressId: (id) => set({ lastSavedAddressId: id }),
+      setDetailsConfirmed: (confirmed) => set({ detailsConfirmed: confirmed }),
 
       // Step 1: Box Selection
-      setBoxType: (boxType) => set({ boxType }),
+      // (Setters of the box, the answers and the delivery details also clear
+      // `detailsConfirmed` when they change something: what they change has to
+      // be confirmed again.)
+      setBoxType: (boxType) => write({ boxType }),
       setFrequency: (frequency) => set({ frequency }),
 
       // Step 2: Personalization
@@ -175,30 +237,30 @@ export const useOrderStore = create<OrderStore>()(
       setColors: (colors) => set({ colors }),
       setFlavors: (flavors) => set({ flavors }),
       setFlavorOther: (other) => set({ flavorOther: other }),
-      setSizes: (upper, lower) => set({ sizeUpper: upper, sizeLower: lower }),
-      setDietary: (dietary) => set({ dietary }),
-      setDietaryOther: (other) => set({ dietaryOther: other }),
-      setAdditionalNotes: (notes) => set({ additionalNotes: notes }),
+      setSizes: (upper, lower) => write({ sizeUpper: upper, sizeLower: lower }),
+      setDietary: (dietary) => write({ dietary }),
+      setDietaryOther: (other) => write({ dietaryOther: other }),
+      // The review page shows the notes, so a change has to be confirmed again.
+      setAdditionalNotes: (notes) => write({ additionalNotes: notes }),
 
       // Step 3: Identity & Address
-      setGuestMode: (isGuest) => set({ isGuest }),
+      setGuestMode: (isGuest) => write({ isGuest }),
       setContactInfo: (firstName, lastName, email, phone) =>
-        set({ firstName, lastName, email, phone }),
-      setSelectedAddressId: (id) => set({ selectedAddressId: id }),
+        write({ firstName, lastName, email, phone }),
+      // Not clearing the flag: also used while submitting, after confirming.
+      setSelectedAddressId: (id) =>
+        write({ selectedAddressId: id }, { keepConfirmation: true }),
       setAddress: (partial) =>
-        set((state) => ({
-          address: { ...state.address, ...partial },
-        })),
+        write((state) => ({ address: { ...state.address, ...partial } })),
 
       // Delivery method
-      setDeliveryMethod: (method) => {
-        if (method === 'address') {
-          set({ deliveryMethod: method, speedyOffice: null });
-        } else {
-          set({ deliveryMethod: method, selectedAddressId: null });
-        }
-      },
-      setSpeedyOffice: (office) => set({ speedyOffice: office }),
+      setDeliveryMethod: (method) =>
+        write(
+          method === 'address'
+            ? { deliveryMethod: method, speedyOffice: null }
+            : { deliveryMethod: method, selectedAddressId: null },
+        ),
+      setSpeedyOffice: (office) => write({ speedyOffice: office }),
 
       // Promo
       setPromoCode: (code) => set({ promoCode: code }),
@@ -222,6 +284,7 @@ export const useOrderStore = create<OrderStore>()(
           dietaryOther: source.dietaryOther,
           additionalNotes: source.additionalNotes,
           promoCode: source.promoCode,
+          detailsConfirmed: false,
         }),
 
       // Delivery cycle
@@ -233,7 +296,7 @@ export const useOrderStore = create<OrderStore>()(
       }),
 
       // Admin: on-behalf ordering
-      setOnBehalfOfUserId: (id) => set({ onBehalfOfUserId: id }),
+      setOnBehalfOfUserId: (id) => write({ onBehalfOfUserId: id }),
 
       // Special box
       enterEdition: (edition) =>
@@ -416,8 +479,12 @@ export const useOrderStore = create<OrderStore>()(
           currentStep: 1 as OrderStep,
           reservationRenewing: null,
           editionMemory: EMPTY_EDITION_MEMORY,
+          detailsConfirmed: false,
+          newAddressFormOpen: false,
+          lastSavedAddressId: null,
         }),
-    }),
+      };
+    },
     {
       name: 'fitflow-order-storage',
       storage: createJSONStorage(() => sessionStorage),

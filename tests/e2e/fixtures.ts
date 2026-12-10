@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
 import {
   CONSENT_STORAGE_KEY,
@@ -55,6 +56,12 @@ async function guard(context: BrowserContext, baseURL: string) {
 }
 
 export const test = base.extend<{ networkGuard: void; secondPage: Page }>({
+  serviceWorkers: 'block',
+
+  extraHTTPHeaders: async ({ baseURL }, provide, testInfo) => {
+    const visitor = createHash('sha256').update(`${baseURL}:${testInfo.testId}`).digest('hex').slice(0, 24);
+    await provide({ 'x-forwarded-for': `2001:db8:${visitor.match(/.{4}/g)!.join(':')}` });
+  },
   networkGuard: [
     async ({ context, baseURL }, provide) => {
       await guard(context, baseURL!);
@@ -64,8 +71,8 @@ export const test = base.extend<{ networkGuard: void; secondPage: Page }>({
   ],
 
   /** A page in a separate, guarded browser session: a second visitor with their own login. */
-  secondPage: async ({ browser, baseURL }, provide) => {
-    const context = await browser.newContext({ baseURL });
+  secondPage: async ({ browser, baseURL, extraHTTPHeaders }, provide) => {
+    const context = await browser.newContext({ baseURL, extraHTTPHeaders, serviceWorkers: 'block' });
     await guard(context, baseURL!);
     await provide(await context.newPage());
     await context.close();

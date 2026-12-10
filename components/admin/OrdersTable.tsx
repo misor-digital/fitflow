@@ -16,6 +16,7 @@ import { isImmediateOrderType } from '@/lib/order/immediate';
 import { formatShippingAddressOneLine, ALLOWED_TRANSITIONS } from '@/lib/order';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateTimeShort } from '@/lib/utils/date';
+import { getLabelOrKey } from '@/lib/utils/labels';
 import OrderPromoAction from './OrderPromoAction';
 import OrderConversionAction from './OrderConversionAction';
 import OrderPickList from './OrderPickList';
@@ -48,6 +49,8 @@ interface OrdersTableProps {
   editionNames?: Record<string, string>;
   /** Whether the signed-in staff member may assign box contents (INVENTORY_MANAGE_ROLES) */
   canAssignItems?: boolean;
+  /** Unreviewed customer changes per order. */
+  unreviewedChanges?: Record<string, { count: number; hasCancellation: boolean }>;
   cycleOptions?: CycleDropdownOption[];
   activeCycleId?: string;
   defaultCycleId?: string | null;
@@ -123,6 +126,7 @@ export function OrdersTable({
   orderItems,
   editionNames,
   canAssignItems = false,
+  unreviewedChanges,
   cycleOptions: _cycleOptions,
   activeCycleId: _activeCycleId,
   defaultCycleId: _defaultCycleId,
@@ -358,6 +362,21 @@ export function OrdersTable({
                     {/* Order number */}
                     <td className="py-3 px-4 text-sm font-mono">
                       {order.order_number}
+                      {unreviewedChanges?.[order.id] && (
+                        <a
+                          href="/admin/orders/changes"
+                          className={`block w-fit mt-1 font-sans text-xs font-semibold px-2 py-0.5 rounded-full ${
+                            unreviewedChanges[order.id].hasCancellation
+                              ? 'bg-red-100 text-red-700'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                          title="Непрегледани промени от клиента"
+                        >
+                          {unreviewedChanges[order.id].hasCancellation
+                            ? 'Отказана от клиента'
+                            : `Промени от клиента: ${unreviewedChanges[order.id].count}`}
+                        </a>
+                      )}
                     </td>
 
                     {/* Customer */}
@@ -650,6 +669,13 @@ export function OrdersTable({
               ?
             </p>
 
+            {confirmModal.to === 'cancelled' && (
+              <p className="text-sm text-amber-800 bg-amber-50 rounded-lg px-3 py-2 mb-4">
+                Клиентът ще получи имейл за отказа, а използването на промо кода (ако има) ще бъде освободено.
+                Бележката се вижда от клиента в хронологията на поръчката.
+              </p>
+            )}
+
             <div className="mb-4">
               <label className="block text-sm font-medium text-gray-700 mb-1">
                 Бележка (незадължително)
@@ -726,23 +752,40 @@ function OrderRowDetail({
     items.length === 0 &&
     (order.status === 'pending' || order.status === 'confirmed' || order.status === 'processing');
 
-  /** Resolve an array of raw IDs to their DB labels */
-  function mapLabels(ids: string[] | null | undefined, labelMap: Record<string, string>): string | null {
-    if (!ids || ids.length === 0) return null;
-    return ids.map(id => labelMap[id] ?? id).join(', ');
+  /**
+   * Resolve a raw ID to its DB label. Saved values are not checked against the catalog,
+   * so only an own string entry is used (see getLabelOrKey).
+   */
+  const labelOrRaw = getLabelOrKey;
+
+  /** Resolve an array of raw IDs to their DB labels, skipping non-string entries */
+  function mapLabels(ids: (string | null)[] | null | undefined, labelMap: Record<string, string>): string | null {
+    const strings = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+    if (strings.length === 0) return null;
+    return strings.map(id => labelOrRaw(labelMap, id)).join(', ');
   }
 
-  // Personalization fields - values are mapped through DB label maps
+  function sizeLabel(size: unknown): string | null {
+    return typeof size === 'string' && size ? labelOrRaw(optionLabels.sizes, size) : null;
+  }
+
+  // Dietary, sizes and notes are order data: always shown when present.
+  // Sports, colours and flavours are shown only when the customer wants personalization.
+  const optionalEntries: [string, string | null | undefined][] = order.wants_personalization
+    ? [
+        ['sports', mapLabels(order.sports, optionLabels.sports)],
+        ['sport_other', order.sports?.includes('other') ? (order.sport_other ?? null) : null],
+        ['colors', mapLabels(order.colors, optionLabels.colors)],
+        ['flavors', mapLabels(order.flavors, optionLabels.flavors)],
+        ['flavor_other', order.flavors?.includes('other') ? (order.flavor_other ?? null) : null],
+      ]
+    : [];
   const personalizationEntries: [string, string | null | undefined][] = [
-    ['sports', mapLabels(order.sports, optionLabels.sports)],
-    ['sport_other', order.sport_other ?? null],
-    ['colors', mapLabels(order.colors, optionLabels.colors)],
-    ['flavors', mapLabels(order.flavors, optionLabels.flavors)],
-    ['flavor_other', order.flavor_other ?? null],
-    ['size_upper', order.size_upper ? (optionLabels.sizes[order.size_upper] ?? order.size_upper) : null],
-    ['size_lower', order.size_lower ? (optionLabels.sizes[order.size_lower] ?? order.size_lower) : null],
+    ...optionalEntries,
+    ['size_upper', sizeLabel(order.size_upper)],
+    ['size_lower', sizeLabel(order.size_lower)],
     ['dietary', mapLabels(order.dietary, optionLabels.dietary)],
-    ['dietary_other', order.dietary_other ?? null],
+    ['dietary_other', order.dietary?.includes('other') ? (order.dietary_other ?? null) : null],
     ['additional_notes', order.additional_notes ?? null],
   ];
 
@@ -780,11 +823,7 @@ function OrderRowDetail({
       {/* Column 1: Personalization */}
       <div>
         <h4 className="font-semibold text-[var(--color-brand-navy)] mb-2">Персонализация</h4>
-        {!order.wants_personalization ? (
-          <p className="text-gray-500 italic">Без персонализация</p>
-        ) : !hasPersonalization ? (
-          <p className="text-gray-500 italic">Не са посочени предпочитания</p>
-        ) : (
+        {hasPersonalization && (
           <dl className="space-y-1">
             {personalizationEntries.map(([key, value]) => {
               if (value == null || value === '') return null;
@@ -797,6 +836,11 @@ function OrderRowDetail({
             })}
           </dl>
         )}
+        {!order.wants_personalization ? (
+          <p className={`text-gray-500 italic ${hasPersonalization ? 'mt-2 text-xs' : ''}`}>Без персонализация</p>
+        ) : !hasPersonalization ? (
+          <p className="text-gray-500 italic">Не са посочени предпочитания</p>
+        ) : null}
       </div>
 
       {/* Column 2: Shipping + Promo */}

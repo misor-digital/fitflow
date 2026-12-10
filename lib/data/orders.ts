@@ -17,13 +17,15 @@ import type {
   OrderItemRow,
   EditionTier,
 } from '@/lib/supabase/types';
-import { IMMEDIATE_ORDER_TYPES, IMMEDIATE_SCOPE, isImmediateOrderType } from '@/lib/order/immediate';
+import { IMMEDIATE_ORDER_TYPES, IMMEDIATE_SCOPE } from '@/lib/order/immediate';
 import {
   validatePromoCode,
   incrementPromoCodeUsage,
   decrementPromoCodeUsage,
 } from './promo';
 import { calculatePrice } from './catalog';
+import { equalsIgnoreCase, toExactIlikePattern } from '@/lib/utils/like-pattern';
+import { staleReservationBefore } from '@/lib/delivery/speedy/reservation';
 
 /** Messages for a refused status change of an immediate order (shown to staff, status 409). */
 export const ORDER_CANCELLED_MESSAGE = 'Отказана поръчка не може да бъде променяна.';
@@ -39,7 +41,7 @@ export const ORDER_NOT_ASSIGNED_MESSAGE = 'Първо подредете съд�
  * or its status changed after it was read. The message is meant for staff.
  */
 export class OrderStatusConflictError extends Error {
-  constructor(message: string) {
+  constructor(message = 'The order changed before its status could be updated.') {
     super(message);
     this.name = 'OrderStatusConflictError';
   }
@@ -106,6 +108,11 @@ export async function createOrder(data: OrderInsert): Promise<OrderRow> {
   }
 
   return order;
+}
+
+export interface UpdateOrderStatusOptions {
+  /** Only write while no waybill exists or is being created (cancellations). */
+  requireNoShipment?: boolean;
 }
 
 /**
@@ -351,13 +358,9 @@ export async function readOrderStatus(orderId: string): Promise<OrderStatus | nu
  * The DB auto-trigger has been removed so history entries are managed exclusively
  * here, giving full control over `changed_by` and `notes`.
  *
- * Throws OrderStatusConflictError for an immediate order when the change is
- * refused because of the order's state: it is cancelled (its stock was already
- * returned), it already shipped and so cannot be cancelled, or it is no longer in
- * the status the caller saw (the update is conditional on `expectedFromStatus`, the
- * status the caller validated the change against, else on the status read here;
- * the database also refuses every move that is not a forward step, whatever the
- * caller read). Other order types behave as before, `expectedFromStatus` is ignored.
+ * The write only succeeds while the order still has the status that was read
+ * (and, with `requireNoShipment`, has no waybill); otherwise it throws
+ * OrderStatusConflictError and records nothing.
  */
 export async function updateOrderStatus(
   orderId: string,
@@ -365,6 +368,7 @@ export async function updateOrderStatus(
   changedBy: string | null = null,
   notes: string | null = null,
   expectedFromStatus: OrderStatus | null = null,
+  options: UpdateOrderStatusOptions = {},
 ): Promise<OrderRow> {
   // 1. Fetch current order to get current status
   const { data: current, error: fetchError } = await supabaseAdmin
@@ -378,9 +382,7 @@ export async function updateOrderStatus(
     throw new Error('Order not found.');
   }
 
-  const isImmediate = isImmediateOrderType(current.order_type);
-  // Immediate orders: the status the change was validated against
-  const fromStatus = (isImmediate && expectedFromStatus ? expectedFromStatus : current.status) as OrderStatus;
+  const fromStatus = expectedFromStatus ?? current.status;
 
   // 2. Build update payload
   const updatePayload: OrderUpdate = { status: newStatus };
@@ -390,19 +392,20 @@ export async function updateOrderStatus(
     updatePayload.shipped_at = new Date().toISOString();
   }
 
-  // 3. Update the order status. An immediate order is updated only if it still has
-  // the status the change was validated against: cancelling and restocking must not
-  // act on a stale read.
-  let updateQuery = supabaseAdmin
+  // Only update while the status still matches the value that was validated.
+  let update = supabaseAdmin
     .from('orders')
     .update(updatePayload)
-    .eq('id', orderId);
-  if (isImmediate) updateQuery = updateQuery.eq('status', fromStatus);
+    .eq('id', orderId)
+    .eq('status', fromStatus);
 
-  const { data: updated, error: updateError } = isImmediate
-    ? await updateQuery.select().maybeSingle()
-    : await updateQuery.select().single();
+  if (options.requireNoShipment) {
+    update = update
+      .is('speedy_waybill_id', null)
+      .or(`speedy_shipment_started_at.is.null,speedy_shipment_started_at.lt."${staleReservationBefore()}"`);
+  }
 
+  const { data: updated, error: updateError } = await update.select().maybeSingle();
   if (updateError) {
     const message = updateError.message ?? '';
     if (message.includes('ORDER_CANCELLED')) {
@@ -421,10 +424,7 @@ export async function updateOrderStatus(
     throw new Error('Failed to update order status.');
   }
   if (!updated) {
-    // Conditional update matched no row: the status changed since it was read
-    if (isImmediate) throw new OrderStatusConflictError(ORDER_STATUS_CHANGED_MESSAGE);
-    console.error('Error updating order status: no row updated');
-    throw new Error('Failed to update order status.');
+    throw new OrderStatusConflictError(ORDER_STATUS_CHANGED_MESSAGE);
   }
 
   // 3. Record status transition in history
@@ -446,6 +446,40 @@ export async function updateOrderStatus(
   }
 
   return updated;
+}
+
+/**
+ * Atomically update an order status and its history row, optionally requiring
+ * the status observed by the caller and the absence of an active shipment.
+ */
+export async function transitionOrderStatus(params: {
+  orderId: string;
+  newStatus: OrderStatus;
+  changedBy: string | null;
+  notes: string | null;
+  expectedStatus: OrderStatus;
+  requireNoShipment?: boolean;
+}): Promise<OrderRow> {
+  const { data, error } = await supabaseAdmin.rpc('transition_order_status', {
+    p_order_id: params.orderId,
+    p_new_status: params.newStatus,
+    p_changed_by: params.changedBy,
+    p_notes: params.notes,
+    p_expected_status: params.expectedStatus,
+    p_require_no_shipment: params.requireNoShipment ?? false,
+  });
+
+  if (error) {
+    console.error('Error updating order status:', error);
+    throw new Error('Failed to update order status.');
+  }
+
+  const updated = data?.[0];
+  if (!updated) {
+    throw new OrderStatusConflictError();
+  }
+
+  return updated as OrderRow;
 }
 
 /**
@@ -635,17 +669,24 @@ export const getOrderByNumber = cache(
 
 /**
  * Get an order by order number + email combo for guest order tracking.
- * Case-insensitive email comparison. NOT cached - security-sensitive operation.
+ * The email must match exactly, ignoring letter case and surrounding
+ * whitespace: `%`, `_` and `*` in the input are not wildcards.
+ * NOT cached - security-sensitive operation.
  */
 export async function getOrderByNumberAndEmail(
   orderNumber: string,
   email: string,
 ): Promise<OrderRow | null> {
+  const trimmedEmail = email.trim();
+  if (!trimmedEmail) {
+    return null;
+  }
+
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select('*')
     .eq('order_number', orderNumber)
-    .ilike('customer_email', email)
+    .ilike('customer_email', toExactIlikePattern(trimmedEmail))
     .single();
 
   if (error) {
@@ -653,6 +694,12 @@ export async function getOrderByNumberAndEmail(
       return null;
     }
     console.error('Error fetching order by number and email:', error);
+    return null;
+  }
+
+  // `*` is mapped to a one-character wildcard in the pattern, so only then
+  // compare exactly; otherwise the database's case-insensitive match decides.
+  if (trimmedEmail.includes('*') && !equalsIgnoreCase(data.customer_email, trimmedEmail)) {
     return null;
   }
 

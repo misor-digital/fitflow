@@ -5,6 +5,7 @@ import { ORDER_STATUS_LABELS } from '@/lib/order/format';
 import { IMMEDIATE_SCOPE, isImmediateOrderType } from '@/lib/order/immediate';
 import { OrdersTable } from '@/components/admin/OrdersTable';
 import { AdminHelpLink } from '@/components/admin/AdminHelpLink';
+import { getUnreviewedChangesByOrders, getUnreviewedOrderChangeCounts } from '@/lib/data/order-changes';
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import type { OrderStatus } from '@/lib/supabase/types';
@@ -84,7 +85,12 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
   const shippedOrderIds = orders
     .filter(o => o.status === 'shipped')
     .map(o => o.id);
-  const reminderCounts = await getReminderCountsByOrders(shippedOrderIds);
+  const [reminderCounts, unreviewedChanges, changeCounts] = await Promise.all([
+    getReminderCountsByOrders(shippedOrderIds),
+    getUnreviewedChangesByOrders(orders.map(o => o.id)),
+    getUnreviewedOrderChangeCounts(),
+  ]);
+  const unreviewedTotal = changeCounts.cancellations + changeCounts.other;
 
   // Pick lists of the immediate orders on this page: items and edition names, one query each
   const immediateOrders = orders.filter((o) => isImmediateOrderType(o.order_type));
@@ -130,12 +136,24 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
             {totalAll}
           </span>
         </div>
-        <Link
-          href="/admin/orders/legacy"
-          className="text-sm text-[var(--color-brand-navy)] border border-[var(--color-brand-navy)] px-4 py-2 rounded-lg hover:bg-[var(--color-brand-navy)] hover:text-white transition-colors"
-        >
-          Стари предварителни поръчки →
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href="/admin/orders/changes"
+            className={`text-sm px-4 py-2 rounded-lg border transition-colors ${
+              changeCounts.cancellations > 0
+                ? 'border-red-500 text-red-600 hover:bg-red-50'
+                : 'border-[var(--color-brand-navy)] text-[var(--color-brand-navy)] hover:bg-[var(--color-brand-navy)] hover:text-white'
+            }`}
+          >
+            Промени от клиенти{unreviewedTotal > 0 ? ` (${unreviewedTotal})` : ''}
+          </Link>
+          <Link
+            href="/admin/orders/legacy"
+            className="text-sm text-[var(--color-brand-navy)] border border-[var(--color-brand-navy)] px-4 py-2 rounded-lg hover:bg-[var(--color-brand-navy)] hover:text-white transition-colors"
+          >
+            Стари предварителни поръчки →
+          </Link>
+        </div>
       </div>
 
       {/* Filters */}
@@ -241,6 +259,7 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
             orderItems={orderItems}
             editionNames={editionNames}
             canAssignItems={canAssignItems}
+            unreviewedChanges={unreviewedChanges}
             cycleOptions={cycleOptions}
             activeCycleId={activeCycleId}
             defaultCycleId={defaultCycleId}

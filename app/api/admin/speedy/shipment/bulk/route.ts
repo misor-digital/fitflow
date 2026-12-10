@@ -7,6 +7,7 @@ import { createWaybillForOrder, SpeedyApiError } from '@/lib/delivery/speedy';
 import { bgnToEur } from '@/lib/delivery/speedy/config';
 import { isValidYmd, todaySofia } from '@/lib/delivery/speedy/dates';
 import { toOrderForShipment } from '@/lib/delivery/speedy/shipments';
+import { reserveOrderForShipment, releaseShipmentReservation } from '@/lib/delivery/speedy/reservation';
 import type { OrderRow, SpeedySenderMode } from '@/lib/supabase/types';
 
 interface BulkResultItem {
@@ -100,16 +101,29 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const results: BulkResultItem[] = [];
     let created = 0;
     let failed = 0;
+    let skipped = 0;
 
-    // Staff-pick boxes whose items were not assigned yet are not sent: counted as
-    // failed with the reason, the others proceed
-    const staffPickIds = (orders as OrderRow[])
-      .filter((o) => o.order_type === 'immediate-staff-pick')
-      .map((o) => o.id);
-    const assignedIds = await getOrderIdsWithItems(staffPickIds);
+    for (const listed of orders as OrderRow[]) {
+      // Reserve each order just before its Speedy call, and build the waybill
+      // from the reserved (current) data.
+      const reservation = await reserveOrderForShipment(listed.id).catch(() => null);
+      if (!reservation) {
+        results.push({
+          orderId: listed.id,
+          orderNumber: listed.order_number,
+          status: 'skipped',
+          error: 'Товарителница за поръчката вече се създава, или поръчката е отказана.',
+        });
+        skipped++;
+        continue;
+      }
+      const order = reservation.order;
 
-    for (const order of orders as OrderRow[]) {
-      if (order.order_type === 'immediate-staff-pick' && !assignedIds.has(order.id)) {
+      if (
+        order.order_type === 'immediate-staff-pick' &&
+        !(await getOrderIdsWithItems([order.id])).has(order.id)
+      ) {
+        await releaseShipmentReservation(reservation);
         results.push({
           orderId: order.id,
           orderNumber: order.order_number,
@@ -130,7 +144,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           ? bgnToEur(result.actualCost.total)
           : Math.round(result.actualCost.total * 100) / 100;
 
-        // Update order in DB
+        // Update order in DB (ends the reservation)
         const { error: updateError } = await supabaseAdmin
           .from('orders')
           .update({
@@ -140,6 +154,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
             speedy_status: 'created',
             speedy_sender_mode: result.senderMode,
             delivery_fee_actual_eur: actualCostEur,
+            speedy_shipment_started_at: null,
           })
           .eq('id', order.id);
 
@@ -170,6 +185,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         });
         created++;
       } catch (error) {
+        await releaseShipmentReservation(reservation);
         const errorMessage = error instanceof SpeedyApiError
           ? error.message
           : error instanceof Error ? error.message : 'Unknown error';
@@ -188,7 +204,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       total: orders.length,
       created,
       failed,
-      skipped: 0,
+      skipped,
       results,
     });
   } catch (error) {

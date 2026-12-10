@@ -6,12 +6,14 @@ import { Suspense } from 'react';
 import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import Footer from '@/components/Footer';
-import { ORDER_STATUS_COLORS, STATUS_BG_COLORS, formatShippingAddress } from '@/lib/order';
+import { ORDER_STATUS_COLORS, STATUS_BG_COLORS, formatShippingAddress, type OrderPreferenceRow } from '@/lib/order';
+import { OrderPreferencesCard } from '@/components/account/OrderPreferencesCard';
 import type { OrderStatus, ShippingAddressSnapshot } from '@/lib/supabase/types';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateLong } from '@/lib/utils/date';
 import { StatusTimeline } from '@/components/account/StatusTimeline';
 import type { StatusHistoryEntry } from '@/components/account/StatusTimeline';
+import GuestOrderAccess from '@/components/order-manage/GuestOrderAccess';
 
 // ============================================================================
 // Types
@@ -32,6 +34,7 @@ interface TrackingOrder {
   createdAt: string;
   deliveryCycleName: string | null;
   statusHistory: StatusHistoryEntry[];
+  preferences?: OrderPreferenceRow[];
 }
 
 // ============================================================================
@@ -46,6 +49,8 @@ function OrderTrackingContent() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [order, setOrder] = useState<TrackingOrder | null>(null);
+  // Decided at lookup, so the changes panel stays (with its message) after a cancellation.
+  const [canChange, setCanChange] = useState(false);
   const [rateLimited, setRateLimited] = useState(false);
 
   // Pre-fill order number from URL param (email NEVER pre-filled)
@@ -111,6 +116,7 @@ function OrderTrackingContent() {
       }
 
       setOrder(data.order);
+      setCanChange(data.order.status === 'pending' || data.order.status === 'confirmed');
     } catch {
       setError('Възникна грешка. Моля, опитайте отново.');
     } finally {
@@ -200,6 +206,9 @@ function OrderTrackingContent() {
           </dl>
         </div>
 
+        {/* Preferences */}
+        <OrderPreferencesCard rows={order.preferences ?? []} />
+
         {/* Delivery Cycle Info */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">
           <p className="text-sm text-gray-700">
@@ -214,7 +223,7 @@ function OrderTrackingContent() {
           {(order.deliveryMethod === 'speedy_office' || order.deliveryMethod === 'speedy_automat') && (
             <div className="flex items-center gap-2 mb-2">
               <span className="inline-block text-xs px-2 py-0.5 rounded-full font-semibold bg-blue-100 text-blue-700">
-                📦 {order.deliveryMethod === 'speedy_automat' ? 'До автомат на Speedy' : 'До офис на Speedy'}
+                📦 {order.deliveryMethod === 'speedy_automat' ? 'Speedy автомат' : 'Speedy офис'}
               </span>
             </div>
           )}
@@ -222,8 +231,32 @@ function OrderTrackingContent() {
             {addressLines.map((line, i) => (
               <p key={i}>{line}</p>
             ))}
+            {order.shippingAddress.delivery_notes && (
+              <p className="whitespace-pre-line break-words">Бележки за доставка: {order.shippingAddress.delivery_notes}</p>
+            )}
           </div>
         </div>
+
+        {/* Changes (guest: unlocked with a one-time code) */}
+        {canChange && (
+          <GuestOrderAccess
+            orderNumber={order.orderNumber}
+            email={email.trim()}
+            onChanged={(view) =>
+              setOrder((prev) => prev && {
+                ...prev,
+                status: view.status,
+                statusLabel: view.statusLabel,
+                customerFirstName: view.contact.firstName,
+                customerLastName: view.contact.lastName,
+                shippingAddress: view.delivery.address,
+                deliveryMethod: view.delivery.method,
+                deliveryFeeEur: view.delivery.feeEur,
+                preferences: view.preferenceRows,
+              })
+            }
+          />
+        )}
 
         {/* Status Timeline */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">

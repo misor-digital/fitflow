@@ -52,7 +52,19 @@ export default function AdminCustomerPanel({
     };
   }, []);
 
+  // Lookups are answered out of order or after the panel is gone (staff can
+  // press "Напред" with a customer already linked, before the lookup that
+  // starts on mount returns). Only the latest lookup of a mounted panel counts.
+  const lookups = useRef({ latest: 0 });
+  useEffect(() => {
+    const state = lookups.current;
+    return () => {
+      state.latest++;
+    };
+  }, []);
+
   const lookupCustomer = useCallback(async (emailToCheck: string) => {
+    const thisLookup = ++lookups.current.latest;
     const checkout = checkoutToken();
     setStatus('checking');
     try {
@@ -61,23 +73,27 @@ export default function AdminCustomerPanel({
       );
       const data = await res.json();
       // The admin may have left this checkout meanwhile: nothing of the lookup may reach another one
-      if (!isStillThisCheckout(mountedRef, checkout)) return;
+      if (thisLookup !== lookups.current.latest || !isStillThisCheckout(mountedRef, checkout)) return;
       if (data.exists) {
         setUserId(data.userId);
         setStatus('exists');
-        useOrderStore.getState().setOnBehalfOfUserId(data.userId);
-        // Keep the order store's contact info in sync with the customer
-        useOrderStore.getState().setContactInfo(
+        const order = useOrderStore.getState();
+        order.setOnBehalfOfUserId(data.userId);
+        // Keep the order store's contact info in sync with the customer. The
+        // phone is not part of this panel: the stored one (the delivery
+        // phone) stays, so that linking the same customer again changes nothing.
+        order.setContactInfo(
           firstName.trim(),
           lastName.trim(),
           emailToCheck.trim().toLowerCase(),
-          '',
+          order.phone,
         );
       } else {
         setStatus('ready');
       }
     } catch {
-      if (mountedRef.current) setStatus('ready'); // Lookup failed, allow manual creation
+      if (thisLookup !== lookups.current.latest || !mountedRef.current) return;
+      setStatus('ready'); // Lookup failed, allow manual creation
     }
 }, [firstName, lastName]);
 

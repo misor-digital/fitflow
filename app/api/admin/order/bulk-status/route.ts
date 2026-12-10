@@ -10,6 +10,8 @@ import {
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
 import type { OrderStatus } from '@/lib/supabase/types';
 import { isValidTransition, isImmediateOrderType, ALLOWED_TRANSITIONS } from '@/lib/order';
+import { cancelOrder } from '@/lib/order-edit/cancel';
+import { staffAuthor } from '@/lib/order-edit/service';
 
 // ============================================================================
 // PATCH /api/admin/order/bulk-status - Bulk update order statuses
@@ -68,15 +70,25 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
           continue;
         }
 
+        if (newStatus === 'cancelled') {
+          const result = await cancelOrder({ order, author: staffAuthor(session), notes: notes || null });
+          results.push(
+            result.ok
+              ? { id: orderId, success: true }
+              : { id: orderId, success: false, error: result.error, status: result.status },
+          );
+          continue;
+        }
+
         await updateOrderStatus(orderId, newStatus, session.userId, notes || null, order.status);
         results.push({ id: orderId, success: true });
       } catch (err) {
-        // The order's state refuses the change: report it per order, with status 409
-        if (err instanceof OrderStatusConflictError) {
-          results.push({ id: orderId, success: false, error: err.message, status: 409 });
-        } else {
-          results.push({ id: orderId, success: false, error: 'Грешка при обновяване.' });
-        }
+        results.push({
+          id: orderId,
+          success: false,
+          error: err instanceof OrderStatusConflictError ? err.message : 'Грешка при обновяване.',
+          ...(err instanceof OrderStatusConflictError ? { status: 409 } : {}),
+        });
       }
     }
 
