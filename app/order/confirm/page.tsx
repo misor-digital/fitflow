@@ -13,6 +13,8 @@ import { CutoffCountdown } from '@/components/CutoffCountdown';
 import type { Metadata } from 'next';
 import type { CatalogData, BoxType } from '@/lib/catalog';
 
+export const dynamic = 'force-dynamic';
+
 export const metadata: Metadata = {
   title: 'Потвърждение на поръчка | FitFlow',
   description: 'Прегледай и потвърди своята FitFlow поръчка',

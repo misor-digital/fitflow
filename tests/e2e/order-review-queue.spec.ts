@@ -81,8 +81,14 @@ test.describe('staff review of customer changes', () => {
 
     for (const [order, badge] of [[cancelled, 'Отказана от клиента'], [changed, 'Промени от клиента: 1']] as const) {
       await page.getByPlaceholder('Търси по номер, имейл, име...').fill(order.orderNumber);
-      await page.getByRole('button', { name: 'Търси' }).click();
+      const searchResults = page.waitForURL((url) =>
+        url.pathname === '/admin/orders' && url.searchParams.get('search') === order.orderNumber);
+      await Promise.all([
+        searchResults,
+        page.getByRole('button', { name: 'Търси' }).click(),
+      ]);
       const row = page.locator('tbody tr').filter({ hasText: order.orderNumber });
+      await expect(row).toHaveCount(1);
       await expect(row.getByText(badge)).toBeVisible();
     }
   });

@@ -1799,6 +1799,17 @@ export interface Database {
         Args: { delay_days: number };
         Returns: { order_id: string; reminder_count: number; last_sent_at: string | null }[];
       };
+      transition_order_status: {
+        Args: {
+          p_order_id: string;
+          p_new_status: OrderStatus;
+          p_changed_by: string | null;
+          p_notes: string | null;
+          p_expected_status: OrderStatus | null;
+          p_require_no_shipment: boolean;
+        };
+        Returns: ToRecord<OrderRow>[];
+      };
       apply_order_change: {
         Args: {
           p_order_id: string;

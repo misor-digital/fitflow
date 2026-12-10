@@ -358,9 +358,15 @@ async function signInInline(page: Page, email: string) {
   await page.getByRole('button', { name: 'Вече имам акаунт', exact: true }).click();
   await page.locator('#inline-auth-email').fill(email);
   await page.getByRole('button', { name: 'Изпрати код за потвърждение' }).click();
+  const verifyOtpResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/auth/verify-otp' && response.request().method() === 'POST');
+  const profileResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/auth/profile' && response.request().method() === 'GET');
   for (let i = 0; i < 6; i++) {
     await page.getByRole('textbox', { name: `Цифра ${i + 1} от 6`, exact: true }).fill(otp[i]);
   }
+  expect((await verifyOtpResponse).status()).toBe(200);
+  expect((await profileResponse).status()).toBe(200);
   await expect(page.getByText('Здравейте,', { exact: false })).toBeVisible();
 }
 

@@ -82,9 +82,6 @@ export interface UpdateOrderStatusOptions {
  * The write only succeeds while the order still has the status that was read
  * (and, with `requireNoShipment`, has no waybill); otherwise it throws
  * OrderStatusConflictError and records nothing.
- *
- * The DB auto-trigger has been removed so history entries are managed exclusively
- * here, giving full control over `changed_by` and `notes`.
  */
 export async function updateOrderStatus(
   orderId: string,
@@ -157,6 +154,40 @@ export async function updateOrderStatus(
   }
 
   return updated;
+}
+
+/**
+ * Atomically update an order status and its history row, optionally requiring
+ * the status observed by the caller and the absence of an active shipment.
+ */
+export async function transitionOrderStatus(params: {
+  orderId: string;
+  newStatus: OrderStatus;
+  changedBy: string | null;
+  notes: string | null;
+  expectedStatus: OrderStatus;
+  requireNoShipment?: boolean;
+}): Promise<OrderRow> {
+  const { data, error } = await supabaseAdmin.rpc('transition_order_status', {
+    p_order_id: params.orderId,
+    p_new_status: params.newStatus,
+    p_changed_by: params.changedBy,
+    p_notes: params.notes,
+    p_expected_status: params.expectedStatus,
+    p_require_no_shipment: params.requireNoShipment ?? false,
+  });
+
+  if (error) {
+    console.error('Error updating order status:', error);
+    throw new Error('Failed to update order status.');
+  }
+
+  const updated = data?.[0];
+  if (!updated) {
+    throw new OrderStatusConflictError();
+  }
+
+  return updated as OrderRow;
 }
 
 /**

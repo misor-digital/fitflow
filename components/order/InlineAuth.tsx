@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { createClient } from '@/lib/supabase/browser';
 import { isValidEmail } from '@/lib/catalog';
+import { useAuthStore } from '@/store/authStore';
 import OtpCodeInput from './OtpCodeInput';
 
 function focusFirstDigit() {
@@ -14,7 +15,7 @@ function focusFirstDigit() {
 // ============================================================================
 
 type AuthTab = 'register' | 'login';
-type AuthPhase = 'form' | 'otp' | 'done';
+type AuthPhase = 'form' | 'otp' | 'syncing' | 'done';
 
 interface InlineAuthProps {
   onAuthenticated: () => void;
@@ -28,6 +29,9 @@ interface InlineAuthProps {
 export default function InlineAuth({ onAuthenticated, onBack }: InlineAuthProps) {
   const [tab, setTab] = useState<AuthTab>('register');
   const [phase, setPhase] = useState<AuthPhase>('form');
+  const authUser = useAuthStore((state) => state.user);
+  const authLoading = useAuthStore((state) => state.isLoading);
+  const setAuthLoading = useAuthStore((state) => state.setLoading);
 
   // Form fields
   const [firstName, setFirstName] = useState('');
@@ -59,6 +63,19 @@ export default function InlineAuth({ onAuthenticated, onBack }: InlineAuthProps)
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
   }, [phase, expiresAt]);
+
+  useEffect(() => {
+    if (phase !== 'syncing') return;
+
+    if (authUser?.email.toLowerCase() === email.trim().toLowerCase()) {
+      setPhase('done');
+      onAuthenticated();
+    } else if (!authLoading) {
+      setPhase('otp');
+      setOtpDigits(['', '', '', '', '', '']);
+      setError('Не успяхме да заредим профила. Моля, опитайте да влезете отново.');
+    }
+  }, [phase, authUser, authLoading, email, onAuthenticated]);
 
   // ------------------------------------------------------------------
   // Tab switching resets to form phase
@@ -125,6 +142,7 @@ export default function InlineAuth({ onAuthenticated, onBack }: InlineAuthProps)
   // ------------------------------------------------------------------
   const handleVerifyOtp = useCallback(
     async (code: string) => {
+      let waitingForProfile = false;
       setError(null);
       setVerifying(true);
 
@@ -152,27 +170,31 @@ export default function InlineAuth({ onAuthenticated, onBack }: InlineAuthProps)
 
         // Establish browser session via Supabase client
         const supabase = createClient();
+        setAuthLoading(true);
+        waitingForProfile = true;
         const { error: authError } = await supabase.auth.verifyOtp({
           token_hash: data.tokenHash,
           type: 'magiclink',
         });
 
         if (authError) {
+          setAuthLoading(false);
+          waitingForProfile = false;
           console.error('[InlineAuth] verifyOtp failed:', authError);
           setError('Грешка при влизане. Моля, опитайте отново.');
           return;
         }
 
-        // Session established — AuthProvider will pick up the change
-        setPhase('done');
-        setTimeout(() => onAuthenticated(), 400);
-      } catch {
+        setPhase('syncing');
+      } catch (error) {
+        if (waitingForProfile) setAuthLoading(false);
+        console.error('[InlineAuth] Authentication failed:', error);
         setError('Възникна грешка. Моля, опитайте по-късно.');
       } finally {
         setVerifying(false);
       }
     },
-    [email, firstName, lastName, tab, onAuthenticated],
+    [email, firstName, lastName, tab, setAuthLoading],
   );
 
   // ------------------------------------------------------------------
@@ -199,6 +221,17 @@ export default function InlineAuth({ onAuthenticated, onBack }: InlineAuthProps)
         <p className="text-sm text-gray-600">
           {tab === 'register' ? 'Акаунтът е създаден.' : 'Влязохте успешно.'}
         </p>
+      </div>
+    );
+  }
+
+  if (phase === 'syncing') {
+    return (
+      <div role="status" className="bg-white rounded-xl sm:rounded-2xl p-6 sm:p-8 shadow-lg text-center">
+        <span className="inline-flex items-center gap-2 text-sm text-gray-600">
+          <span className="animate-spin h-4 w-4 border-2 border-gray-400 border-t-transparent rounded-full" />
+          Влизане в акаунта...
+        </span>
       </div>
     );
   }

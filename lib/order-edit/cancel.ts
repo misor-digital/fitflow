@@ -2,17 +2,15 @@
  * Cancelling an order: by the customer, an unlocked guest, or staff.
  *
  * The status changes only while the order still has the status that was read
- * and no waybill exists or is being created. Then, never blocking the
- * cancellation: the change is recorded, the promo code use is released (once,
- * because only one request can move the order to the terminal "cancelled"
- * status), the orders cache is refreshed and the emails are sent.
+ * and no waybill exists or is being created. The status and status history are
+ * committed together before the promo use is released and emails are sent.
  */
 
 import 'server-only';
 
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { decrementPromoCodeUsage } from '@/lib/data/promo';
-import { OrderStatusConflictError, updateOrderStatus } from '@/lib/data/orders';
+import { OrderStatusConflictError, transitionOrderStatus } from '@/lib/data/orders';
 import { recordOrderChanges } from '@/lib/data/order-changes';
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
 import { resolveEmailLabelsSafe } from '@/lib/email/labels';
@@ -74,13 +72,14 @@ export async function cancelOrder(
 
   let cancelled: OrderRow;
   try {
-    cancelled = await updateOrderStatus(
-      order.id,
-      'cancelled',
-      author.type === 'guest' ? null : author.userId,
-      note,
-      { requireNoShipment: true },
-    );
+    cancelled = await transitionOrderStatus({
+      orderId: order.id,
+      newStatus: 'cancelled',
+      changedBy: author.type === 'guest' ? null : author.userId,
+      notes: note,
+      expectedStatus: order.status,
+      requireNoShipment: true,
+    });
   } catch (err) {
     if (!(err instanceof OrderStatusConflictError)) throw err;
     const current = await readOrder(order.id);
