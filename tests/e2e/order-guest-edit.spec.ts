@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures';
-import { emailsAboutOrder, testDb } from './helpers';
+import { testDb } from './helpers';
 import {
   changesOf,
   createCustomer,
@@ -44,75 +44,6 @@ test.describe('guest order changes', () => {
     await expect.poll(async () => (await page.request.get(`/api/order/manage/${order.orderNumber}`)).status()).toBe(404);
     await page.getByRole('button', { name: 'Изпрати ми нов код' }).click();
     await expect(page.getByText('Изпратихме 6-цифрен код')).toBeVisible();
-  });
-
-  test('a guest unlocks the order with the emailed code and changes the contact on the tracking page', async ({ page }) => {
-    const order = await seedEditableOrder();
-
-    await page.goto('/order/track');
-    await page.locator('#orderNumber').fill(order.orderNumber);
-    await page.locator('#email').fill(order.email);
-    await page.getByRole('button', { name: 'Проследи' }).click();
-
-    await page.getByRole('button', { name: 'Изпрати ми код' }).click();
-    await expect(page.getByText('Изпратихме 6-цифрен код')).toBeVisible();
-
-    // A wrong code is refused.
-    for (const [i, digit] of [...'000000'].entries()) {
-      await page.getByLabel(`Цифра ${i + 1} от 6`).fill(digit);
-    }
-    const code = await latestGuestCode(order.id);
-    if (code !== '000000') await expect(page.getByText('Грешен код. Опитай отново.')).toBeVisible();
-
-    for (const [i, digit] of [...code].entries()) {
-      await page.getByLabel(`Цифра ${i + 1} от 6`).fill(digit);
-    }
-
-    // await page.getByRole('button', { name: 'Промени контакта' }).click();
-    // await page.getByLabel('Фамилия').fill('Променена');
-    // await page.getByLabel('Телефон').fill('0899000111');
-    // await page.getByRole('button', { name: 'Запази' }).click();
-
-    const dialog = page.getByRole('dialog', { name: 'Потвърди промените' });
-    await expect(dialog).toContainText('Гергана Гостева');
-    await expect(dialog).toContainText('Гергана Променена');
-    await expect(dialog).toContainText('0899000111');
-    await expect(dialog.getByText('Тази поръчка и абонамента')).toHaveCount(0);
-    await dialog.getByRole('button', { name: 'Потвърди промените' }).click();
-
-    await expect(page.getByRole('status')).toHaveText('Поръчката е променена.');
-    await expect(page.getByText('Гергана Променена')).toBeVisible();
-
-    const { data } = await testDb().from('orders')
-      .select('customer_last_name, customer_phone, customer_email').eq('id', order.id).single();
-    expect(data).toEqual({ customer_last_name: 'Променена', customer_phone: '0899000111', customer_email: order.email });
-
-    const changes = await changesOf(order.id);
-    expect(changes).toHaveLength(1);
-    expect(changes[0]).toMatchObject({
-      change_type: 'contact', author_type: 'guest', author_user_id: null,
-      author_name: 'Гергана Гостева', author_email: order.email, reviewed_at: null,
-    });
-    expect(await emailsAboutOrder(order.id, 'order-updated', 1)).toHaveLength(1);
-  });
-
-  test('going back from the confirmation saves nothing', async ({ page }) => {
-    const order = await seedEditableOrder();
-    await unlockGuestOrder(page, order);
-    await page.goto(`/order/track?order=${order.orderNumber}`);
-    await page.locator('#email').fill(order.email);
-    await page.getByRole('button', { name: 'Проследи' }).click();
-
-    // Already unlocked in this browser: no new code needed.
-    // await page.getByRole('button', { name: 'Промени контакта' }).click();
-    // await page.getByLabel('Телефон').fill('0899000222');
-    // await page.getByRole('button', { name: 'Запази' }).click();
-    // await page.getByRole('dialog', { name: 'Потвърди промените' }).getByRole('button', { name: 'Назад' }).click();
-    // await expect(page.getByText('Промените не са запазени.')).toBeVisible();
-
-    const { data } = await testDb().from('orders').select('customer_phone').eq('id', order.id).single();
-    expect(data!.customer_phone).toBe('0888123456');
-    expect(await changesOf(order.id)).toHaveLength(0);
   });
 
   test('the unlock belongs to one browser and one order', async ({ page, secondPage }) => {

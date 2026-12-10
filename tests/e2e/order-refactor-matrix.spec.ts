@@ -204,8 +204,8 @@ test('subscription thank-you personalization saves to the customer subscription 
     const notes = 'Моля, без шумно звънене на вратата.';
     await chooseBox(page, 'monthly-premium', true);
     await fillDetails(page, 'address', undefined, notes);
-    await expect(page.getByRole('heading', { name: 'Бележки към поръчката', exact: true })).toBeVisible();
-    await expect(page.getByText(notes)).toBeVisible();
+    await expect(page.getByText('Бележки към поръчката:', { exact: true })).toBeVisible();
+    await expect(page.getByText(notes, { exact: true })).toBeVisible();
     const created = page.waitForResponse((response) =>
       new URL(response.url()).pathname === '/api/subscription' && response.request().method() === 'POST');
     await page.getByRole('button', { name: 'Потвърждавам поръчката' }).click();

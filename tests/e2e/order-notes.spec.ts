@@ -9,16 +9,15 @@ const NOTES_LABEL = 'Бележки към поръчката';
 
 /** The notes subsection within "Данни за поръчката" on the review page. */
 function reviewNotesHeading(page: Page) {
-  return page.getByRole('heading', { level: 4, name: NOTES_LABEL, exact: true });
+  return page.getByRole('heading', { level: 4, name: `${NOTES_LABEL}:`, exact: true });
 }
 
 test('a guest order keeps the typed notes without counting as personalization', async ({ page }) => {
   const email = `notes.${randomUUID()}@fitflow.test`;
   await fillOneTimeOrder(page, { guestEmail: email, notes: NOTES });
 
-  const card = page.locator('div.shadow-lg').filter({ has: page.getByRole('heading', { name: 'Данни за поръчката', exact: true }) }).last();
-  await expect(card).toContainText(NOTES);
-  await expect(card.getByRole('heading', { level: 4, name: NOTES_LABEL, exact: true })).toBeVisible();
+  await expect(page.getByText(`${NOTES_LABEL}:`, { exact: true })).toBeVisible();
+  await expect(page.getByText(NOTES, { exact: true })).toBeVisible();
   // Notes are inside the order-data section, before delivery details.
   const headings = await page.getByRole('heading', { level: 3 }).allInnerTexts();
   expect(headings.indexOf('Данни за поръчката')).toBeGreaterThan(-1);
@@ -86,8 +85,8 @@ test('notes survive a reload and a change after review has to be confirmed again
   await expect(field(page, NOTES_LABEL)).toHaveValue(`${NOTES} Нова бележка.`);
   await page.getByRole('button', { name: 'Напред', exact: true }).click();
   await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
-  await expect(page.locator('div.shadow-lg').filter({ has: reviewNotesHeading(page) }).last())
-    .toContainText(`${NOTES} Нова бележка.`);
+  await expect(page.getByText(`${NOTES_LABEL}:`, { exact: true })).toBeVisible();
+  await expect(page.getByText(`${NOTES} Нова бележка.`, { exact: true })).toBeVisible();
 });
 
 test('the notes field stops at 500 characters, shows a counter and the order keeps all 500', async ({ page }) => {
@@ -164,7 +163,8 @@ test('a customer with a saved address can add notes', async ({ page }) => {
   await expect(field(page, NOTES_LABEL)).toBeVisible();
   await field(page, NOTES_LABEL).fill(NOTES);
   await page.getByRole('button', { name: 'Напред', exact: true }).click();
-  await expect(page.locator('div.shadow-lg').filter({ has: reviewNotesHeading(page) }).last()).toContainText(NOTES);
+  await expect(page.getByText(`${NOTES_LABEL}:`, { exact: true })).toBeVisible();
+  await expect(page.getByText(NOTES, { exact: true })).toBeVisible();
   const number = await confirmOrder(page);
   const { data: order } = await testDb().from('orders')
     .select('additional_notes,wants_personalization').eq('order_number', number).single();
