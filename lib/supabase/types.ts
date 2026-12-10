@@ -792,6 +792,7 @@ export interface EditionRow {
   name: string;
   intro: string | null;
   is_active: boolean;
+  archived_at: string | null;
   modes: EditionMode[];
   tiers: EditionTier[];
   /** Arrival deadline in Bulgarian working days */
@@ -2329,6 +2330,15 @@ export interface Database {
           p_expected_updated_at?: string | null;
         };
         /** The edition as JSON (see get_editions_full), read under the edition row lock */
+        Returns: unknown;
+      };
+      set_edition_archived: {
+        Args: {
+          p_id: string;
+          p_archived: boolean;
+          p_expected_updated_at?: string | null;
+        };
+        /** The edition as JSON after archiving or restoring under the edition row lock */
         Returns: unknown;
       };
       get_editions_full: {

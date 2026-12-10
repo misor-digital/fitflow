@@ -79,6 +79,9 @@ function dbError(context: string, error: unknown): EditionError {
   if (message.includes('STALE_EDITION')) {
     return new EditionError('CONFLICT', STALE_MESSAGE);
   }
+  if (message.includes('EDITION_ARCHIVED')) {
+    return new EditionError('CONFLICT', 'Първо възстановете архивираната специална кутия.');
+  }
   // A version timestamp the database cannot read (the API checks it first; this is the fallback)
   if (code === '22007' || code === '22008') {
     return validation('Невалидна версия на специалната кутия. Презаредете страницата.');
@@ -202,9 +205,12 @@ async function readEditions(filter: { id?: string; slug?: string }): Promise<Edi
   return (Array.isArray(data) ? data : []) as Edition[];
 }
 
-/** All editions (active or not), by display order then name. */
-export async function listEditions(): Promise<Edition[]> {
-  return readEditions({});
+/** Editions by display order then name; omit `archived` to include both groups. */
+export async function listEditions(options: { archived?: boolean } = {}): Promise<Edition[]> {
+  const editions = await readEditions({});
+  return options.archived === undefined
+    ? editions
+    : editions.filter((edition) => (edition.archived_at !== null) === options.archived);
 }
 
 export async function getEditionById(id: string): Promise<Edition | null> {
@@ -537,6 +543,22 @@ export async function setEditionActive(
     p_expected_updated_at: options.expectedUpdatedAt ?? null,
   });
   if (error) throw dbError('switching edition', error);
+
+  return committedEdition(data);
+}
+
+/** Archive or restore an edition; archiving also deactivates it and releases active reservations. */
+export async function setEditionArchived(
+  id: string,
+  archived: boolean,
+  options: { expectedUpdatedAt?: string | null } = {},
+): Promise<Edition> {
+  const { data, error } = await supabaseAdmin.rpc('set_edition_archived', {
+    p_id: id,
+    p_archived: archived,
+    p_expected_updated_at: options.expectedUpdatedAt ?? null,
+  });
+  if (error) throw dbError(archived ? 'archiving edition' : 'restoring edition', error);
 
   return committedEdition(data);
 }

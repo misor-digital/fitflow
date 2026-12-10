@@ -63,6 +63,79 @@ test.describe('editions admin', () => {
     await expect(page.getByRole('group', { name: 'Съдържание – Премиум' }).getByTestId('slot-row')).toHaveCount(4);
   });
 
+  test('archiving hides an edition, releases its reservations, and restores it inactive', async ({ page }) => {
+    const unique = uniqueSuffix();
+    const slug = `test-archive-${unique}`;
+    const name = `Тест архив ${unique}`;
+    const categoryId = await createCategory(`Тест категория архив ${unique}`);
+
+    try {
+      await login(page, staff.email);
+      const created = await page.request.post('/api/admin/editions', {
+        data: {
+          slug,
+          name,
+          is_active: true,
+          modes: ['self_pick'],
+          tiers: ['standard'],
+          slots: [{ tier: 'standard', category_id: categoryId, quantity: 1 }],
+        },
+      });
+      expect(created.status()).toBe(201);
+      const edition = (await created.json()).edition;
+
+      const { error: reservationError } = await db.from('inventory_reservations').insert({
+        token: `archive-test-${unique}`,
+        edition_id: edition.id,
+        tier: 'standard',
+        edition_slots: [],
+        status: 'active',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+      expect(reservationError).toBeNull();
+
+      page.on('dialog', (dialog) => dialog.accept());
+      await page.goto('/admin/editions');
+      const row = page.getByRole('row').filter({ hasText: name });
+      await row.getByRole('button', { name: 'Архивирай' }).click();
+      await expect(row).toHaveCount(0);
+
+      const { data: archived } = await db
+        .from('editions')
+        .select('is_active, archived_at')
+        .eq('id', edition.id)
+        .single();
+      expect(archived?.is_active).toBe(false);
+      expect(archived?.archived_at).not.toBeNull();
+
+      const { data: reservation } = await db
+        .from('inventory_reservations')
+        .select('status')
+        .eq('edition_id', edition.id)
+        .single();
+      expect(reservation?.status).toBe('released');
+      expect((await page.request.get(`/api/editions/${slug}`)).status()).toBe(404);
+
+      await page.getByRole('link', { name: 'Към архива' }).click();
+      const archivedRow = page.getByRole('row').filter({ hasText: name });
+      await expect(archivedRow.getByText('Архивирана')).toBeVisible();
+      await archivedRow.getByRole('button', { name: 'Възстанови' }).click();
+      await expect(archivedRow).toHaveCount(0);
+
+      await page.getByRole('link', { name: 'Към списъка' }).click();
+      const restoredRow = page.getByRole('row').filter({ hasText: name });
+      await expect(restoredRow.getByText('Неактивна')).toBeVisible();
+      const { data: restored } = await db
+        .from('editions')
+        .select('is_active, archived_at')
+        .eq('id', edition.id)
+        .single();
+      expect(restored).toEqual({ is_active: false, archived_at: null });
+    } finally {
+      await cleanUp([slug], [categoryId]);
+    }
+  });
+
   test('a warehouse account does not see the editions pages and is refused by the API', async ({ page }) => {
     const email = `editions.warehouse.${uniqueSuffix()}@fitflow.test`;
     const { data: created, error } = await db.auth.admin.createUser({

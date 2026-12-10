@@ -260,6 +260,7 @@ export {
   createEdition,
   updateEdition,
   setEditionActive,
+  setEditionArchived,
   listProductChoices,
   type EditionErrorCode,
   type EditionProductChoice,

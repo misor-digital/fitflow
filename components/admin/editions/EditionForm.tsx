@@ -41,6 +41,7 @@ export interface EditionFormEdition {
   name: string;
   intro: string | null;
   is_active: boolean;
+  archived_at: string | null;
   modes: EditionMode[];
   tiers: EditionTier[];
   delivery_working_days: number;
@@ -492,9 +493,17 @@ export default function EditionForm({ edition, categories, products, prices }: E
       </div>
 
       <label className="flex items-center gap-2 text-sm text-gray-700">
-        <input type="checkbox" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={isActive}
+          disabled={edition?.archived_at !== null && edition?.archived_at !== undefined}
+          onChange={(e) => setIsActive(e.target.checked)}
+        />
         Активна
       </label>
+      {edition?.archived_at && (
+        <p className="text-xs text-gray-500">Възстановете кутията от архива, за да я активирате.</p>
+      )}
 
       {saved && <p className="text-sm text-green-600">Запазено.</p>}
 

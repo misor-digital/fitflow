@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import EditionActiveToggle from '@/components/admin/editions/EditionActiveToggle';
+import EditionArchiveAction from '@/components/admin/editions/EditionArchiveAction';
 import { PRIMARY_BUTTON_CLASS } from '@/components/admin/inventory/shared';
 import { listEditions } from '@/lib/data/editions';
 import { EDITION_PRESET_LABELS } from '@/lib/editions/presets';
@@ -13,23 +14,41 @@ export const metadata: Metadata = {
 
 const HEADER_CLASS = 'px-4 py-3 text-xs font-medium text-gray-500 uppercase';
 
-export default async function EditionsPage() {
+interface EditionsPageProps {
+  searchParams: Promise<{ archived?: string }>;
+}
+
+export default async function EditionsPage({ searchParams }: EditionsPageProps) {
   await requireEditionAccess();
 
-  const editions = await listEditions();
+  const { archived: archivedParam } = await searchParams;
+  const archived = archivedParam === '1';
+  const editions = await listEditions({ archived });
 
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-bold text-[var(--color-brand-navy)]">Специални кутии</h1>
-        <Link href="/admin/editions/new" className={PRIMARY_BUTTON_CLASS}>
-          + Нова специална кутия
-        </Link>
+        <div>
+          <h1 className="text-2xl font-bold text-[var(--color-brand-navy)]">
+            {archived ? 'Архивирани специални кутии' : 'Специални кутии'}
+          </h1>
+          <Link
+            href={archived ? '/admin/editions' : '/admin/editions?archived=1'}
+            className="mt-1 inline-block text-sm text-gray-500 underline hover:text-gray-700"
+          >
+            {archived ? 'Към списъка' : 'Към архива'}
+          </Link>
+        </div>
+        {!archived && (
+          <Link href="/admin/editions/new" className={PRIMARY_BUTTON_CLASS}>
+            + Нова специална кутия
+          </Link>
+        )}
       </div>
 
       {editions.length === 0 ? (
         <div className="bg-white rounded-xl shadow-sm p-12 text-center text-gray-500">
-          Все още няма специални кутии.
+          {archived ? 'В архива няма специални кутии.' : 'Все още няма специални кутии.'}
         </div>
       ) : (
         <div className="bg-white rounded-xl shadow-sm overflow-hidden">
@@ -73,12 +92,32 @@ export default async function EditionsPage() {
                     </td>
                     <td className="px-4 py-3 text-right text-sm text-gray-700">{edition.sort_order}</td>
                     <td className="px-4 py-3">
-                      <EditionActiveToggle
-                        editionId={edition.id}
-                        editionName={edition.name}
-                        isActive={edition.is_active}
-                        updatedAt={edition.updated_at}
-                      />
+                      {archived ? (
+                        <div className="flex flex-col items-center gap-1">
+                          <span className="text-xs text-gray-500">Архивирана</span>
+                          <EditionArchiveAction
+                            editionId={edition.id}
+                            editionName={edition.name}
+                            archived
+                            updatedAt={edition.updated_at}
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center gap-1">
+                          <EditionActiveToggle
+                            editionId={edition.id}
+                            editionName={edition.name}
+                            isActive={edition.is_active}
+                            updatedAt={edition.updated_at}
+                          />
+                          <EditionArchiveAction
+                            editionId={edition.id}
+                            editionName={edition.name}
+                            archived={false}
+                            updatedAt={edition.updated_at}
+                          />
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}

@@ -47,6 +47,7 @@ export default async function EditEditionPage({ params }: EditEditionPageProps) 
             name: edition.name,
             intro: edition.intro,
             is_active: edition.is_active,
+            archived_at: edition.archived_at,
             modes: edition.modes,
             tiers: edition.tiers,
             delivery_working_days: edition.delivery_working_days,

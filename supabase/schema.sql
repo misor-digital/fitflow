@@ -1639,6 +1639,7 @@ CREATE TABLE editions (
   name TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
   intro TEXT,
   is_active BOOLEAN NOT NULL DEFAULT false,
+  archived_at TIMESTAMPTZ,
   modes TEXT[] NOT NULL CHECK (cardinality(modes) >= 1 AND modes <@ ARRAY['self_pick', 'staff_pick']),
   tiers TEXT[] NOT NULL CHECK (cardinality(tiers) >= 1 AND tiers <@ ARRAY['standard', 'premium']),
   delivery_working_days INTEGER NOT NULL DEFAULT 3 CHECK (delivery_working_days BETWEEN 1 AND 15),
@@ -1649,6 +1650,7 @@ CREATE TABLE editions (
 );
 
 COMMENT ON TABLE editions IS 'Special boxes ("Специални кутии"): one row per box page, shipped on its own (not with a monthly cycle)';
+COMMENT ON COLUMN editions.archived_at IS 'When the edition was archived; archived editions are inactive and unavailable to customers';
 COMMENT ON COLUMN editions.modes IS 'Ways to order: self_pick (Избери сам) and/or staff_pick (Остави избора на нас)';
 COMMENT ON COLUMN editions.tiers IS 'Box tiers offered: standard and/or premium (prices come from onetime-standard / onetime-premium)';
 COMMENT ON COLUMN editions.delivery_working_days IS 'Arrival deadline in Bulgarian working days after the order date';
@@ -1657,6 +1659,26 @@ COMMENT ON COLUMN editions.preset IS 'Style preset name; validated in code again
 CREATE TRIGGER trigger_editions_updated_at
   BEFORE UPDATE ON editions FOR EACH ROW
   EXECUTE FUNCTION update_updated_at_column();
+
+CREATE OR REPLACE FUNCTION prevent_active_archived_edition()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NEW.archived_at IS NOT NULL AND NEW.is_active THEN
+    RAISE EXCEPTION 'EDITION_ARCHIVED';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trigger_editions_prevent_active_when_archived
+  BEFORE INSERT OR UPDATE OF is_active, archived_at ON editions
+  FOR EACH ROW
+  EXECUTE FUNCTION prevent_active_archived_edition();
+
+REVOKE ALL ON FUNCTION prevent_active_archived_edition() FROM PUBLIC, anon, authenticated;
 
 ALTER TABLE editions ENABLE ROW LEVEL SECURITY;
 
@@ -2524,6 +2546,59 @@ COMMENT ON FUNCTION set_edition_active IS 'Switches an edition on or off under t
 
 REVOKE ALL ON FUNCTION set_edition_active(UUID, BOOLEAN, TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION set_edition_active(UUID, BOOLEAN, TIMESTAMPTZ) TO service_role;
+
+CREATE OR REPLACE FUNCTION set_edition_archived(
+  p_id UUID,
+  p_archived BOOLEAN,
+  p_expected_updated_at TIMESTAMPTZ DEFAULT NULL
+) RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_current TIMESTAMPTZ;
+  v_archived_at TIMESTAMPTZ;
+  v_result JSONB;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
+
+  SELECT updated_at, archived_at
+  INTO v_current, v_archived_at
+  FROM editions
+  WHERE id = p_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'EDITION_NOT_FOUND';
+  END IF;
+  IF p_expected_updated_at IS NOT NULL AND v_current <> p_expected_updated_at THEN
+    RAISE EXCEPTION 'STALE_EDITION';
+  END IF;
+
+  IF (v_archived_at IS NOT NULL) IS DISTINCT FROM p_archived THEN
+    IF p_archived THEN
+      UPDATE editions
+      SET archived_at = now(), is_active = false
+      WHERE id = p_id;
+
+      UPDATE inventory_reservations
+      SET status = 'released'
+      WHERE edition_id = p_id AND status = 'active';
+    ELSE
+      UPDATE editions
+      SET archived_at = NULL
+      WHERE id = p_id;
+    END IF;
+  END IF;
+
+  SELECT get_editions_full(p_id, NULL) -> 0 INTO v_result;
+  RETURN v_result;
+END;
+$$;
+
+COMMENT ON FUNCTION set_edition_archived IS 'Archives or restores an edition under the inventory and edition locks; archiving deactivates it and releases active reservations; restore leaves it inactive';
+
+REVOKE ALL ON FUNCTION set_edition_archived(UUID, BOOLEAN, TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION set_edition_archived(UUID, BOOLEAN, TIMESTAMPTZ) TO service_role;
 
 -- One statement, one snapshot: editions with their slots and product ids as a JSON
 -- array ordered by sort_order, name, id. Filter by id or slug; none = every edition.
