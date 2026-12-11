@@ -69,7 +69,7 @@ function readLocalSupabase(): LocalSupabase {
     url: status.API_URL,
     publishableKey: status.PUBLISHABLE_KEY,
     secretKey: status.SECRET_KEY,
-    mailpitUrl: status.MAILPIT_URL ?? status.INBUCKET_URL,
+    mailpitUrl: status.MAILPIT_URL,
   };
 
   if (!local.url || !local.publishableKey || !local.secretKey || !local.mailpitUrl) {

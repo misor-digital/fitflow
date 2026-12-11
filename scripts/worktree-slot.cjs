@@ -175,7 +175,7 @@ function readConfigBase(root) {
       dbShadow: Number(need('db.shadow_port')),
       dbPooler: Number(need('db.pooler.port')),
       studio: Number(need('studio.port')),
-      inbucket: Number(need('inbucket.port')),
+      localSmtp: Number(need('local_smtp.port')),
       analytics: Number(need('analytics.port')),
       edgeInspector: Number(need('edge_runtime.inspector_port')),
     },
@@ -205,7 +205,7 @@ function slotInfo(slot, root = ROOT) {
     urls: {
       api: `http://127.0.0.1:${ports.api}`,
       studio: `http://127.0.0.1:${ports.studio}`,
-      mailpit: `http://127.0.0.1:${ports.inbucket}`,
+      mailpit: `http://127.0.0.1:${ports.localSmtp}`,
     },
     devPort,
     testPort,
@@ -229,7 +229,7 @@ function supabaseEnv(info) {
     SUPABASE_DB_SHADOW_PORT: String(ports.dbShadow),
     SUPABASE_DB_POOLER_PORT: String(ports.dbPooler),
     SUPABASE_STUDIO_PORT: String(ports.studio),
-    SUPABASE_INBUCKET_PORT: String(ports.inbucket),
+    SUPABASE_LOCAL_SMTP_PORT: String(ports.localSmtp),
     SUPABASE_ANALYTICS_PORT: String(ports.analytics),
     SUPABASE_EDGE_RUNTIME_INSPECTOR_PORT: String(ports.edgeInspector),
     SUPABASE_AUTH_SITE_URL: info.siteUrl,
@@ -332,7 +332,7 @@ function localSupabaseStatus(info, root = ROOT) {
     url: status.API_URL,
     publishableKey: status.PUBLISHABLE_KEY,
     secretKey: status.SECRET_KEY,
-    mailpitUrl: status.MAILPIT_URL ?? status.INBUCKET_URL,
+    mailpitUrl: status.MAILPIT_URL,
   };
   if (!local.url || !local.publishableKey || !local.secretKey || !local.mailpitUrl) {
     throw new Error('Could not read the local Supabase URL and keys from `supabase status`.');
