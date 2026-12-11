@@ -1,7 +1,8 @@
 import { requireStaff } from '@/lib/auth';
-import { ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
-import { getOrdersPaginated, getOrdersCount, getBoxTypeNames, getOptionLabels, getReminderCountsByOrders, getDeliveryCyclesForDropdown, getCurrentCycleId } from '@/lib/data';
+import { INVENTORY_MANAGE_ROLES, ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
+import { getOrdersPaginated, getOrdersCount, getBoxTypeNames, getOptionLabels, getReminderCountsByOrders, getDeliveryCyclesForDropdown, getCurrentCycleId, getOrderItemsByOrders, getEditionNames } from '@/lib/data';
 import { ORDER_STATUS_LABELS } from '@/lib/order/format';
+import { IMMEDIATE_SCOPE, isImmediateOrderType } from '@/lib/order/immediate';
 import { OrdersTable } from '@/components/admin/OrdersTable';
 import { AdminHelpLink } from '@/components/admin/AdminHelpLink';
 import { getUnreviewedChangesByOrders, getUnreviewedOrderChangeCounts } from '@/lib/data/order-changes';
@@ -26,7 +27,11 @@ interface OrdersPageProps {
 }
 
 export default async function OrdersPage({ searchParams }: OrdersPageProps) {
-  await requireStaff([...ORDER_VIEW_ROLES]);
+  const session = await requireStaff([...ORDER_VIEW_ROLES]);
+  // Assigning box contents needs the inventory management roles (also checked by the API)
+  const canAssignItems = session.profile.staff_role
+    ? INVENTORY_MANAGE_ROLES.has(session.profile.staff_role)
+    : false;
 
   const params = await searchParams;
   const page = Math.max(1, parseInt(params.page ?? '1', 10) || 1);
@@ -86,6 +91,13 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
     getUnreviewedOrderChangeCounts(),
   ]);
   const unreviewedTotal = changeCounts.cancellations + changeCounts.other;
+
+  // Pick lists of the immediate orders on this page: items and edition names, one query each
+  const immediateOrders = orders.filter((o) => isImmediateOrderType(o.order_type));
+  const [orderItems, editionNames] = await Promise.all([
+    getOrderItemsByOrders(immediateOrders.map((o) => o.id)),
+    getEditionNames(immediateOrders.flatMap((o) => (o.edition_id ? [o.edition_id] : []))),
+  ]);
 
   const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
   const statusOptions = Object.entries(ORDER_STATUS_LABELS) as [OrderStatus, string][];
@@ -153,6 +165,7 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
           className="border rounded-lg px-3 py-2 text-sm bg-white"
         >
           <option value="all">Всички цикли</option>
+          <option value={IMMEDIATE_SCOPE}>Специални кутии (без цикъл)</option>
           {cycleOptions.map((cycle) => {
             const date = new Date(cycle.delivery_date);
             const label = cycle.title
@@ -243,6 +256,9 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
             currentPage={page}
             perPage={PER_PAGE}
             reminderCounts={reminderCounts}
+            orderItems={orderItems}
+            editionNames={editionNames}
+            canAssignItems={canAssignItems}
             unreviewedChanges={unreviewedChanges}
             cycleOptions={cycleOptions}
             activeCycleId={activeCycleId}

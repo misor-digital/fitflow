@@ -102,6 +102,29 @@ export interface ConfirmationEmailData {
   deliveryDate?: string | null;
   speedyOfficeName?: string | null;
   speedyOfficeAddress?: string | null;
+  // Immediate orders (special boxes "Специални кутии"): shipped on their own, no cycle
+  /** Marks an immediate order: the cycle and personalization lines are replaced */
+  isImmediate?: boolean;
+  /** Name of the special box, shown before the box type */
+  editionName?: string;
+  /** The promise made to the customer, e.g. "до 3 работни дни" */
+  deliveryPromise?: string;
+  /** The day the parcel must arrive by (YYYY-MM-DD) */
+  deliverByDate?: string;
+  /** The items of the box (self-pick orders) */
+  boxItems?: Array<{
+    categoryName: string;
+    productName: string;
+    variantLabel: string;
+    size: string | null;
+    quantity: number;
+  }>;
+  /** Staff choose the items later (phase 9): shown instead of the item list */
+  staffPicks?: boolean;
+  /** The customer's comment on an immediate order */
+  comment?: string;
+  /** Customer messages of the special box for the ordered tier and way of ordering (texts current at order time) */
+  editionMessages?: string[];
   shippingAddress?: {
     firstName: string;
     lastName: string;

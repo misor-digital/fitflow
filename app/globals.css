@@ -33,6 +33,31 @@ body {
   padding-top: var(--banner-h);
 }
 
+/* Special box page: accents of the edition. Presets override these per [data-edition-preset]. */
+[data-edition-preset] {
+  --edition-accent: var(--color-brand-orange);
+  /* Text drawn in the accent colour on a light surface: darker than the brand orange (contrast >= 4.5:1) */
+  --edition-accent-text: #b45309;
+  --edition-accent-soft: #fff3e6;
+  --edition-ink: var(--color-brand-navy);
+  --edition-surface: #ffffff;
+}
+
+/* Snowfall of the "Коледен" edition preset. Without the opt-in below the flakes stand still. */
+@keyframes edition-snow-fall {
+  0%   { transform: translate3d(0, 0, 0) rotate(0deg); opacity: 0; }
+  10%  { opacity: 1; }
+  85%  { opacity: 1; }
+  100% { transform: translate3d(18px, 320px, 0) rotate(180deg); opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .edition-snowflake {
+    animation-name: edition-snow-fall;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+  }
+}
+
 /* Hero image orientation switching */
 .hero-portrait { display: block !important; }
 .hero-landscape { display: none !important; }

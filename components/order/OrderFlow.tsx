@@ -4,15 +4,20 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useOrderStore, useOrderInput, getOrderInput } from '@/store/orderStore';
 import { useAuthStore } from '@/store/authStore';
-import { computeOrderDerivedState, transformOrderToApiRequest, transformOrderToSubscriptionRequest } from '@/lib/order';
+import { computeOrderDerivedState, isImmediateOrderType, transformOrderToApiRequest, transformOrderToSubscriptionRequest } from '@/lib/order';
 import type { OrderStep, PricesMap } from '@/lib/order';
 import { isSubscriptionBox } from '@/lib/catalog';
 import type { CatalogData } from '@/lib/catalog';
+import { SOLD_OUT_NOTICE_KEY, editionCheckoutReady } from '@/lib/editions/wizard';
+import { soldOutNames, type SoldOutItem } from '@/lib/editions/reservation-client';
+import { editionPresetStyle, resolveEditionPresetId } from '@/lib/editions/presets';
+import { messagesFor, type CustomerMessage } from '@/lib/editions/messages';
 import OrderStepBox from './OrderStepBox';
 import OrderStepPersonalize from './OrderStepPersonalize';
 import OrderStepDetails from './OrderStepDetails';
 import OrderStepConfirm from './OrderStepConfirm';
 import OrderStepper from './OrderStepper';
+import ReservationCountdown from './ReservationCountdown';
 
 interface OrderFlowProps {
   initialPrices: PricesMap;
@@ -21,6 +26,21 @@ interface OrderFlowProps {
   initialBoxType?: string;       // pre-select box type from URL
   deliveryCycleId?: string;      // link order to delivery cycle
   orderType?: string;            // 'onetime-mystery' | 'onetime-revealed'
+  /** Special box ("Избери сам"): the flow starts at the details step with the reserved items */
+  edition?: {
+    slug: string;
+    name: string;
+    deliveryWorkingDays: number;
+    preset: string;
+    /** Customer messages ticked for the checkout */
+    messages?: CustomerMessage[];
+  };
+}
+
+/** An immediate order the server refused: the items that are gone (none when the reservation was lost). */
+interface ImmediateRefusal {
+  variantIds: string[];
+  names: string[];
 }
 
 export default function OrderFlow({
@@ -30,27 +50,85 @@ export default function OrderFlow({
   initialBoxType,
   deliveryCycleId: propCycleId,
   orderType: propOrderType,
+  edition,
 }: OrderFlowProps) {
   const router = useRouter();
   const [hydrated, setHydrated] = useState(false);
   const [prices, setPrices] = useState<PricesMap>(initialPrices);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<ImmediateRefusal | null>(null);
   const lastPromoRef = useRef<string | null>(null);
   const isSubmittingRef = useRef(false);
+  // Set once the order is placed or the customer leaves for the edition page: no redirect may follow
+  const skipEditionRedirectRef = useRef(false);
 
-  const { currentStep, setStep, promoCode, orderType } =
+  const { currentStep, setStep, promoCode, orderType, editionSlug, editionItems, reservationId, editionMode, editionTier } =
     useOrderStore();
+  // A "Запази отново" request is in flight (the lock is in the store, so it outlives this component):
+  // the order must wait for its answer
+  const renewing = useOrderStore((s) => s.reservationRenewing !== null);
   const input = useOrderInput();
   const user = useAuthStore((s) => s.user);
   const derived = computeOrderDerivedState(input);
 
+  // A special box is ready once the edition page has prepared it for this edition: with the
+  // items reserved ("Избери сам") or with the chosen tier and sizes ("Остави избора на нас")
+  const editionReady =
+    !!edition &&
+    editionCheckoutReady(
+      { editionSlug, editionMode, editionTier, editionItems, orderType, reservationId },
+      edition.slug,
+    ) &&
+    isImmediateOrderType(orderType);
+
   // Revealed box: skip personalization step entirely
   const isRevealedBox = orderType === 'onetime-revealed' || propOrderType === 'onetime-revealed';
-  const activeSteps: OrderStep[] = useMemo(
+  const activeSteps = useMemo<OrderStep[]>(
     () => (isRevealedBox ? [1, 3, 4] : [1, 2, 3, 4]),
     [isRevealedBox],
   );
+
+  // ---------------------------------------------------------------------------
+  // Special box: only with the items reserved on the edition page. Opening the
+  // normal flow while the store still holds a special box must never send one.
+  // (Declared before the pre-selection effect so that runs on a clean store.)
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    if (!hydrated) return;
+    const store = useOrderStore.getState();
+
+    if (edition) {
+      if (skipEditionRedirectRef.current) return;
+      const ready = editionCheckoutReady(store, edition.slug) && isImmediateOrderType(store.orderType);
+      if (!ready) {
+        router.replace(`/box/special/${encodeURIComponent(edition.slug)}`);
+        return;
+      }
+      // The same checkout resumes (keeping its step); only the edition's current name and promise are refreshed
+      useOrderStore.setState({
+        editionName: edition.name,
+        editionDeliveryWorkingDays: edition.deliveryWorkingDays,
+      });
+      if (store.currentStep !== 3 && store.currentStep !== 4) store.setStep(3);
+      return;
+    }
+
+    // The normal flow never sends a special box: an immediate order left in the store is dropped.
+    // Anything else (a normal draft, an edition draft without a reservation) is left as it is.
+    if (isImmediateOrderType(store.orderType)) {
+      store.clearEdition();
+      useOrderStore.setState({
+        orderType: null,
+        deliveryCycleId: null,
+        boxType: null,
+        wantsPersonalization: null,
+        sizeUpper: '',
+        sizeLower: '',
+        currentStep: 1,
+      });
+    }
+  }, [hydrated, edition, router]);
 
   // ---------------------------------------------------------------------------
   // Pre-selection from URL params (mystery box flow)
@@ -187,10 +265,20 @@ export default function OrderFlow({
   // ---------------------------------------------------------------------------
   // Order submission
   // ---------------------------------------------------------------------------
+  /** Show why a special box was refused, with the way back to change the choice. */
+  const showImmediateRefusal = useCallback((message: string, soldOut: SoldOutItem[]) => {
+    setSubmitError(message);
+    setRefusal({ variantIds: soldOut.map((s) => s.variantId), names: soldOutNames(soldOut) });
+  }, []);
+
   const handleSubmit = useCallback(async () => {
+    if (isSubmittingRef.current) return;
+    // Do not send the order while a renewal may still replace the reservation it would use
+    if (useOrderStore.getState().reservationRenewing) return;
     setIsSubmitting(true);
     isSubmittingRef.current = true;
     setSubmitError(null);
+    setRefusal(null);
 
     try {
       let currentInput = getOrderInput();
@@ -267,6 +355,15 @@ export default function OrderFlow({
         responseData = await response.json();
 
         if (!responseData.success) {
+          // A special box the server refused (items gone, reservation lost): offer to change the choice
+          if (isImmediateOrderType(currentInput.orderType) && response.status === 409) {
+            const soldOut = Array.isArray(responseData.soldOut) ? (responseData.soldOut as SoldOutItem[]) : [];
+            showImmediateRefusal(
+              (responseData.error as string) || 'Изпращането на поръчката не беше успешно',
+              soldOut,
+            );
+            return;
+          }
           throw new Error(
             (responseData.error as string) || 'Изпращането на поръчката не беше успешно',
           );
@@ -284,9 +381,14 @@ export default function OrderFlow({
             finalPriceEur: responseData.finalPriceEur ?? null,
             boxType: currentInput.boxType,
             capiEventId: responseData.capiEventId ?? null,
+            // Special boxes: the day the parcel must arrive by
+            deliverByDate: responseData.deliverByDate ?? null,
           }),
         );
       }
+
+      // The order is placed: the redirect to the edition page must not follow the reset
+      skipEditionRedirectRef.current = true;
 
       // Clear order store so next visit starts fresh
       useOrderStore.getState().reset();
@@ -300,12 +402,41 @@ export default function OrderFlow({
       setIsSubmitting(false);
       isSubmittingRef.current = false;
     }
-  }, [router, user?.email]);
+  }, [router, user?.email, showImmediateRefusal]);
 
   // ---------------------------------------------------------------------------
-  // Loading state during hydration
+  // Special box: back to the edition page
   // ---------------------------------------------------------------------------
-  if (!hydrated) {
+  const goToEditionPage = useCallback(() => {
+    if (!edition) return;
+    skipEditionRedirectRef.current = true;
+    router.push(`/box/special/${encodeURIComponent(edition.slug)}`);
+  }, [edition, router]);
+
+  /** Remove the sold-out items from the box and go back to choose others (the page says which). */
+  const changeSelection = useCallback(() => {
+    if (!edition || !refusal) return;
+    skipEditionRedirectRef.current = true;
+    if (refusal.names.length > 0) {
+      try {
+        sessionStorage.setItem(SOLD_OUT_NOTICE_KEY, JSON.stringify(refusal.names));
+      } catch {
+        // the notice is a courtesy; the unavailable items are removed anyway
+      }
+    }
+    const gone = new Set(refusal.variantIds);
+    const state = useOrderStore.getState();
+    // Any change of the items also drops the stale reservation
+    state.updateEditionDraft({ items: state.editionItems.filter((i) => !gone.has(i.variantId)) });
+    // Nor may the edition page bring them back when the customer switches tiers
+    state.updateEditionMemory({ items: state.editionMemory.items.filter((i) => !gone.has(i.variantId)) });
+    router.push(`/box/special/${encodeURIComponent(edition.slug)}`);
+  }, [edition, refusal, router]);
+
+  // ---------------------------------------------------------------------------
+  // Loading state during hydration (and while a special box without a reservation is sent back)
+  // ---------------------------------------------------------------------------
+  if (!hydrated || (edition && !editionReady)) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin w-8 h-8 border-4 border-[var(--color-brand-orange)] border-t-transparent rounded-full" />
@@ -313,20 +444,39 @@ export default function OrderFlow({
     );
   }
 
+  // A special box has only the details and confirmation steps
+  const visibleStep: OrderStep = edition ? (currentStep === 4 ? 4 : 3) : currentStep;
+
   // ---------------------------------------------------------------------------
   // Render
   // ---------------------------------------------------------------------------
+  // For a special box the preset's variables are in scope; only the reservation countdown and
+  // the box summary on the confirmation step use them. The steps themselves keep their look.
   return (
-    <div className="max-w-3xl mx-auto px-4 py-8">
-      <OrderStepper
-        currentStep={currentStep}
-        isStep1Valid={derived.isStep1Valid}
-        isStep2Valid={derived.isStep2Valid}
-        isStep3Valid={derived.isStep3Valid}
-        steps={activeSteps}
-      />
+    <div
+      className="max-w-3xl mx-auto px-4 py-8"
+      {...(edition
+        ? { 'data-edition-preset': resolveEditionPresetId(edition.preset), style: editionPresetStyle(edition.preset) }
+        : {})}
+    >
+      {!edition && (
+        <OrderStepper
+          currentStep={visibleStep}
+          isStep1Valid={derived.isStep1Valid}
+          isStep2Valid={derived.isStep2Valid}
+          isStep3Valid={derived.isStep3Valid}
+          steps={activeSteps}
+        />
+      )}
 
-      {currentStep === 1 && (
+      {edition && orderType !== 'immediate-staff-pick' && (visibleStep === 3 || visibleStep === 4) && (
+        <ReservationCountdown
+          onSoldOut={showImmediateRefusal}
+          disabled={isSubmitting}
+        />
+      )}
+
+      {visibleStep === 1 && (
         <OrderStepBox
           prices={prices}
           boxTypeNames={boxTypeNames}
@@ -334,7 +484,7 @@ export default function OrderFlow({
         />
       )}
 
-      {currentStep === 2 && !isRevealedBox && (
+      {visibleStep === 2 && !isRevealedBox && (
         <OrderStepPersonalize
           catalogData={catalogData}
           onNext={handleNextStep}
@@ -342,27 +492,38 @@ export default function OrderFlow({
         />
       )}
 
-      {currentStep === 3 && (
+      {visibleStep === 3 && (
         <OrderStepDetails
           onNext={handleNextStep}
-          onBack={goToPreviousActiveStep}
+          onBack={edition ? goToEditionPage : goToPreviousActiveStep}
         />
       )}
 
-      {currentStep === 4 && (
+      {visibleStep === 4 && (
         <OrderStepConfirm
           prices={prices}
           catalogData={catalogData}
           onBack={goToPreviousActiveStep}
           onSubmit={handleSubmit}
           isSubmitting={isSubmitting}
+          submitDisabled={renewing}
           isRevealedBox={isRevealedBox}
+          editionMessages={edition ? messagesFor(edition.messages, editionTier, editionMode) : []}
         />
       )}
 
       {submitError && (
-        <div className="mt-4 p-4 bg-red-50 text-red-700 rounded-lg">
-          {submitError}
+        <div role="alert" className="mt-4 p-4 bg-red-50 text-red-700 rounded-lg">
+          <p>{submitError}</p>
+          {edition && refusal && (
+            <button
+              type="button"
+              onClick={changeSelection}
+              className="mt-3 bg-[var(--color-brand-orange)] text-white px-5 py-2 rounded-full text-sm font-semibold hover:bg-[var(--color-brand-orange-dark)] transition-colors"
+            >
+              Промени избора
+            </button>
+          )}
         </div>
       )}
     </div>

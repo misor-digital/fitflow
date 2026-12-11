@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/browser';
 import PasswordInput from '@/components/PasswordInput';
+import { safeRelativePath } from '@/lib/utils/safe-redirect';
 
 interface LoginFormProps {
   /** Server-resolved error message from auth callback failures. */
@@ -36,7 +37,8 @@ export default function LoginForm({ callbackError, next }: LoginFormProps) {
       return;
     }
 
-    router.push(next ?? '/');
+    // `next` comes from a link: only a path on this site is followed
+    router.push(safeRelativePath(next));
     router.refresh();
   }
 

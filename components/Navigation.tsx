@@ -6,6 +6,8 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useOrderStore } from '@/store/orderStore';
 import { useAuthStore } from '@/store/authStore';
 import { useDeliveryStore } from '@/store/deliveryStore';
+import { useActiveEditions } from '@/store/editionsStore';
+import { navEntriesFor } from '@/lib/editions/discovery';
 import { createClient } from '@/lib/supabase/browser';
 import { trackCTAClick } from '@/lib/analytics';
 import PromoDiscountPrompt from './PromoDiscountPrompt';
@@ -19,6 +21,8 @@ export default function Navigation() {
   const { promoCode } = useOrderStore();
   const { user, isLoading } = useAuthStore();
   const { revealedBoxAvailable, fetchRevealedBox } = useDeliveryStore();
+  const editions = useActiveEditions();
+  const specialBoxEntries = navEntriesFor(editions);
 
   // ---- Fix P2: Cache discount in state, only fetch when promoCode changes ----
   const [discountPercent, setDiscountPercent] = useState(0);
@@ -108,7 +112,7 @@ export default function Navigation() {
                 Кутии ▾
               </button>
               {boxDropdownOpen && (
-                <div className="absolute left-0 top-full pt-1 w-48 z-50">
+                <div className="absolute left-0 top-full pt-1 w-56 z-50">
                   <div className="bg-white rounded-lg shadow-lg border py-2">
                   <Link
                     href="/box/mystery"
@@ -117,6 +121,19 @@ export default function Navigation() {
                   >
                     🎁 Еднократна кутия
                   </Link>
+                  {specialBoxEntries.map((entry) => (
+                    <Link
+                      key={entry.href}
+                      href={entry.href}
+                      onClick={() => {
+                        setBoxDropdownOpen(false);
+                        trackCTAClick({ cta_text: entry.label, cta_location: 'nav', destination: entry.href });
+                      }}
+                      className="block px-4 py-2 text-sm font-medium text-[var(--color-brand-navy)] hover:bg-gray-50 hover:text-[var(--color-brand-orange)] transition-colors"
+                    >
+                      {entry.label}
+                    </Link>
+                  ))}
                   {revealedBoxAvailable && (
                     <Link
                       href="/box/current"
@@ -312,6 +329,21 @@ export default function Navigation() {
               >
                 🎁 Еднократна кутия
               </Link>
+              {specialBoxEntries.map((entry) => (
+                <Link
+                  key={entry.href}
+                  href={entry.href}
+                  onClick={() => {
+                    setIsOpen(false);
+                    trackCTAClick({ cta_text: entry.label, cta_location: 'nav', destination: entry.href });
+                  }}
+                  className={`text-sm sm:text-base font-semibold transition-colors ${
+                    isActive(entry.href) ? 'text-[var(--color-brand-orange)]' : 'text-[var(--color-brand-navy)] hover:text-[var(--color-brand-orange)]'
+                  }`}
+                >
+                  {entry.label}
+                </Link>
+              ))}
               {revealedBoxAvailable && (
                 <Link
                   href="/box/current"

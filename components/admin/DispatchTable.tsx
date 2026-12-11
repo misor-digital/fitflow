@@ -14,6 +14,8 @@ import {
   type OrderCostEstimates,
   type SenderMode,
 } from '@/lib/constants/speedy';
+import { todaySofia } from '@/lib/utils/sofia-time';
+import { isUnassignedStaffPick, NOT_ASSIGNED_TITLE } from '@/lib/order/immediate';
 
 export interface DispatchOrder {
   id: string;
@@ -41,6 +43,12 @@ export interface DispatchOrder {
     pickup_period_to: string | null;
     status: 'pending' | 'requested' | 'failed';
   } | null;
+  /** Only in the immediate scope (special boxes): the day the box has to be sent by (`YYYY-MM-DD`) */
+  ship_by_date?: string | null;
+  /** Only in the immediate scope */
+  order_type?: string;
+  /** Only in the immediate scope: number of item lines (0 = items not picked yet) */
+  items_count?: number;
 }
 
 interface DispatchTableProps {
@@ -58,6 +66,8 @@ interface DispatchTableProps {
   isBulkCreating: boolean;
   /** Informational per-visit pickup fee, subtracted from the pickup total */
   visitFeeEur: number | null;
+  /** Shown when there are no orders (default: the cycle text) */
+  emptyMessage?: string;
 }
 
 /** Sender mode an existing waybill was created with (legacy rows were drop-off). */
@@ -94,6 +104,7 @@ export default function DispatchTable({
   visitFeeEur,
   onCreateSelected,
   isBulkCreating,
+  emptyMessage = 'Няма поръчки за този цикъл.',
 }: DispatchTableProps) {
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -101,14 +112,20 @@ export default function DispatchTable({
   const [cancelTargets, setCancelTargets] = useState<CancelWaybillTarget[] | null>(null);
   const [prevOrders, setPrevOrders] = useState(orders);
 
+  // Special boxes come with a ship-by date; cycle orders do not, and keep their columns as before
+  const showShipBy = orders.some((o) => o.ship_by_date !== undefined);
+  const today = todaySofia();
+
   // Reset selection when the order list changes (cycle switch / refresh)
   if (orders !== prevOrders) {
     setPrevOrders(orders);
     setSelectedIds(new Set());
   }
 
-  // Rows can be selected to create a waybill (no waybill yet) or to cancel one
-  const isSelectable = (o: DispatchOrder) => !o.speedy_waybill_id || isWaybillCancellable(o);
+  // Rows can be selected to create a waybill (no waybill yet) or to cancel one. A staff-pick
+  // box whose items are not assigned yet cannot get a waybill, so it cannot be selected.
+  const isSelectable = (o: DispatchOrder) =>
+    !isUnassignedStaffPick(o) && (!o.speedy_waybill_id || isWaybillCancellable(o));
   const selectableOrders = orders.filter(isSelectable);
   const selectedOrders = selectableOrders.filter((o) => selectedIds.has(o.id));
   const selectedPending = selectedOrders.filter((o) => !o.speedy_waybill_id);
@@ -178,6 +195,7 @@ export default function DispatchTable({
   }
 
   function getNotCancellableReason(order: DispatchOrder): string {
+    if (isUnassignedStaffPick(order)) return NOT_ASSIGNED_TITLE;
     if (!order.speedy_waybill_id) return 'Няма товарителница';
     if (order.speedy_pickup_request_id) {
       return 'Включена в заявка за куриер — анулирането през системата не е възможно';
@@ -361,6 +379,7 @@ export default function DispatchTable({
               <th rowSpan={2} className="p-2 border-b font-semibold">Клиент</th>
               <th rowSpan={2} className="p-2 border-b font-semibold">Метод</th>
               <th rowSpan={2} className="p-2 border-b font-semibold">Дестинация</th>
+              {showShipBy && <th rowSpan={2} className="p-2 border-b font-semibold">Изпрати до</th>}
               <th rowSpan={2} className="p-2 border-b font-semibold">Статус</th>
               <th rowSpan={2} className="p-2 border-b font-semibold">Товарителница</th>
               <th rowSpan={2} className="p-2 border-b font-semibold text-right">Такса</th>
@@ -390,7 +409,8 @@ export default function DispatchTable({
             {orders.map((order) => {
               const hasWaybill = !!order.speedy_waybill_id;
               const cancellable = isWaybillCancellable(order);
-              const selectable = !hasWaybill || cancellable;
+              const unassigned = isUnassignedStaffPick(order);
+              const selectable = !unassigned && (!hasWaybill || cancellable);
               return (
                 <tr key={order.id} className="hover:bg-gray-50 border-b">
                   <td className="p-2" title={selectable ? undefined : getNotCancellableReason(order)}>
@@ -423,6 +443,17 @@ export default function DispatchTable({
                   <td className="p-2 text-xs max-w-[150px] truncate" title={getDestination(order)}>
                     {getDestination(order)}
                   </td>
+                  {showShipBy && (
+                    <td
+                      className={`p-2 whitespace-nowrap ${
+                        order.ship_by_date && order.ship_by_date <= today && !hasWaybill
+                          ? 'text-red-600 font-semibold'
+                          : ''
+                      }`}
+                    >
+                      {order.ship_by_date ? formatYmdBg(order.ship_by_date) : '—'}
+                    </td>
+                  )}
                   <td className="p-2">
                     {hasWaybill ? (
                       <span className="inline-flex flex-wrap items-center gap-1">
@@ -448,8 +479,18 @@ export default function DispatchTable({
                         )}
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 text-yellow-700 bg-yellow-100 px-2 py-0.5 rounded-full text-xs font-semibold">
-                        ⏳ Чака
+                      <span className="inline-flex flex-wrap items-center gap-1">
+                        <span className="inline-flex items-center gap-1 text-yellow-700 bg-yellow-100 px-2 py-0.5 rounded-full text-xs font-semibold">
+                          ⏳ Чака
+                        </span>
+                        {unassigned && (
+                          <span
+                            className="inline-flex items-center text-red-700 bg-red-100 px-2 py-0.5 rounded-full text-xs font-semibold"
+                            title={NOT_ASSIGNED_TITLE}
+                          >
+                            Неподредена
+                          </span>
+                        )}
                       </span>
                     )}
                   </td>
@@ -522,7 +563,8 @@ export default function DispatchTable({
                         </span>
                         <button
                           onClick={() => handleCreateSingle(order.id, modeFor(order))}
-                          disabled={creatingId === order.id}
+                          disabled={creatingId === order.id || unassigned}
+                          title={unassigned ? NOT_ASSIGNED_TITLE : undefined}
                           className="text-xs bg-[var(--color-brand-orange)] text-white px-2 py-1 rounded font-semibold disabled:opacity-50"
                         >
                           {creatingId === order.id ? '...' : 'Създай'}
@@ -545,7 +587,7 @@ export default function DispatchTable({
           {estimatedPending.length > 0 && (
             <tfoot>
               <tr className="bg-gray-50 border-t-2 font-semibold">
-                <td colSpan={9} className="p-2 text-right text-xs">
+                <td colSpan={showShipBy ? 10 : 9} className="p-2 text-right text-xs">
                   Общо за {estimatedPending.length} чакащи (оценка)
                   {fee > 0 && (
                     <span className="block font-normal text-gray-500">
@@ -567,7 +609,7 @@ export default function DispatchTable({
       </div>
 
       {orders.length === 0 && (
-        <p className="text-center text-gray-500 py-8">Няма поръчки за този цикъл.</p>
+        <p className="text-center text-gray-500 py-8">{emptyMessage}</p>
       )}
 
       {cancelTargets && (

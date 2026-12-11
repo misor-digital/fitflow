@@ -11,6 +11,7 @@ import {
   setUserProperties,
 } from '@/lib/analytics';
 import { trackSubscriptionCreated } from '@/lib/analytics/subscription';
+import { formatDateLong } from '@/lib/utils/date';
 import PreferencesModal, {
   type PersonalizationPreferences,
   type PersonalizationInitialValues,
@@ -27,6 +28,8 @@ interface LastOrderInfo {
   boxType?: string | null;
   finalPriceEur?: number | null;
   capiEventId?: string | null;
+  /** Special boxes: the day the parcel must arrive by (YYYY-MM-DD) */
+  deliverByDate?: string | null;
   personalizationToken?: string | null;
 }
 
@@ -195,6 +198,10 @@ export default function OrderThankYou() {
     );
   }
 
+  // The long date already ends with „г.“: do not add a second full stop
+  const deliverByLong = orderInfo.deliverByDate ? formatDateLong(orderInfo.deliverByDate) : '';
+  const deliverByText = deliverByLong.endsWith('.') ? deliverByLong : `${deliverByLong}.`;
+
   return (
     <div className="min-h-screen bg-gradient-to-b from-[#f0f9ff] to-white flex items-center justify-center p-3 sm:p-5">
       <div className="max-w-lg w-full">
@@ -238,6 +245,11 @@ export default function OrderThankYou() {
               <p className="text-lg sm:text-xl font-bold text-[#023047] font-mono">
                 {orderInfo.orderNumber}
               </p>
+              {orderInfo.deliverByDate && (
+                <p className="text-sm sm:text-base text-[#023047] font-semibold mt-3">
+                  Ще получиш кутията до {deliverByText}
+                </p>
+              )}
             </div>
           ) : orderInfo.isSubscription ? (
             <div className="bg-green-50 rounded-xl p-4 mb-4 sm:mb-5">
@@ -346,7 +358,7 @@ export default function OrderThankYou() {
               </a>
             </p>
           </div>
-          
+
         </div>
       </div>
 

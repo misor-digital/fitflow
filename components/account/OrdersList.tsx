@@ -116,7 +116,7 @@ const ORDER_STATUS_BG: Record<OrderStatus, string> = {
   refunded: 'bg-gray-100 text-gray-600',
 };
 
-const ONETIME_TYPES = new Set(['onetime-mystery', 'onetime-revealed', 'direct']);
+const ONETIME_TYPES = new Set(['onetime-mystery', 'onetime-revealed', 'direct', 'immediate-self-pick', 'immediate-staff-pick']);
 
 const PAGE_SIZE = 15;
 

@@ -16,6 +16,7 @@ import type {
 import type { ShippingAddressSnapshot } from '@/lib/supabase/types';
 import type { PriceInfo } from '@/lib/catalog';
 import { sortWithOtherAtEnd } from '@/lib/catalog';
+import { isImmediateOrderType } from './immediate';
 import { deriveWantsPersonalization } from './derived';
 
 // ============================================================================
@@ -182,18 +183,21 @@ export function transformOrderToApiRequest(input: OrderUserInput): OrderApiReque
     request.speedyOffice = input.speedyOffice;
   }
 
-  // Preferences: dietary is mandatory (always sent); optional personalization
-  // fields (sports/colors/flavors/notes) are sent when present.
-  request.preferences = {
-    sports: sortWithOtherAtEnd(input.sports),
-    sportOther: input.sportOther.trim() || undefined,
-    colors: input.colors.length > 0 ? input.colors : undefined,
-    flavors: sortWithOtherAtEnd(input.flavors),
-    flavorOther: input.flavorOther.trim() || undefined,
-    dietary: sortWithOtherAtEnd(input.dietary),
-    dietaryOther: input.dietaryOther.trim() || undefined,
-    additionalNotes: input.additionalNotes.trim() || undefined,
-  };
+  // Immediate orders capture their own notes and sizing; regular checkout always
+  // sends dietary preferences and includes optional personalization when selected.
+  const isImmediate = isImmediateOrderType(input.orderType);
+  if (!isImmediate) {
+    request.preferences = {
+      sports: sortWithOtherAtEnd(input.sports),
+      sportOther: input.sportOther.trim() || undefined,
+      colors: input.colors.length > 0 ? input.colors : undefined,
+      flavors: sortWithOtherAtEnd(input.flavors),
+      flavorOther: input.flavorOther.trim() || undefined,
+      dietary: sortWithOtherAtEnd(input.dietary),
+      dietaryOther: input.dietaryOther.trim() || undefined,
+      additionalNotes: input.additionalNotes.trim() || undefined,
+    };
+  }
 
   // Sizes (for premium boxes)
   if (input.sizeUpper || input.sizeLower) {
@@ -208,21 +212,30 @@ export function transformOrderToApiRequest(input: OrderUserInput): OrderApiReque
     request.promoCode = input.promoCode;
   }
 
-  // Conversion token
-  if (input.conversionToken) {
+  // Conversion token (never for immediate orders)
+  if (input.conversionToken && !isImmediate) {
     request.conversionToken = input.conversionToken;
   }
 
-  // Delivery cycle
-  if (input.deliveryCycleId) {
+  // Delivery cycle (immediate orders have none)
+  if (input.deliveryCycleId && !isImmediate) {
     request.deliveryCycleId = input.deliveryCycleId;
   }
   if (input.orderType) {
     request.orderType = input.orderType;
   }
 
-  // Admin: on-behalf ordering
-  if (input.onBehalfOfUserId) {
+  // Special box: the server takes the items from the reservation
+  if (isImmediate) {
+    if (input.editionSlug) request.editionSlug = input.editionSlug;
+    if (input.orderType === 'immediate-self-pick' && input.reservationId) {
+      request.reservationId = input.reservationId;
+    }
+    request.comment = input.editionComment;
+  }
+
+  // Admin: on-behalf ordering (never for a special box: it is always the customer's own order)
+  if (input.onBehalfOfUserId && !isImmediate) {
     request.onBehalfOfUserId = input.onBehalfOfUserId;
   }
 
@@ -373,4 +386,17 @@ export const INITIAL_ORDER_INPUT: OrderUserInput = {
 
   // Admin: on-behalf ordering
   onBehalfOfUserId: null,
+
+  // Special box
+  editionSlug: null,
+  editionName: null,
+  editionMode: null,
+  editionTier: null,
+  editionItems: [],
+  editionComment: '',
+  editionSizeUpper: '',
+  editionSizeLower: '',
+  editionDeliveryWorkingDays: null,
+  reservationId: null,
+  reservationExpiresAt: null,
 };

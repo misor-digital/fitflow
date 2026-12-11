@@ -5,6 +5,13 @@ import { STAFF_MANAGEMENT_ROLES } from '@/lib/auth/permissions';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import {
   createOrder,
+  createImmediateSelfPickOrder,
+  createImmediateStaffPickOrder,
+  ImmediateOrderError,
+  StaffPickOrderError,
+  describeVariants,
+  getOrderItems,
+  getEditionBySlug,
   createAddress,
   getAddressById,
   calculatePrice,
@@ -14,13 +21,14 @@ import {
   markPreorderConverted,
   getDeliveryCycleById,
   getUpcomingCycles,
+  type Edition,
 } from '@/lib/data';
-import { validateAddress, addressInputToSnapshot } from '@/lib/order';
+import { validateAddress, addressInputToSnapshot, isImmediateOrderType } from '@/lib/order';
 import { deriveWantsPersonalization } from '@/lib/order';
 import { isSubscriptionBox, EMAIL_REGEX, isValidPhone } from '@/lib/catalog';
 import { checkRateLimit } from '@/lib/utils/rateLimit';
 import { trackPurchaseCapi, buildCapiUserData, generateEventId } from '@/lib/analytics';
-import type { OrderInsert, ShippingAddressSnapshot, Preorder, BoxType, OrderType } from '@/lib/supabase/types';
+import type { OrderInsert, OrderRow, ShippingAddressSnapshot, Preorder, BoxType, OrderType, EditionTier, EditionSlotSnapshot } from '@/lib/supabase/types';
 import type { AddressInput } from '@/lib/order';
 import { sendTransactionalEmail, syncOrderToContact } from '@/lib/email/brevo';
 import { syncPreorderConverted, syncOrderCustomer } from '@/lib/email/contact-sync';
@@ -28,6 +36,12 @@ import { generateConfirmationEmail, resolveEmailLabels } from '@/lib/email';
 import type { ConfirmationEmailData } from '@/lib/email';
 import { getBoxTypeNames } from '@/lib/data';
 import { getDeliveryFee } from '@/lib/delivery/pricing';
+import { readReservationToken } from '@/lib/editions/reservation-cookie';
+import { validateStaffPickRequest } from '@/lib/editions/selection';
+import { EDITION_MODE_LABELS, EDITION_TIER_LABELS, TIER_BOX_TYPE } from '@/lib/editions/tiers';
+import { messagesFor } from '@/lib/editions/messages';
+import { computeImmediateDeliveryDates, formatWorkingDaysPromise } from '@/lib/utils/working-days';
+import { todaySofia } from '@/lib/utils/sofia-time';
 
 // ============================================================================
 // Input length limits
@@ -50,6 +64,237 @@ const VALID_BOX_TYPES = new Set([
   'onetime-standard',
   'onetime-premium',
 ]);
+
+// ============================================================================
+// Immediate boxes ("Специални кутии")
+// ============================================================================
+
+const INVALID_ORDER_TYPE_MESSAGE = 'Невалиден тип поръчка.';
+const RESERVATION_NOT_FOUND_MESSAGE = 'Резервацията ти не е намерена. Моля, избери продуктите отново.';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** What an "Избери сам" order needs besides the usual order data. */
+interface ImmediateSelfPickContext {
+  mode: 'self_pick';
+  edition: Edition;
+  tier: EditionTier;
+  reservationToken: string;
+  reservationId: string;
+  /** The customer's comment, stored as the order's notes */
+  comment: string | null;
+  shipBy: string;
+  deliverBy: string;
+}
+
+/** What an "Остави избора на нас" order needs besides the usual order data. */
+interface ImmediateStaffPickContext {
+  mode: 'staff_pick';
+  edition: Edition;
+  tier: EditionTier;
+  /** null when the tier needs no sizes */
+  sizeUpper: string | null;
+  sizeLower: string | null;
+  /** Snapshot of the tier's slots, built from the edition */
+  slots: EditionSlotSnapshot[];
+  /** Snapshot of the edition's product limit; null = no limit */
+  productIds: string[] | null;
+  comment: string | null;
+  shipBy: string;
+  deliverBy: string;
+}
+
+type ImmediateContext = ImmediateSelfPickContext | ImmediateStaffPickContext;
+
+const CAPACITY_MESSAGE =
+  'За съжаление, в момента не можем да подредим тази кутия в избрания размер. Моля, опитай с друг вид кутия или размер.';
+const EDITION_CHANGED_MESSAGE = 'Кутията току-що беше променена. Моля, презареди страницата и опитай отново.';
+
+/** The customer's comment as the order's notes: null when empty; an error response when invalid. */
+function readComment(comment: unknown): { response: NextResponse } | { comment: string | null } {
+  if (comment === undefined || comment === null) return { comment: null };
+  if (typeof comment !== 'string') {
+    return { response: NextResponse.json({ error: 'Невалидни типове полета.' }, { status: 400 }) };
+  }
+  if (comment.length > MAX_NOTES) {
+    return { response: NextResponse.json({ error: 'Бележките са прекалено дълги.' }, { status: 400 }) };
+  }
+  return { comment: comment.trim() || null };
+}
+
+/**
+ * Check everything an immediate "Избери сам" order must satisfy before the
+ * usual order logic runs. Returns the 4xx response to send, or the context.
+ * The items are never read from the request: the database takes them from the
+ * reservation of the visitor's cookie.
+ */
+async function resolveImmediateSelfPick(input: {
+  boxType: string;
+  conversionToken: unknown;
+  deliveryCycleId: unknown;
+  editionSlug: unknown;
+  reservationId: unknown;
+  comment: unknown;
+}): Promise<{ response: NextResponse } | { context: ImmediateSelfPickContext }> {
+  const refuse = (error: string, status: number) => ({
+    response: NextResponse.json({ error }, { status }),
+  });
+
+  // A conversion overrides box type and pricing; an immediate order has no cycle
+  if (input.conversionToken) return refuse(INVALID_ORDER_TYPE_MESSAGE, 400);
+  if (input.deliveryCycleId !== undefined && input.deliveryCycleId !== null) {
+    return refuse(INVALID_ORDER_TYPE_MESSAGE, 400);
+  }
+
+  if (typeof input.reservationId !== 'string' || !UUID_PATTERN.test(input.reservationId)) {
+    return refuse(RESERVATION_NOT_FOUND_MESSAGE, 409);
+  }
+
+  // The edition may be switched off: a customer holding a reservation can finish
+  if (typeof input.editionSlug !== 'string' || !input.editionSlug) {
+    return refuse('Тази кутия не е намерена.', 400);
+  }
+  const edition = await getEditionBySlug(input.editionSlug);
+  if (!edition) return refuse('Тази кутия не е намерена.', 400);
+
+  const tier = (Object.keys(TIER_BOX_TYPE) as EditionTier[]).find((t) => TIER_BOX_TYPE[t] === input.boxType);
+  if (!tier || !edition.tiers.includes(tier) || !edition.modes.includes('self_pick')) {
+    return refuse('Невалиден тип кутия.', 400);
+  }
+
+  const reservationToken = await readReservationToken();
+  if (!reservationToken) return refuse(RESERVATION_NOT_FOUND_MESSAGE, 409);
+
+  const parsedComment = readComment(input.comment);
+  if ('response' in parsedComment) return parsedComment;
+
+  const { shipBy, deliverBy } = computeImmediateDeliveryDates(todaySofia(), edition.delivery_working_days);
+
+  return {
+    context: {
+      mode: 'self_pick',
+      edition,
+      tier,
+      reservationToken,
+      reservationId: input.reservationId,
+      comment: parsedComment.comment,
+      shipBy,
+      deliverBy,
+    },
+  };
+}
+
+/**
+ * Check everything an immediate "Остави избора на нас" order must satisfy before
+ * the usual order logic runs: no conversion, no cycle, the edition exists, is
+ * ACTIVE (unlike self-pick there is no reservation to finish) and offers staff_pick
+ * and the tier, and the sizes are valid when the tier has clothing. No reservation
+ * is read or used. Returns the 4xx response to send, or the context.
+ */
+async function resolveImmediateStaffPick(input: {
+  boxType: string;
+  conversionToken: unknown;
+  deliveryCycleId: unknown;
+  editionSlug: unknown;
+  sizes: { upper?: unknown; lower?: unknown } | undefined;
+  comment: unknown;
+}): Promise<{ response: NextResponse } | { context: ImmediateStaffPickContext }> {
+  const refuse = (error: string, status: number) => ({
+    response: NextResponse.json({ error }, { status }),
+  });
+
+  if (input.conversionToken) return refuse(INVALID_ORDER_TYPE_MESSAGE, 400);
+  if (input.deliveryCycleId !== undefined && input.deliveryCycleId !== null) {
+    return refuse(INVALID_ORDER_TYPE_MESSAGE, 400);
+  }
+
+  if (typeof input.editionSlug !== 'string' || !input.editionSlug) {
+    return refuse('Тази кутия не е намерена.', 400);
+  }
+  const edition = await getEditionBySlug(input.editionSlug);
+  if (!edition) return refuse('Тази кутия не е намерена.', 400);
+
+  const tier = (Object.keys(TIER_BOX_TYPE) as EditionTier[]).find((t) => TIER_BOX_TYPE[t] === input.boxType);
+  if (!tier) return refuse('Невалиден тип кутия.', 400);
+
+  const sizeUpper = typeof input.sizes?.upper === 'string' ? input.sizes.upper : null;
+  const sizeLower = typeof input.sizes?.lower === 'string' ? input.sizes.lower : null;
+  const request = await validateStaffPickRequest({ edition, tier, sizeUpper, sizeLower });
+  if (!request.ok) return refuse(request.error, 400);
+
+  const parsedComment = readComment(input.comment);
+  if ('response' in parsedComment) return parsedComment;
+
+  const { shipBy, deliverBy } = computeImmediateDeliveryDates(todaySofia(), edition.delivery_working_days);
+
+  return {
+    context: {
+      mode: 'staff_pick',
+      edition,
+      tier,
+      sizeUpper: request.sizeUpper,
+      sizeLower: request.sizeLower,
+      slots: request.slots,
+      productIds: request.productIds,
+      comment: parsedComment.comment,
+      shipBy,
+      deliverBy,
+    },
+  };
+}
+
+/** The 409 for an order the database refused; nothing was written. */
+async function immediateOrderRefusal(error: ImmediateOrderError): Promise<NextResponse> {
+  if (error.code === 'SOLD_OUT') {
+    const soldOut = await describeVariants(error.variantIds);
+    const names = soldOut
+      .map((v) => {
+        const base = [v.productName, v.variantLabel].filter(Boolean).join(' – ');
+        return v.size ? `${base} (${v.size})`.trim() : base;
+      })
+      .filter(Boolean)
+      .join(', ');
+    return NextResponse.json(
+      {
+        error: names
+          ? `За съжаление, някои от избраните продукти вече не са налични: ${names}. Моля, промени избора си.`
+          : 'За съжаление, някои от избраните продукти вече не са налични. Моля, промени избора си.',
+        soldOut,
+      },
+      { status: 409 },
+    );
+  }
+  return NextResponse.json({ error: RESERVATION_NOT_FOUND_MESSAGE }, { status: 409 });
+}
+
+/** The 409 for a staff-pick order the database refused; nothing was written. */
+function staffPickRefusal(error: StaffPickOrderError): NextResponse {
+  if (error.code === 'CAPACITY') {
+    return NextResponse.json({ error: CAPACITY_MESSAGE }, { status: 409 });
+  }
+  if (error.code === 'EDITION_CHANGED') {
+    return NextResponse.json({ error: EDITION_CHANGED_MESSAGE }, { status: 409 });
+  }
+  return NextResponse.json({ error: 'Тази кутия в момента не е достъпна.' }, { status: 409 });
+}
+
+/** Save an address typed in the order form to the customer's address book. */
+function saveInlineAddress(userId: string, address: AddressInput) {
+  return createAddress({
+    user_id: userId,
+    label: address.label || null,
+    first_name: address.firstName.trim(),
+    last_name: address.lastName.trim(),
+    phone: address.phone.trim() || null,
+    city: address.city.trim(),
+    postal_code: address.postalCode.trim(),
+    street_address: address.streetAddress.trim(),
+    building_entrance: address.buildingEntrance.trim() || null,
+    floor: address.floor.trim() || null,
+    apartment: address.apartment.trim() || null,
+    delivery_notes: address.deliveryNotes.trim() || null,
+    is_default: address.isDefault ?? false,
+  });
+}
 
 // ============================================================================
 // POST /api/order
@@ -120,6 +365,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       orderType: rawOrderType,
       deliveryCycleId,
       onBehalfOfUserId,
+      editionSlug,
+      reservationId,
+      comment,
     } = data as {
       firstName?: string;
       lastName?: string;
@@ -148,6 +396,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       orderType?: string;
       deliveryCycleId?: string | null;
       onBehalfOfUserId?: string | null;
+      /** Immediate boxes: the special box the order is for */
+      editionSlug?: string;
+      /** Immediate boxes: the reservation the checkout displayed */
+      reservationId?: string;
+      /** Immediate boxes: the customer's comment */
+      comment?: string;
     };
 
     // Required fields
@@ -289,7 +543,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     // Validate order_type (optional, defaults to 'direct')
-    const VALID_ORDER_TYPES: OrderType[] = ['onetime-mystery', 'onetime-revealed', 'direct'];
+    const VALID_ORDER_TYPES: OrderType[] = [
+      'onetime-mystery',
+      'onetime-revealed',
+      'direct',
+      'immediate-self-pick',
+      'immediate-staff-pick',
+    ];
     const orderType: OrderType = rawOrderType && typeof rawOrderType === 'string'
       ? rawOrderType as OrderType
       : 'direct';
@@ -309,11 +569,36 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
+    // Immediate boxes ship on their own: no cycle, no conversion, no personalization
+    let immediate: ImmediateContext | null = null;
+    if (isImmediateOrderType(orderType)) {
+      const resolved =
+        orderType === 'immediate-staff-pick'
+          ? await resolveImmediateStaffPick({
+              boxType,
+              conversionToken,
+              deliveryCycleId,
+              editionSlug,
+              sizes,
+              comment,
+            })
+          : await resolveImmediateSelfPick({
+              boxType,
+              conversionToken,
+              deliveryCycleId,
+              editionSlug,
+              reservationId,
+              comment,
+            });
+      if ('response' in resolved) return resolved.response;
+      immediate = resolved.context;
+    }
+
     // Validate delivery_cycle_id (optional)
     let validatedCycleId: string | null = null;
     let validatedCycleTitle: string | null = null;
     let validatedCycleDate: string | null = null;
-    if (deliveryCycleId && typeof deliveryCycleId === 'string') {
+    if (!immediate && deliveryCycleId && typeof deliveryCycleId === 'string') {
       const cycle = await getDeliveryCycleById(deliveryCycleId);
       if (!cycle) {
         return NextResponse.json(
@@ -342,7 +627,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       validatedCycleTitle = cycle.title ?? null;
       // Revealed cycles have a past delivery_date — not meaningful for the customer's new order
       validatedCycleDate = orderType !== 'onetime-revealed' ? cycle.delivery_date : null;
-    } else if (orderType !== 'onetime-revealed') {
+    } else if (!immediate && orderType !== 'onetime-revealed') {
       // Auto-resolve the upcoming cycle whose cutoff hasn't passed yet
       const upcomingCycles = await getUpcomingCycles();
       const now = new Date();
@@ -460,6 +745,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     let effectivePreferences = preferences;
     let effectiveSizes = sizes;
 
+    if (immediate) {
+      // Personalization does not apply to a special box. A self-pick box takes its sizes
+      // from the reservation inside the database; a staff-pick box uses the validated sizes.
+      effectivePreferences = undefined;
+      effectiveSizes =
+        immediate.mode === 'staff_pick'
+          ? { upper: immediate.sizeUpper ?? undefined, lower: immediate.sizeLower ?? undefined }
+          : undefined;
+    }
+
     if (conversionToken) {
       preorder = await getPreorderByToken(conversionToken);
       if (!preorder) {
@@ -508,6 +803,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // ------------------------------------------------------------------
     let addressSnapshot: ShippingAddressSnapshot;
     let addressId: string | null = null;
+    // Immediate orders: the inline address of a signed-in customer, saved once the order exists
+    let addressToSaveAfterOrder: AddressInput | null = null;
     const effectiveDeliveryMethod: 'address' | 'speedy_office' | 'speedy_automat' =
       (deliveryMethod === 'speedy_office' || deliveryMethod === 'speedy_automat') ? deliveryMethod : 'address';
 
@@ -604,24 +901,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
       addressSnapshot = addressInputToSnapshot(address);
 
-      // Auto-save address for authenticated users
-      if (userId) {
+      // Auto-save address for authenticated users. For an immediate order this waits
+      // until the order exists: a refused checkout (sold out, reservation replaced or
+      // used) must not change the customer's address book.
+      if (userId && immediate) {
+        addressToSaveAfterOrder = address;
+      } else if (userId) {
         try {
-          const newAddress = await createAddress({
-            user_id: userId,
-            label: address.label || null,
-            first_name: address.firstName.trim(),
-            last_name: address.lastName.trim(),
-            phone: address.phone.trim() || null,
-            city: address.city.trim(),
-            postal_code: address.postalCode.trim(),
-            street_address: address.streetAddress.trim(),
-            building_entrance: address.buildingEntrance.trim() || null,
-            floor: address.floor.trim() || null,
-            apartment: address.apartment.trim() || null,
-            delivery_notes: address.deliveryNotes.trim() || null,
-            is_default: address.isDefault ?? false,
-          });
+          const newAddress = await saveInlineAddress(userId, address);
           addressId = newAddress.id;
         } catch (addressError) {
           console.error('Failed to save address for authenticated user:', addressError);
@@ -694,11 +981,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       orderData.additional_notes = null;
     }
 
-    // Mint a short-lived, single-use personalization token so the customer can
-    // finish personalizing from the thank-you page (guest-safe). Revealed boxes
-    // have fixed contents, so they get no token.
+    // Let customers finish personalizing a standard one-time order from the
+    // thank-you page. Special and revealed boxes have fixed contents.
     let personalizationToken: string | null = null;
-    if (orderType !== 'onetime-revealed') {
+    if (!immediate && orderType !== 'onetime-revealed') {
       personalizationToken = crypto.randomUUID();
       orderData.personalization_token = personalizationToken;
       orderData.personalization_token_expires_at = new Date(
@@ -706,11 +992,67 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       ).toISOString();
     }
 
-    const order = await createOrder(orderData);
+    let order: OrderRow;
+    if (immediate?.mode === 'staff_pick') {
+      try {
+        order = await createImmediateStaffPickOrder(
+          {
+            ...orderData,
+            additional_notes: immediate.comment,
+            edition_id: immediate.edition.id,
+            ship_by_date: immediate.shipBy,
+            deliver_by_date: immediate.deliverBy,
+            edition_slots: immediate.slots,
+            edition_product_ids: immediate.productIds,
+          },
+          immediate.edition.updated_at,
+        );
+      } catch (err) {
+        // Refused by the database (not enough capacity, edition changed or switched off): nothing was written
+        if (err instanceof StaffPickOrderError) return staffPickRefusal(err);
+        throw err;
+      }
+    } else if (immediate) {
+      try {
+        order = await createImmediateSelfPickOrder(
+          {
+            ...orderData,
+            additional_notes: immediate.comment,
+            edition_id: immediate.edition.id,
+            ship_by_date: immediate.shipBy,
+            deliver_by_date: immediate.deliverBy,
+          },
+          immediate.tier,
+          immediate.reservationToken,
+          immediate.reservationId,
+        );
+      } catch (err) {
+        // Refused by the database (items gone, reservation replaced or used): nothing was written
+        if (err instanceof ImmediateOrderError) return await immediateOrderRefusal(err);
+        throw err;
+      }
+    } else {
+      order = await createOrder(orderData);
+    }
 
     // ------------------------------------------------------------------
     // Step 8: Post-Creation Tasks
     // ------------------------------------------------------------------
+
+    // 8-pre. Immediate orders: now that the order exists, save the typed address and
+    // link it (the order keeps its own snapshot either way). Non-fatal, like for other orders.
+    if (addressToSaveAfterOrder && userId) {
+      try {
+        const newAddress = await saveInlineAddress(userId, addressToSaveAfterOrder);
+        const { error: linkError } = await supabaseAdmin
+          .from('orders')
+          .update({ address_id: newAddress.id })
+          .eq('id', order.id);
+        if (linkError) console.error('Failed to link saved address to order:', linkError);
+      } catch (addressError) {
+        console.error('Failed to save address for authenticated user:', addressError);
+      }
+    }
 
     // 8a. Mark preorder as converted
     let conversionCompleted = false;
@@ -801,6 +1143,34 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         },
       };
 
+      // Immediate boxes: the confirmation shows the special box, the delivery promise
+      // and the items the database took from the reservation
+      if (immediate) {
+        emailData.isImmediate = true;
+        emailData.editionName = immediate.edition.name;
+        emailData.deliveryPromise = formatWorkingDaysPromise(immediate.edition.delivery_working_days);
+        emailData.deliverByDate = order.deliver_by_date ?? immediate.deliverBy;
+        emailData.comment = immediate.comment ?? undefined;
+        const editionMessages = messagesFor(
+          (immediate.edition.messages ?? []).filter((m) => m.show_in_email),
+          immediate.tier,
+          immediate.mode,
+        );
+        if (editionMessages.length > 0) emailData.editionMessages = editionMessages;
+        if (immediate.mode === 'staff_pick') {
+          // No items yet: staff pick them later
+          emailData.staffPicks = true;
+        } else {
+          emailData.boxItems = (await getOrderItems(order.id)).map((item) => ({
+            categoryName: item.category_name,
+            productName: item.product_name,
+            variantLabel: item.variant_label,
+            size: item.size,
+            quantity: item.quantity,
+          }));
+        }
+      }
+
       // Determine email type based on whether this is a conversion
       const emailType = 'order';
 
@@ -846,6 +1216,43 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         error: emailError instanceof Error ? emailError.message : 'Unknown',
       }));
       emailSent = false;
+    }
+
+    if (immediate) {
+      try {
+        const notification = await sendTransactionalEmail({
+          to: { email: 'info@fitflow.bg', name: 'FitFlow' },
+          subject: `FitFlow - Нова поръчка за специална кутия ${order.order_number}`,
+          textContent: [
+            'Получена е нова поръчка за специална кутия.',
+            `Номер на поръчка: ${order.order_number}`,
+            `Кутия: ${immediate.edition.name}`,
+            `Размер: ${EDITION_TIER_LABELS[immediate.tier]}`,
+            `Начин на избор: ${EDITION_MODE_LABELS[immediate.mode]}`,
+            `Клиент: ${firstName.trim()} ${lastName.trim()}`,
+            `Имейл: ${email.trim().toLowerCase()}`,
+            `Телефон: ${phone || 'Не е посочен'}`,
+            `Очаквана доставка до: ${order.deliver_by_date ?? immediate.deliverBy}`,
+            ...(immediate.comment ? [`Коментар: ${immediate.comment}`] : []),
+            `Админ поръчки: ${process.env.NEXT_PUBLIC_SITE_URL || 'https://fitflow.bg'}/admin/orders`,
+          ].join('\n'),
+          tags: ['order', 'special-box'],
+          category: 'special-box-order-notification',
+          relatedEntityType: 'order',
+          relatedEntityId: order.id,
+        });
+        if (!notification.success) {
+          console.error('Failed to send special-box order notification:', {
+            orderId: order.id,
+            error: notification.error,
+          });
+        }
+      } catch (notificationError) {
+        console.error('Failed to send special-box order notification:', {
+          orderId: order.id,
+          error: notificationError,
+        });
+      }
     }
 
     // 8d. Server-side Meta CAPI event tracking (Purchase = primary conversion)
@@ -895,6 +1302,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         orderId: order.id,
         orderNumber: order.order_number,
         finalPriceEur: priceInfo.finalPriceEur ?? null,
+        // Immediate boxes: the day the parcel must arrive by
+        ...(immediate ? { deliverByDate: order.deliver_by_date } : {}),
         capiEventId: capiEventId ?? null,
         personalizationToken,
         _meta: {

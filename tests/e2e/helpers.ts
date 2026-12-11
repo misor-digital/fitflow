@@ -60,29 +60,49 @@ async function fillField(page: Page, label: string, value: string, nth = 0) {
 }
 
 /**
- * Goes through the order steps for a one-time standard box delivered to an
- * address, and stops on the confirmation step. Pass `guestEmail` when no one
- * is logged in, and `notes` to type order notes before continuing.
+ * The details step of the order flow: opens it with `open` (the click that leads
+ * there), fills the contact and delivery address and goes on to the confirmation
+ * step. Without `open`, navigates through a standard one-time order first.
+ * Pass `guestEmail` when no one is logged in, and `notes` to type order notes.
  */
-export async function fillOneTimeOrder(
+export async function fillDetailsStep(
   page: Page,
-  options: { guestEmail?: string; recipient?: Recipient; notes?: string } = {},
+  options: {
+    guestEmail?: string;
+    recipient?: Recipient;
+    open?: () => Promise<void>;
+    /** The step is already open and a logged-in customer's saved addresses have already loaded */
+    addressesAlreadyLoaded?: boolean;
+    notes?: string;
+  },
 ) {
   const recipient = options.recipient ?? defaultRecipient;
   const isGuest = Boolean(options.guestEmail);
 
-  await page.goto('/order');
-  await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
-  await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
-  await expect(page.getByRole('heading', { level: 2, name: 'Имаш ли хранителни ограничения?' })).toBeVisible();
-  const savedAddressesLoaded = isGuest
-    ? null
-    : page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === '/api/address' && response.request().method() === 'GET',
-      );
-  await page.getByText('Не', { exact: true }).click();
-
+  let savedAddressesLoaded: Promise<unknown> | null = null;
+  if (options.open) {
+    savedAddressesLoaded =
+      isGuest || options.addressesAlreadyLoaded
+        ? null
+        : page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === '/api/address' && response.request().method() === 'GET',
+        );
+    await options.open();
+  } else {
+    await page.goto('/order');
+    await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
+    await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Имаш ли хранителни ограничения?' })).toBeVisible();
+    savedAddressesLoaded =
+      isGuest || options.addressesAlreadyLoaded
+        ? null
+        : page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === '/api/address' && response.request().method() === 'GET',
+        );
+    await page.getByText('Не', { exact: true }).click();
+  }
   await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
   await savedAddressesLoaded;
 
@@ -94,28 +114,46 @@ export async function fillOneTimeOrder(
     await fillField(page, 'Телефон', recipient.phone, 0);
   }
 
-  await page.getByRole('button', { name: /До адрес/ }).click();
+  const usingSavedAddress = !isGuest
+    && await page.getByRole('button', { name: 'промени', exact: true }).isVisible();
+  if (!usingSavedAddress) {
+    // A customer who has ordered before is offered their saved addresses instead of the empty form.
+    const addNewAddress = page.getByRole('button', { name: '+ Добави нов адрес' });
+    if (await addNewAddress.isVisible()) {
+      await addNewAddress.click();
+    }
+    const addressDelivery = page.getByRole('button', { name: /До адрес/ });
+    if (await addressDelivery.isVisible()) {
+      await addressDelivery.click();
+    }
+    await expect(field(page, 'Град')).toBeVisible();
 
-  // A customer who has ordered before is offered their saved addresses instead of the empty form.
-  const addNewAddress = page.getByRole('button', { name: '+ Добави нов адрес' });
-  await expect(addNewAddress.or(field(page, 'Град'))).toBeVisible();
-  if (await addNewAddress.isVisible()) {
-    await addNewAddress.click();
+    // A guest's recipient is the contact, so only logged-in customers fill the recipient fields.
+    if (!isGuest) {
+      await fillField(page, 'Име на получател', recipient.firstName);
+      await fillField(page, 'Фамилия на получател', recipient.lastName);
+      await fillField(page, 'Телефон', recipient.phone, 0);
+    }
+    await fillField(page, 'Град', recipient.city);
+    await fillField(page, 'Пощенски код', recipient.postalCode);
+    await fillField(page, 'Адрес (улица, номер)', recipient.street);
   }
-
-  // A guest's recipient is the contact, so only logged-in customers fill the recipient fields.
-  if (!isGuest) {
-    await fillField(page, 'Име на получател', recipient.firstName);
-    await fillField(page, 'Фамилия на получател', recipient.lastName);
-    await fillField(page, 'Телефон', recipient.phone, 0);
-  }
-  await fillField(page, 'Град', recipient.city);
-  await fillField(page, 'Пощенски код', recipient.postalCode);
-  await fillField(page, 'Адрес (улица, номер)', recipient.street);
   if (options.notes !== undefined) await fillField(page, 'Бележки към поръчката', options.notes);
   await page.getByRole('button', { name: 'Напред' }).click();
 
   await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
+}
+
+/**
+ * Goes through the order steps for a one-time standard box delivered to an
+ * address, and stops on the confirmation step. Pass `guestEmail` when no one
+ * is logged in.
+ */
+export async function fillOneTimeOrder(
+  page: Page,
+  options: { guestEmail?: string; recipient?: Recipient } = {},
+) {
+  await fillDetailsStep(page, options);
 }
 
 /** The "Цена" card on the confirmation step. Labels and amounts are separate elements, so match with `\s*` between them. */

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifySession } from '@/lib/auth/dal';
-import { getOrderById, updateOrderStatus } from '@/lib/data';
+import { getOrderById, updateOrderStatus, readOrderStatus, OrderStatusConflictError } from '@/lib/data';
 import { isValidTransition } from '@/lib/order';
 
 export async function PATCH(
@@ -46,13 +46,26 @@ export async function PATCH(
       );
     }
 
-    // 5. Perform the status update
-    const updated = await updateOrderStatus(
-      orderId,
-      'delivered',
-      session.userId,
-      'Потвърдено от клиента',
-    );
+    // 5. Perform the status update. An immediate order that was confirmed by another
+    // request in the meantime is not a failure: the order is delivered.
+    let updated;
+    try {
+      updated = await updateOrderStatus(
+        orderId,
+        'delivered',
+        session.userId,
+        'Потвърдено от клиента',
+        'shipped',
+      );
+    } catch (err) {
+      if (err instanceof OrderStatusConflictError) {
+        if ((await readOrderStatus(orderId)) === 'delivered') {
+          return NextResponse.json({ success: true, order: { ...order, status: 'delivered' }, alreadyDelivered: true });
+        }
+        return NextResponse.json({ error: err.message }, { status: 409 });
+      }
+      throw err;
+    }
 
     return NextResponse.json({ success: true, order: updated });
   } catch (err) {

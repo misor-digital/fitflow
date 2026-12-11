@@ -820,7 +820,10 @@ CREATE TABLE orders (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
   CONSTRAINT valid_order_type CHECK (
-    order_type IN ('subscription', 'onetime-mystery', 'onetime-revealed', 'direct')
+    order_type IN (
+      'subscription', 'onetime-mystery', 'onetime-revealed', 'direct',
+      'immediate-self-pick', 'immediate-staff-pick'
+    )
   ),
 
   CONSTRAINT valid_delivery_method CHECK (
@@ -855,7 +858,7 @@ COMMENT ON COLUMN orders.address_id IS 'Optional back-reference to saved address
 COMMENT ON COLUMN orders.delivery_method IS 'Delivery method: address (to door), speedy_office (Speedy office pickup) or speedy_automat (Speedy locker pickup)';
 COMMENT ON COLUMN orders.customer_email IS 'Customer email frozen at order time - used for guest tracking';
 COMMENT ON COLUMN orders.delivery_cycle_id IS 'FK to delivery cycle - set for subscription-generated, mystery, and revealed orders';
-COMMENT ON COLUMN orders.order_type IS 'Order origin: subscription (auto-generated), onetime-mystery (ships with cycle batch), onetime-revealed (ships ASAP, past cycle contents), direct (legacy/standard)';
+COMMENT ON COLUMN orders.order_type IS 'Order origin: subscription (auto-generated), onetime-mystery (ships with cycle batch), onetime-revealed (ships ASAP, past cycle contents), direct (legacy/standard), immediate-self-pick (special box, customer chose the items; ships on its own, no cycle), immediate-staff-pick (special box, staff choose the items later; ships on its own, no cycle). Columns edition_id, ship_by_date, deliver_by_date, edition_slots and edition_product_ids are added further down (they reference editions).';
 COMMENT ON COLUMN orders.subscription_id IS 'FK to parent subscription - set for auto-generated subscription cycle orders';
 COMMENT ON COLUMN orders.converted_from_preorder_id IS 'Links to the preorder this order was converted from (if any)';
 COMMENT ON COLUMN orders.subscription_conversion_token IS 'One-time UUID token for order-to-subscription conversion emails. Cleared after conversion.';
@@ -1528,6 +1531,434 @@ GRANT SELECT ON email_unsubscribes TO authenticated;
 GRANT ALL ON email_unsubscribes TO service_role;
 
 
+-- ---------- inventory_categories ----------
+
+CREATE TABLE inventory_categories (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  is_sized BOOLEAN NOT NULL DEFAULT false,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE inventory_categories IS 'Stock categories for immediate boxes';
+COMMENT ON COLUMN inventory_categories.is_sized IS 'Garment-like category: products need garment_part, variants need size';
+
+CREATE TRIGGER trigger_inventory_categories_updated_at
+  BEFORE UPDATE ON inventory_categories FOR EACH ROW
+  EXECUTE FUNCTION update_updated_at_column();
+
+ALTER TABLE inventory_categories ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY inventory_categories_service ON inventory_categories
+  FOR ALL USING (auth.role() = 'service_role');
+
+
+-- ---------- inventory_category_properties ----------
+
+CREATE TABLE inventory_category_properties (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  category_id UUID NOT NULL REFERENCES inventory_categories(id) ON DELETE CASCADE,
+  label TEXT NOT NULL CHECK (char_length(btrim(label)) >= 1),
+  applies_to TEXT NOT NULL CHECK (applies_to IN ('product', 'variant')),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE inventory_category_properties IS 'Staff-defined, display-only properties per category; values live in properties JSONB on products/variants keyed by property id';
+
+CREATE INDEX idx_inventory_category_properties_category ON inventory_category_properties(category_id);
+
+ALTER TABLE inventory_category_properties ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY inventory_category_properties_service ON inventory_category_properties
+  FOR ALL USING (auth.role() = 'service_role');
+
+
+-- ---------- inventory_products ----------
+
+CREATE TABLE inventory_products (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  category_id UUID NOT NULL REFERENCES inventory_categories(id) ON DELETE RESTRICT,
+  name TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  description TEXT,
+  image_url TEXT,
+  is_vegan BOOLEAN NOT NULL DEFAULT false,
+  garment_part TEXT CHECK (garment_part IN ('top', 'bottom')),
+  properties JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(properties) = 'object'),
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE inventory_products IS 'Stock products; each has one or more variants holding the quantity';
+
+CREATE INDEX idx_inventory_products_category ON inventory_products(category_id);
+
+CREATE TRIGGER trigger_inventory_products_updated_at
+  BEFORE UPDATE ON inventory_products FOR EACH ROW
+  EXECUTE FUNCTION update_updated_at_column();
+
+ALTER TABLE inventory_products ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY inventory_products_service ON inventory_products
+  FOR ALL USING (auth.role() = 'service_role');
+
+
+-- ---------- inventory_variants ----------
+
+CREATE TABLE inventory_variants (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id UUID NOT NULL REFERENCES inventory_products(id) ON DELETE RESTRICT,
+  label TEXT NOT NULL DEFAULT '',
+  colour_hex TEXT CHECK (colour_hex ~ '^#[0-9A-Fa-f]{6}$'),
+  size TEXT,
+  image_url TEXT,
+  properties JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(properties) = 'object'),
+  quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE inventory_variants IS 'Stock variants (flavour / colour / size). quantity changes only via record_inventory_movement()';
+COMMENT ON COLUMN inventory_variants.label IS 'Flavour or colour name; may be empty for single-variant products';
+COMMENT ON COLUMN inventory_variants.size IS 'Value from the options set sizes; only for products in sized categories';
+
+CREATE INDEX idx_inventory_variants_product ON inventory_variants(product_id);
+
+CREATE TRIGGER trigger_inventory_variants_updated_at
+  BEFORE UPDATE ON inventory_variants FOR EACH ROW
+  EXECUTE FUNCTION update_updated_at_column();
+
+-- Quantity guard: quantity may only change inside record_inventory_movement()
+CREATE OR REPLACE FUNCTION guard_inventory_variant_quantity()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  IF COALESCE(current_setting('fitflow.inventory_movement', true), 'off') = 'on' THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.quantity <> 0 THEN
+      RAISE EXCEPTION 'inventory_variants.quantity can only be changed through record_inventory_movement';
+    END IF;
+  ELSIF NEW.quantity IS DISTINCT FROM OLD.quantity THEN
+    RAISE EXCEPTION 'inventory_variants.quantity can only be changed through record_inventory_movement';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trigger_inventory_variants_quantity_guard
+  BEFORE INSERT OR UPDATE ON inventory_variants FOR EACH ROW
+  EXECUTE FUNCTION guard_inventory_variant_quantity();
+
+ALTER TABLE inventory_variants ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY inventory_variants_service ON inventory_variants
+  FOR ALL USING (auth.role() = 'service_role');
+
+
+-- ---------- inventory_movements (append-only ledger) ----------
+
+CREATE TABLE inventory_movements (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  seq BIGINT GENERATED ALWAYS AS IDENTITY,
+  variant_id UUID NOT NULL REFERENCES inventory_variants(id) ON DELETE RESTRICT,
+  delta INTEGER NOT NULL CHECK (delta <> 0),
+  quantity_after INTEGER NOT NULL CHECK (quantity_after >= 0),
+  reason TEXT NOT NULL CHECK (reason IN ('restock', 'correction', 'write_off', 'order', 'assignment', 'cancellation')),
+  note TEXT,
+  order_id UUID REFERENCES orders(id) ON DELETE SET NULL,
+  created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE inventory_movements IS 'Append-only stock ledger: who changed which variant quantity, why, and for which order';
+COMMENT ON COLUMN inventory_movements.seq IS 'Monotonic write order (assigned while the inventory lock is held); use it, not created_at, to order history';
+
+CREATE INDEX idx_inventory_movements_variant ON inventory_movements(variant_id, created_at DESC);
+CREATE INDEX idx_inventory_movements_variant_seq ON inventory_movements(variant_id, seq DESC);
+CREATE INDEX idx_inventory_movements_order ON inventory_movements(order_id);
+
+-- Rejects every UPDATE/DELETE except the ON DELETE SET NULL cascades
+-- (an UPDATE that only sets order_id and/or created_by to NULL).
+CREATE OR REPLACE FUNCTION prevent_inventory_movement_changes()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND (NEW.order_id IS NULL OR NEW.order_id IS NOT DISTINCT FROM OLD.order_id)
+     AND (NEW.created_by IS NULL OR NEW.created_by IS NOT DISTINCT FROM OLD.created_by)
+     AND (NEW.id, NEW.seq, NEW.variant_id, NEW.delta, NEW.quantity_after, NEW.reason, NEW.note, NEW.created_at)
+         IS NOT DISTINCT FROM
+         (OLD.id, OLD.seq, OLD.variant_id, OLD.delta, OLD.quantity_after, OLD.reason, OLD.note, OLD.created_at)
+  THEN
+    RETURN NEW;
+  END IF;
+
+  RAISE EXCEPTION 'inventory_movements is append-only';
+END;
+$$;
+
+CREATE TRIGGER trigger_inventory_movements_append_only
+  BEFORE UPDATE OR DELETE ON inventory_movements FOR EACH ROW
+  EXECUTE FUNCTION prevent_inventory_movement_changes();
+
+ALTER TABLE inventory_movements ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY inventory_movements_service ON inventory_movements
+  FOR ALL USING (auth.role() = 'service_role');
+
+
+-- ---------- editions ("Специални кутии") ----------
+
+CREATE TABLE editions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug TEXT NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
+  name TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  intro TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT false,
+  archived_at TIMESTAMPTZ,
+  modes TEXT[] NOT NULL CHECK (cardinality(modes) >= 1 AND modes <@ ARRAY['self_pick', 'staff_pick']),
+  tiers TEXT[] NOT NULL CHECK (cardinality(tiers) >= 1 AND tiers <@ ARRAY['standard', 'premium']),
+  delivery_working_days INTEGER NOT NULL DEFAULT 3 CHECK (delivery_working_days BETWEEN 1 AND 15),
+  preset TEXT NOT NULL DEFAULT 'default',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE editions IS 'Special boxes ("Специални кутии"): one row per box page, shipped on its own (not with a monthly cycle)';
+COMMENT ON COLUMN editions.archived_at IS 'When the edition was archived; archived editions are inactive and unavailable to customers';
+COMMENT ON COLUMN editions.modes IS 'Ways to order: self_pick (Избери сам) and/or staff_pick (Остави избора на нас)';
+COMMENT ON COLUMN editions.tiers IS 'Box tiers offered: standard and/or premium (prices come from onetime-standard / onetime-premium)';
+COMMENT ON COLUMN editions.delivery_working_days IS 'Arrival deadline in Bulgarian working days after the order date';
+COMMENT ON COLUMN editions.preset IS 'Style preset name; validated in code against the preset registry, not here';
+
+CREATE TRIGGER trigger_editions_updated_at
+  BEFORE UPDATE ON editions FOR EACH ROW
+  EXECUTE FUNCTION update_updated_at_column();
+
+CREATE OR REPLACE FUNCTION prevent_active_archived_edition()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NEW.archived_at IS NOT NULL AND NEW.is_active THEN
+    RAISE EXCEPTION 'EDITION_ARCHIVED';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trigger_editions_prevent_active_when_archived
+  BEFORE INSERT OR UPDATE OF is_active, archived_at ON editions
+  FOR EACH ROW
+  EXECUTE FUNCTION prevent_active_archived_edition();
+
+REVOKE ALL ON FUNCTION prevent_active_archived_edition() FROM PUBLIC, anon, authenticated;
+
+ALTER TABLE editions ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY editions_service ON editions
+  FOR ALL USING (auth.role() = 'service_role');
+
+
+-- ---------- edition_slots ----------
+
+CREATE TABLE edition_slots (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  edition_id UUID NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+  tier TEXT NOT NULL CHECK (tier IN ('standard', 'premium')),
+  category_id UUID NOT NULL REFERENCES inventory_categories(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 20),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (edition_id, tier, category_id)
+);
+
+COMMENT ON TABLE edition_slots IS 'Box structure per tier: how many items from which category, e.g. 4 x snacks';
+
+CREATE INDEX idx_edition_slots_category ON edition_slots(category_id);
+
+ALTER TABLE edition_slots ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY edition_slots_service ON edition_slots
+  FOR ALL USING (auth.role() = 'service_role');
+
+
+-- ---------- edition_products ----------
+
+CREATE TABLE edition_products (
+  edition_id UUID NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES inventory_products(id) ON DELETE CASCADE,
+  PRIMARY KEY (edition_id, product_id)
+);
+
+COMMENT ON TABLE edition_products IS 'Optional limit list: when an edition has rows here only these products can go in the box; none = every active product in the slot categories';
+
+CREATE INDEX idx_edition_products_product ON edition_products(product_id);
+
+ALTER TABLE edition_products ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY edition_products_service ON edition_products
+  FOR ALL USING (auth.role() = 'service_role');
+
+
+-- ---------- edition_messages (migration 20261205130000_create_edition_messages) ----------
+
+CREATE TABLE edition_messages (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  edition_id UUID NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+  body TEXT NOT NULL CHECK (char_length(btrim(body)) BETWEEN 1 AND 1000),
+  tiers TEXT[] NOT NULL CHECK (cardinality(tiers) >= 1 AND tiers <@ ARRAY['standard', 'premium']),
+  modes TEXT[] NOT NULL CHECK (cardinality(modes) >= 1 AND modes <@ ARRAY['self_pick', 'staff_pick']),
+  show_on_page BOOLEAN NOT NULL DEFAULT false,
+  show_in_checkout BOOLEAN NOT NULL DEFAULT false,
+  show_in_email BOOLEAN NOT NULL DEFAULT false,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (show_on_page OR show_in_checkout OR show_in_email)
+);
+
+COMMENT ON TABLE edition_messages IS 'Customer notices of a special box, each for chosen tiers and ways of ordering, shown on the edition page, at checkout and/or in the confirmation email';
+
+CREATE INDEX idx_edition_messages_edition ON edition_messages(edition_id, sort_order);
+
+ALTER TABLE edition_messages ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY edition_messages_service ON edition_messages
+  FOR ALL USING (auth.role() = 'service_role');
+
+
+-- ---------- inventory_reservations (migration 20261201140000_create_inventory_reservations) ----------
+-- Short hold on stock while a customer goes from the "Избери сам" wizard to
+-- checkout. Never changes quantity and never writes movements.
+
+CREATE TABLE inventory_reservations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  token TEXT NOT NULL CHECK (char_length(btrim(token)) >= 1),
+  edition_id UUID NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+  tier TEXT NOT NULL CHECK (tier IN ('standard', 'premium')),
+  size_upper TEXT,
+  size_lower TEXT,
+  edition_slots JSONB NOT NULL CHECK (jsonb_typeof(edition_slots) = 'array'),
+  edition_product_ids UUID[],
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'consumed', 'released')),
+  expires_at TIMESTAMPTZ NOT NULL,
+  order_id UUID REFERENCES orders(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE inventory_reservations IS 'Short-lived hold on stock for one box in the checkout hand-off; never changes quantity';
+COMMENT ON COLUMN inventory_reservations.token IS 'Random token from the visitor''s httpOnly cookie; at most one active reservation per token';
+COMMENT ON COLUMN inventory_reservations.edition_slots IS 'Snapshot of the tier''s slots when the reservation was made; the order uses this, not the current edition';
+COMMENT ON COLUMN inventory_reservations.edition_product_ids IS 'Snapshot of the edition''s product limit list; NULL = every active product in the slot categories';
+COMMENT ON COLUMN inventory_reservations.status IS 'active = counts against availability until expires_at; consumed = turned into an order; released = given back';
+
+CREATE UNIQUE INDEX idx_inventory_reservations_active_token
+  ON inventory_reservations(token) WHERE status = 'active';
+CREATE INDEX idx_inventory_reservations_status_expires
+  ON inventory_reservations(status, expires_at);
+CREATE INDEX idx_inventory_reservations_edition ON inventory_reservations(edition_id);
+CREATE INDEX idx_inventory_reservations_order ON inventory_reservations(order_id);
+
+ALTER TABLE inventory_reservations ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY inventory_reservations_service ON inventory_reservations
+  FOR ALL USING (auth.role() = 'service_role');
+
+
+-- ---------- inventory_reservation_items ----------
+
+CREATE TABLE inventory_reservation_items (
+  reservation_id UUID NOT NULL REFERENCES inventory_reservations(id) ON DELETE CASCADE,
+  variant_id UUID NOT NULL REFERENCES inventory_variants(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  PRIMARY KEY (reservation_id, variant_id)
+);
+
+COMMENT ON TABLE inventory_reservation_items IS 'Variants and quantities held by a reservation';
+
+CREATE INDEX idx_inventory_reservation_items_variant ON inventory_reservation_items(variant_id);
+
+ALTER TABLE inventory_reservation_items ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY inventory_reservation_items_service ON inventory_reservation_items
+  FOR ALL USING (auth.role() = 'service_role');
+
+-- Privileges (migration 20261201141000_harden_reservations): no default table
+-- grants (RLS does not cover TRUNCATE). service_role reads, and may set status /
+-- expires_at; rows are written by the SECURITY DEFINER reservation functions only.
+REVOKE ALL ON inventory_reservations, inventory_reservation_items
+FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON inventory_reservations, inventory_reservation_items TO service_role;
+GRANT UPDATE (status, expires_at) ON inventory_reservations TO service_role;
+
+
+-- ---------- orders: immediate-order columns (migration 20261201150000_immediate_orders) ----------
+-- Added here because they reference editions, which is created after orders.
+
+ALTER TABLE orders
+  ADD COLUMN edition_id UUID REFERENCES editions(id) ON DELETE SET NULL,
+  ADD COLUMN ship_by_date DATE,
+  ADD COLUMN deliver_by_date DATE,
+  ADD COLUMN edition_slots JSONB,
+  ADD COLUMN edition_product_ids UUID[];
+
+COMMENT ON COLUMN orders.edition_id IS 'The special box (edition) an immediate order was placed on; SET NULL if the edition is deleted';
+COMMENT ON COLUMN orders.ship_by_date IS 'Immediate orders: the last working day to hand the parcel to the courier';
+COMMENT ON COLUMN orders.deliver_by_date IS 'Immediate orders: the working day by which the parcel must arrive (the promise made to the customer)';
+COMMENT ON COLUMN orders.edition_slots IS 'Immediate orders: snapshot of the tier''s slots at order time [{ category_id, category_name, quantity, is_sized }]';
+COMMENT ON COLUMN orders.edition_product_ids IS 'Immediate orders: snapshot of the edition''s product limit list at order time; NULL = every active product in the slot categories';
+
+CREATE INDEX idx_orders_ship_by_date ON orders(ship_by_date) WHERE ship_by_date IS NOT NULL;
+
+
+-- ---------- order_items (migration 20261201150000_immediate_orders) ----------
+-- Item lines of an immediate order. Name / label / size / colour are a snapshot at
+-- order time and are never updated from the product later.
+
+CREATE TABLE order_items (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  variant_id UUID REFERENCES inventory_variants(id) ON DELETE SET NULL,
+  product_id UUID REFERENCES inventory_products(id) ON DELETE SET NULL,
+  category_id UUID REFERENCES inventory_categories(id) ON DELETE SET NULL,
+  category_name TEXT NOT NULL,
+  product_name TEXT NOT NULL,
+  variant_label TEXT NOT NULL DEFAULT '',
+  size TEXT,
+  colour_hex TEXT,
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  source TEXT NOT NULL CHECK (source IN ('customer', 'staff')),
+  added_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  restocked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE order_items IS 'Item lines of an immediate order. Names, label, size and colour are a snapshot at order time. source: customer (chosen in the wizard) or staff (assigned later)';
+COMMENT ON COLUMN order_items.restocked_at IS 'Set when this line''s stock was returned on cancellation; each line is restocked at most once';
+
+CREATE INDEX idx_order_items_order ON order_items(order_id);
+
+ALTER TABLE order_items ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY order_items_service ON order_items
+  FOR ALL USING (auth.role() = 'service_role');
+
+-- Read-only for the service role (migration 20261201151000_immediate_orders_guards):
+-- lines are written by the SECURITY DEFINER functions and the restock trigger.
+REVOKE ALL ON order_items FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON order_items TO service_role;
+
+
 -- ============================================================================
 -- 4. RPC Functions
 -- ============================================================================
@@ -1819,6 +2250,1582 @@ $$;
 
 COMMENT ON FUNCTION increment_email_usage IS 'Atomically increment email usage counter and return current state. Type must be transactional or campaign.';
 
+
+-- Only way to change inventory_variants.quantity (see inventory tables above).
+-- Takes the global inventory advisory lock, locks the variant row, refuses to go
+-- below zero, writes the ledger row. Does not commit; the advisory lock is
+-- re-entrant, so other functions holding it can call this inside their transaction.
+CREATE OR REPLACE FUNCTION record_inventory_movement(
+  p_variant_id UUID,
+  p_delta INTEGER,
+  p_reason TEXT,
+  p_note TEXT,
+  p_order_id UUID,
+  p_actor UUID
+) RETURNS inventory_movements
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_quantity INTEGER;
+  v_new_qty INTEGER;
+  v_row inventory_movements;
+BEGIN
+  -- Global inventory lock (transaction-level, re-entrant): serialises staff stock
+  -- changes with reservation and capacity checks that take the same lock.
+  PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
+
+  IF p_delta IS NULL OR p_delta = 0 THEN
+    RAISE EXCEPTION 'Inventory movement delta must be a non-zero number';
+  END IF;
+
+  SELECT quantity INTO v_quantity
+  FROM inventory_variants
+  WHERE id = p_variant_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Inventory variant not found: %', p_variant_id;
+  END IF;
+
+  v_new_qty := v_quantity + p_delta;
+
+  IF v_new_qty < 0 THEN
+    RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'INSUFFICIENT_STOCK:' || p_variant_id;
+  END IF;
+
+  PERFORM set_config('fitflow.inventory_movement', 'on', true);
+  UPDATE inventory_variants SET quantity = v_new_qty WHERE id = p_variant_id;
+  PERFORM set_config('fitflow.inventory_movement', 'off', true);
+
+  INSERT INTO inventory_movements (variant_id, delta, quantity_after, reason, note, order_id, created_by)
+  VALUES (p_variant_id, p_delta, v_new_qty, p_reason, p_note, p_order_id, p_actor)
+  RETURNING * INTO v_row;
+
+  RETURN v_row;
+END;
+$$;
+
+COMMENT ON FUNCTION record_inventory_movement IS 'Only way to change inventory_variants.quantity. Raises INSUFFICIENT_STOCK:<variant id> when the result would be below zero.';
+
+REVOKE ALL ON FUNCTION record_inventory_movement(UUID, INTEGER, TEXT, TEXT, UUID, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION record_inventory_movement(UUID, INTEGER, TEXT, TEXT, UUID, UUID) TO service_role;
+
+-- Inventory privileges (migrations 20261201120500_harden_inventory and
+-- 20261201121000_inventory_privileges): application roles get only what the app
+-- uses; no TRIGGER / REFERENCES / TRUNCATE, no access to the movements sequence.
+REVOKE ALL ON
+  inventory_categories, inventory_category_properties, inventory_products,
+  inventory_variants, inventory_movements
+FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON
+  inventory_categories, inventory_category_properties, inventory_products,
+  inventory_variants, inventory_movements
+TO service_role;
+GRANT INSERT, UPDATE, DELETE ON
+  inventory_categories, inventory_category_properties, inventory_products
+TO service_role;
+-- Variants: every column except quantity; movements: read only
+GRANT INSERT (id, product_id, label, colour_hex, size, image_url, properties, is_active, sort_order, created_at, updated_at),
+      UPDATE (id, product_id, label, colour_hex, size, image_url, properties, is_active, sort_order, created_at, updated_at)
+ON inventory_variants TO service_role;
+REVOKE ALL ON SEQUENCE inventory_movements_seq_seq FROM PUBLIC, anon, authenticated, service_role;
+
+-- Sized / non-sized rules, enforced under the category row lock so they cannot race.
+-- A product's category and a variant's product are immutable.
+CREATE OR REPLACE FUNCTION check_inventory_product_category()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_sized BOOLEAN;
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.category_id IS DISTINCT FROM OLD.category_id THEN
+    RAISE EXCEPTION 'PRODUCT_CATEGORY_IMMUTABLE';
+  END IF;
+
+  SELECT is_sized INTO v_sized
+  FROM inventory_categories
+  WHERE id = NEW.category_id
+  FOR SHARE;
+
+  IF NOT FOUND THEN
+    RETURN NEW; -- the foreign key reports the missing category
+  END IF;
+
+  IF v_sized AND NEW.garment_part IS NULL THEN
+    RAISE EXCEPTION 'GARMENT_PART_REQUIRED';
+  END IF;
+  IF NOT v_sized AND NEW.garment_part IS NOT NULL THEN
+    RAISE EXCEPTION 'GARMENT_PART_NOT_ALLOWED';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trigger_inventory_products_category_check
+  BEFORE INSERT OR UPDATE OF category_id, garment_part ON inventory_products FOR EACH ROW
+  EXECUTE FUNCTION check_inventory_product_category();
+
+CREATE OR REPLACE FUNCTION check_inventory_variant_size()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_sized BOOLEAN;
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.product_id IS DISTINCT FROM OLD.product_id THEN
+    RAISE EXCEPTION 'VARIANT_PRODUCT_IMMUTABLE';
+  END IF;
+
+  -- The product's category cannot change, so this join is stable; the share
+  -- locks keep the category's is_sized from changing while the variant is written.
+  SELECT c.is_sized INTO v_sized
+  FROM inventory_products p
+  JOIN inventory_categories c ON c.id = p.category_id
+  WHERE p.id = NEW.product_id
+  FOR SHARE OF p, c;
+
+  IF NOT FOUND THEN
+    RETURN NEW; -- the foreign key reports the missing product
+  END IF;
+
+  IF v_sized AND (NEW.size IS NULL OR btrim(NEW.size) = '') THEN
+    RAISE EXCEPTION 'SIZE_REQUIRED';
+  END IF;
+  IF NOT v_sized AND NEW.size IS NOT NULL THEN
+    RAISE EXCEPTION 'SIZE_NOT_ALLOWED';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trigger_inventory_variants_size_check
+  BEFORE INSERT OR UPDATE OF product_id, size ON inventory_variants FOR EACH ROW
+  EXECUTE FUNCTION check_inventory_variant_size();
+
+CREATE OR REPLACE FUNCTION check_inventory_category_sized_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NEW.is_sized IS DISTINCT FROM OLD.is_sized
+     AND EXISTS (SELECT 1 FROM inventory_products WHERE category_id = OLD.id) THEN
+    RAISE EXCEPTION 'CATEGORY_HAS_PRODUCTS';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trigger_inventory_categories_sized_check
+  BEFORE UPDATE OF is_sized ON inventory_categories FOR EACH ROW
+  EXECUTE FUNCTION check_inventory_category_sized_change();
+
+-- Trigger functions are not callable by application roles
+REVOKE ALL ON FUNCTION guard_inventory_variant_quantity() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION prevent_inventory_movement_changes() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION check_inventory_product_category() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION check_inventory_variant_size() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION check_inventory_category_sized_change() FROM PUBLIC, anon, authenticated, service_role;
+
+
+-- Editions functions (migrations 20261201130000_create_editions and
+-- 20261201131000_editions_consistency).
+-- Slot-category activity is deliberately not enforced: a category can be switched
+-- off in the inventory admin at any time, so the storefront treats a tier with an
+-- inactive slot category as unavailable.
+
+-- Raises when the stored structure breaks a rule; called under the edition row lock.
+CREATE OR REPLACE FUNCTION check_edition_structure(p_edition_id UUID)
+RETURNS VOID
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_tiers TEXT[];
+  v_tier TEXT;
+BEGIN
+  SELECT tiers INTO v_tiers FROM editions WHERE id = p_edition_id;
+
+  IF EXISTS (
+    SELECT 1 FROM edition_slots WHERE edition_id = p_edition_id AND NOT (tier = ANY (v_tiers))
+  ) THEN
+    RAISE EXCEPTION 'SLOT_TIER_NOT_ENABLED';
+  END IF;
+
+  FOREACH v_tier IN ARRAY v_tiers LOOP
+    IF NOT EXISTS (SELECT 1 FROM edition_slots WHERE edition_id = p_edition_id AND tier = v_tier) THEN
+      RAISE EXCEPTION 'TIER_WITHOUT_SLOTS:%', v_tier;
+    END IF;
+  END LOOP;
+
+  IF EXISTS (
+    SELECT 1
+    FROM edition_products ep
+    JOIN inventory_products p ON p.id = ep.product_id
+    WHERE ep.edition_id = p_edition_id
+      AND p.category_id NOT IN (SELECT category_id FROM edition_slots WHERE edition_id = p_edition_id)
+  ) THEN
+    RAISE EXCEPTION 'PRODUCT_NOT_IN_SLOT_CATEGORIES';
+  END IF;
+
+  -- A self-pick reservation holds at most 30 items and a staff-pick assignment takes at
+  -- most 30 lines, so no tier of any edition can be larger
+  -- (migrations 20261201141000_harden_reservations, 20261201161000_staff_pick_hardening)
+  IF EXISTS (
+    SELECT 1
+    FROM edition_slots
+    WHERE edition_id = p_edition_id
+    GROUP BY tier
+    HAVING SUM(quantity) > 30
+  ) THEN
+    RAISE EXCEPTION 'BOX_TOO_LARGE';
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION check_edition_structure(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION check_edition_structure(UUID) TO service_role;
+
+-- Creates (p_id NULL) or updates an edition in one transaction. Create: p_fields
+-- holds every field. Update: p_fields holds only the fields to change; p_slots /
+-- p_product_ids are NULL to keep the stored ones, otherwise they replace them.
+-- p_expected_updated_at, when given, must equal the current updated_at (else STALE_EDITION).
+CREATE OR REPLACE FUNCTION save_edition(
+  p_id UUID,
+  p_fields JSONB,
+  p_slots JSONB,
+  p_product_ids UUID[],
+  p_expected_updated_at TIMESTAMPTZ DEFAULT NULL
+) RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_id UUID;
+  v_current TIMESTAMPTZ;
+  v_tiers TEXT[];
+  v_replace_slots BOOLEAN := p_slots IS NOT NULL AND jsonb_typeof(p_slots) = 'array';
+  v_result JSONB;
+BEGIN
+  IF p_id IS NULL THEN
+    INSERT INTO editions (slug, name, intro, is_active, modes, tiers, delivery_working_days, preset, sort_order)
+    VALUES (
+      p_fields->>'slug',
+      p_fields->>'name',
+      p_fields->>'intro',
+      COALESCE((p_fields->>'is_active')::boolean, false),
+      ARRAY(SELECT jsonb_array_elements_text(p_fields->'modes')),
+      ARRAY(SELECT jsonb_array_elements_text(p_fields->'tiers')),
+      COALESCE((p_fields->>'delivery_working_days')::integer, 3),
+      COALESCE(p_fields->>'preset', 'default'),
+      COALESCE((p_fields->>'sort_order')::integer, 0)
+    )
+    RETURNING id INTO v_id;
+  ELSE
+    SELECT updated_at INTO v_current FROM editions WHERE id = p_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'EDITION_NOT_FOUND';
+    END IF;
+    IF p_expected_updated_at IS NOT NULL AND v_current <> p_expected_updated_at THEN
+      RAISE EXCEPTION 'STALE_EDITION';
+    END IF;
+
+    -- Fields that were not sent keep the value read under the lock above
+    UPDATE editions SET
+      slug = CASE WHEN p_fields ? 'slug' THEN p_fields->>'slug' ELSE slug END,
+      name = CASE WHEN p_fields ? 'name' THEN p_fields->>'name' ELSE name END,
+      intro = CASE WHEN p_fields ? 'intro' THEN p_fields->>'intro' ELSE intro END,
+      is_active = CASE WHEN p_fields ? 'is_active' THEN (p_fields->>'is_active')::boolean ELSE is_active END,
+      modes = CASE WHEN p_fields ? 'modes'
+                   THEN ARRAY(SELECT jsonb_array_elements_text(p_fields->'modes')) ELSE modes END,
+      tiers = CASE WHEN p_fields ? 'tiers'
+                   THEN ARRAY(SELECT jsonb_array_elements_text(p_fields->'tiers')) ELSE tiers END,
+      delivery_working_days = CASE WHEN p_fields ? 'delivery_working_days'
+                   THEN (p_fields->>'delivery_working_days')::integer ELSE delivery_working_days END,
+      preset = CASE WHEN p_fields ? 'preset' THEN p_fields->>'preset' ELSE preset END,
+      sort_order = CASE WHEN p_fields ? 'sort_order'
+                   THEN (p_fields->>'sort_order')::integer ELSE sort_order END
+    WHERE id = p_id
+    RETURNING id, tiers INTO v_id, v_tiers;
+
+    IF v_replace_slots THEN
+      DELETE FROM edition_slots WHERE edition_id = v_id;
+    ELSE
+      -- Kept slots of a tier that was just switched off go with it
+      DELETE FROM edition_slots WHERE edition_id = v_id AND NOT (tier = ANY (v_tiers));
+    END IF;
+
+    IF p_product_ids IS NOT NULL THEN
+      DELETE FROM edition_products WHERE edition_id = v_id;
+    END IF;
+  END IF;
+
+  IF v_replace_slots THEN
+    INSERT INTO edition_slots (edition_id, tier, category_id, quantity, sort_order)
+    SELECT v_id, s.tier, s.category_id, s.quantity, COALESCE(s.sort_order, 0)
+    FROM jsonb_to_recordset(p_slots)
+      AS s(tier TEXT, category_id UUID, quantity INTEGER, sort_order INTEGER);
+  END IF;
+
+  IF p_product_ids IS NOT NULL AND cardinality(p_product_ids) > 0 THEN
+    INSERT INTO edition_products (edition_id, product_id)
+    SELECT DISTINCT v_id, pid FROM unnest(p_product_ids) AS pid;
+  END IF;
+
+  PERFORM check_edition_structure(v_id);
+
+  -- Read back while the row lock is still held: this is exactly what was committed
+  SELECT get_editions_full(v_id, NULL) -> 0 INTO v_result;
+  RETURN v_result;
+END;
+$$;
+
+COMMENT ON FUNCTION save_edition IS 'Creates or updates an edition with its slots and product limit list in one transaction; locks the edition row, rejects stale saves (STALE_EDITION) and enforces the structure rules and returns the saved edition (JSON, as one element of get_editions_full) read under the lock';
+
+REVOKE ALL ON FUNCTION save_edition(UUID, JSONB, JSONB, UUID[], TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION save_edition(UUID, JSONB, JSONB, UUID[], TIMESTAMPTZ) TO service_role;
+
+CREATE OR REPLACE FUNCTION set_edition_active(
+  p_id UUID,
+  p_active BOOLEAN,
+  p_expected_updated_at TIMESTAMPTZ DEFAULT NULL
+) RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_current TIMESTAMPTZ;
+  v_result JSONB;
+BEGIN
+  SELECT updated_at INTO v_current FROM editions WHERE id = p_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'EDITION_NOT_FOUND';
+  END IF;
+  IF p_expected_updated_at IS NOT NULL AND v_current <> p_expected_updated_at THEN
+    RAISE EXCEPTION 'STALE_EDITION';
+  END IF;
+
+  IF p_active THEN
+    PERFORM check_edition_structure(p_id);
+  END IF;
+
+  UPDATE editions SET is_active = p_active WHERE id = p_id;
+
+  SELECT get_editions_full(p_id, NULL) -> 0 INTO v_result;
+  RETURN v_result;
+END;
+$$;
+
+COMMENT ON FUNCTION set_edition_active IS 'Switches an edition on or off under the edition row lock; switching on needs a valid structure; returns the edition (JSON) read under the lock';
+
+REVOKE ALL ON FUNCTION set_edition_active(UUID, BOOLEAN, TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION set_edition_active(UUID, BOOLEAN, TIMESTAMPTZ) TO service_role;
+
+CREATE OR REPLACE FUNCTION set_edition_archived(
+  p_id UUID,
+  p_archived BOOLEAN,
+  p_expected_updated_at TIMESTAMPTZ DEFAULT NULL
+) RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_current TIMESTAMPTZ;
+  v_archived_at TIMESTAMPTZ;
+  v_result JSONB;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
+
+  SELECT updated_at, archived_at
+  INTO v_current, v_archived_at
+  FROM editions
+  WHERE id = p_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'EDITION_NOT_FOUND';
+  END IF;
+  IF p_expected_updated_at IS NOT NULL AND v_current <> p_expected_updated_at THEN
+    RAISE EXCEPTION 'STALE_EDITION';
+  END IF;
+
+  IF (v_archived_at IS NOT NULL) IS DISTINCT FROM p_archived THEN
+    IF p_archived THEN
+      UPDATE editions
+      SET archived_at = now(), is_active = false
+      WHERE id = p_id;
+
+      UPDATE inventory_reservations
+      SET status = 'released'
+      WHERE edition_id = p_id AND status = 'active';
+    ELSE
+      UPDATE editions
+      SET archived_at = NULL
+      WHERE id = p_id;
+    END IF;
+  END IF;
+
+  SELECT get_editions_full(p_id, NULL) -> 0 INTO v_result;
+  RETURN v_result;
+END;
+$$;
+
+COMMENT ON FUNCTION set_edition_archived IS 'Archives or restores an edition under the inventory and edition locks; archiving deactivates it and releases active reservations; restore leaves it inactive';
+
+REVOKE ALL ON FUNCTION set_edition_archived(UUID, BOOLEAN, TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION set_edition_archived(UUID, BOOLEAN, TIMESTAMPTZ) TO service_role;
+
+-- One statement, one snapshot: editions with their slots and product ids as a JSON
+-- array ordered by sort_order, name, id. Filter by id or slug; none = every edition.
+CREATE OR REPLACE FUNCTION get_editions_full(p_id UUID DEFAULT NULL, p_slug TEXT DEFAULT NULL)
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT COALESCE(
+    jsonb_agg(
+      to_jsonb(e) || jsonb_build_object(
+        'slots', COALESCE((
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'id', s.id,
+              'edition_id', s.edition_id,
+              'tier', s.tier,
+              'category_id', s.category_id,
+              'quantity', s.quantity,
+              'sort_order', s.sort_order,
+              'category_name', c.name,
+              'is_sized', c.is_sized,
+              'category_is_active', c.is_active
+            )
+            ORDER BY CASE s.tier WHEN 'standard' THEN 0 ELSE 1 END, s.sort_order, s.id
+          )
+          FROM edition_slots s
+          JOIN inventory_categories c ON c.id = s.category_id
+          WHERE s.edition_id = e.id
+        ), '[]'::jsonb),
+        'product_ids', COALESCE((
+          SELECT jsonb_agg(ep.product_id ORDER BY ep.product_id)
+          FROM edition_products ep
+          WHERE ep.edition_id = e.id
+        ), '[]'::jsonb),
+        'messages', COALESCE((
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'id', m.id,
+              'body', m.body,
+              'tiers', m.tiers,
+              'modes', m.modes,
+              'show_on_page', m.show_on_page,
+              'show_in_checkout', m.show_in_checkout,
+              'show_in_email', m.show_in_email
+            )
+            ORDER BY m.sort_order, m.id
+          )
+          FROM edition_messages m
+          WHERE m.edition_id = e.id
+        ), '[]'::jsonb)
+      )
+      ORDER BY e.sort_order, e.name, e.id
+    ),
+    '[]'::jsonb
+  )
+  FROM editions e
+  WHERE (p_id IS NULL OR e.id = p_id)
+    AND (p_slug IS NULL OR e.slug = p_slug);
+$$;
+
+COMMENT ON FUNCTION get_editions_full IS 'Editions with slots (category name, is_sized, category_is_active), product ids and customer messages read in one statement; filter by id or slug, none = all';
+
+REVOKE ALL ON FUNCTION get_editions_full(UUID, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION get_editions_full(UUID, TEXT) TO service_role;
+
+-- Replaces every customer message of an edition (migration 20261205130000_create_edition_messages)
+-- under the edition row lock WITHOUT updating the edition: updated_at stays, so customers
+-- mid-checkout are not refused with EDITION_CHANGED. Raises EDITION_NOT_FOUND or
+-- TOO_MANY_MESSAGES (more than 10). Returns the saved messages as a JSON array.
+CREATE OR REPLACE FUNCTION save_edition_messages(p_edition_id UUID, p_messages JSONB)
+RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_result JSONB;
+BEGIN
+  PERFORM 1 FROM editions WHERE id = p_edition_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'EDITION_NOT_FOUND';
+  END IF;
+
+  IF p_messages IS NULL OR jsonb_typeof(p_messages) <> 'array' THEN
+    RAISE EXCEPTION 'INVALID_MESSAGES';
+  END IF;
+  IF jsonb_array_length(p_messages) > 10 THEN
+    RAISE EXCEPTION 'TOO_MANY_MESSAGES';
+  END IF;
+
+  DELETE FROM edition_messages WHERE edition_id = p_edition_id;
+
+  INSERT INTO edition_messages (
+    edition_id, body, tiers, modes, show_on_page, show_in_checkout, show_in_email, sort_order
+  )
+  SELECT
+    p_edition_id,
+    btrim(m.value->>'body'),
+    ARRAY(SELECT jsonb_array_elements_text(m.value->'tiers')),
+    ARRAY(SELECT jsonb_array_elements_text(m.value->'modes')),
+    COALESCE((m.value->>'show_on_page')::boolean, false),
+    COALESCE((m.value->>'show_in_checkout')::boolean, false),
+    COALESCE((m.value->>'show_in_email')::boolean, false),
+    (m.ordinality - 1)::integer
+  FROM jsonb_array_elements(p_messages) WITH ORDINALITY AS m(value, ordinality);
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(em) ORDER BY em.sort_order, em.id), '[]'::jsonb)
+  INTO v_result
+  FROM edition_messages em
+  WHERE em.edition_id = p_edition_id;
+  RETURN v_result;
+END;
+$$;
+
+COMMENT ON FUNCTION save_edition_messages IS 'Replaces the customer messages of an edition under the edition row lock without changing the edition (updated_at stays); raises EDITION_NOT_FOUND or TOO_MANY_MESSAGES; returns the saved messages (JSON array)';
+
+REVOKE ALL ON FUNCTION save_edition_messages(UUID, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION save_edition_messages(UUID, JSONB) TO service_role;
+
+-- Inventory reservation functions (migrations 20261201140000_create_inventory_reservations
+-- and 20261201141000_harden_reservations).
+-- The availability functions are invoker-rights, called by service_role. The functions
+-- that write reservations are SECURITY DEFINER (pinned search_path, EXECUTE for
+-- service_role only). Every reserving function takes the global inventory advisory
+-- lock first. inventory_category_availability also subtracts the staff-pick hold-back
+-- (migration 20261201160000_staff_pick_orders).
+
+-- Per variant: stock, units held by unexpired active reservations (other than the
+-- excluded token's) and what is left. Computed on read.
+CREATE OR REPLACE FUNCTION inventory_variant_availability(p_exclude_token TEXT DEFAULT NULL)
+RETURNS TABLE (variant_id UUID, quantity INTEGER, reserved INTEGER, available INTEGER)
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT
+    v.id,
+    v.quantity,
+    COALESCE(h.held, 0)::INTEGER,
+    GREATEST(v.quantity - COALESCE(h.held, 0), 0)::INTEGER
+  FROM inventory_variants v
+  LEFT JOIN (
+    SELECT i.variant_id AS held_variant_id, SUM(i.quantity) AS held
+    FROM inventory_reservation_items i
+    JOIN inventory_reservations r ON r.id = i.reservation_id
+    WHERE r.status = 'active'
+      AND r.expires_at > now()
+      AND (p_exclude_token IS NULL OR r.token <> p_exclude_token)
+    GROUP BY i.variant_id
+  ) h ON h.held_variant_id = v.id;
+$$;
+
+COMMENT ON FUNCTION inventory_variant_availability IS 'Per variant: quantity, units held by unexpired active reservations (other than p_exclude_token) and available = quantity - reserved (never below 0). Computed on read.';
+
+REVOKE ALL ON FUNCTION inventory_variant_availability(TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION inventory_variant_availability(TEXT) TO service_role;
+
+-- Per category: units available over active variants of active products, minus the
+-- capacity held back by unassigned staff-pick orders (never below 0; the hold-back
+-- of p_exclude_order_id is not counted). Migration 20261201160000_staff_pick_orders.
+-- First the hold-back itself: per category, the slots of staff-pick orders that are
+-- pending / confirmed / processing and have no items yet.
+CREATE OR REPLACE FUNCTION inventory_category_holdback(p_exclude_order_id UUID DEFAULT NULL)
+RETURNS TABLE (category_id UUID, held INTEGER)
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT (s.slot->>'category_id')::UUID, SUM((s.slot->>'quantity')::INTEGER)::INTEGER
+  FROM orders o
+  CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(o.edition_slots) = 'array' THEN o.edition_slots ELSE '[]'::jsonb END
+  ) AS s(slot)
+  WHERE o.order_type = 'immediate-staff-pick'
+    AND o.status IN ('pending', 'confirmed', 'processing')
+    AND (p_exclude_order_id IS NULL OR o.id <> p_exclude_order_id)
+    AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id)
+  GROUP BY 1;
+$$;
+
+COMMENT ON FUNCTION inventory_category_holdback IS 'Per category: units held back by staff-pick orders that have no items yet (status pending, confirmed or processing), from the slots snapshot of each order. p_exclude_order_id leaves that order out. Computed on read.';
+
+REVOKE ALL ON FUNCTION inventory_category_holdback(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION inventory_category_holdback(UUID) TO service_role;
+
+CREATE OR REPLACE FUNCTION inventory_category_availability(
+  p_exclude_token TEXT DEFAULT NULL,
+  p_exclude_order_id UUID DEFAULT NULL
+)
+RETURNS TABLE (category_id UUID, available INTEGER)
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT t.category_id, GREATEST(t.total - COALESCE(h.held, 0), 0)::INTEGER
+  FROM (
+    SELECT p.category_id, COALESCE(SUM(a.available), 0) AS total
+    FROM inventory_variant_availability(p_exclude_token) a
+    JOIN inventory_variants v ON v.id = a.variant_id AND v.is_active
+    JOIN inventory_products p ON p.id = v.product_id AND p.is_active
+    GROUP BY p.category_id
+  ) t
+  LEFT JOIN inventory_category_holdback(p_exclude_order_id) h ON h.category_id = t.category_id;
+$$;
+
+COMMENT ON FUNCTION inventory_category_availability IS 'Per category: units available over active variants of active products (reservations of p_exclude_token ignored) minus the capacity held back by unassigned staff-pick orders (never below 0; the hold-back of p_exclude_order_id is not counted).';
+
+REVOKE ALL ON FUNCTION inventory_category_availability(TEXT, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION inventory_category_availability(TEXT, UUID) TO service_role;
+
+-- Per active category: units that can fill a staff-pick box (active variants of active
+-- products, on p_product_ids when given, in the customer's sizes when both sizes are
+-- given for a sized category, minus active reservations) minus the FULL hold of every
+-- unassigned staff-pick order (never below 0). Conservative: a unit is never promised
+-- twice. Used by create_staff_pick_order and the storefront (migration
+-- 20261201161000_staff_pick_hardening).
+CREATE OR REPLACE FUNCTION inventory_staff_pick_free(
+  p_product_ids UUID[] DEFAULT NULL,
+  p_size_upper TEXT DEFAULT NULL,
+  p_size_lower TEXT DEFAULT NULL
+)
+RETURNS TABLE (category_id UUID, free INTEGER)
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT e.category_id, GREATEST(e.eligible - COALESCE(h.held, 0), 0)::INTEGER
+  FROM (
+    SELECT p.category_id, COALESCE(SUM(a.available), 0) AS eligible
+    FROM inventory_variant_availability(NULL) a
+    JOIN inventory_variants v ON v.id = a.variant_id AND v.is_active
+    JOIN inventory_products p ON p.id = v.product_id AND p.is_active
+    JOIN inventory_categories c ON c.id = p.category_id AND c.is_active
+    WHERE (p_product_ids IS NULL OR p.id = ANY (p_product_ids))
+      AND (
+        NOT c.is_sized
+        OR p_size_upper IS NULL
+        OR p_size_lower IS NULL
+        OR (
+          p.garment_part IS NOT NULL
+          AND v.size = (CASE p.garment_part WHEN 'top' THEN p_size_upper ELSE p_size_lower END)
+        )
+      )
+    GROUP BY p.category_id
+  ) e
+  LEFT JOIN inventory_category_holdback(NULL) h ON h.category_id = e.category_id;
+$$;
+
+COMMENT ON FUNCTION inventory_staff_pick_free IS 'Per active category: units that can fill a staff-pick box (active variants of active products, on p_product_ids when given, in the customer''s sizes when both sizes are given for a sized category, minus active reservations) minus the FULL hold of every unassigned staff-pick order (never below 0). Conservative: a unit is never promised twice.';
+
+REVOKE ALL ON FUNCTION inventory_staff_pick_free(UUID[], TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION inventory_staff_pick_free(UUID[], TEXT, TEXT) TO service_role;
+
+-- All-or-nothing reservation for one token (one active per token; a new one releases
+-- the old). Raises EDITION_INACTIVE, EDITION_CHANGED (the edition is not at the
+-- revision the caller validated), or SOLD_OUT:<variant ids, comma separated> (not
+-- enough stock, or an item no longer eligible) and then writes nothing. Never changes
+-- stock or writes movements.
+CREATE OR REPLACE FUNCTION reserve_inventory(
+  p_token TEXT,
+  p_edition_id UUID,
+  p_tier TEXT,
+  p_size_upper TEXT,
+  p_size_lower TEXT,
+  p_edition_slots JSONB,
+  p_edition_product_ids UUID[],
+  p_items JSONB,
+  p_expected_edition_updated_at TIMESTAMPTZ,
+  p_ttl_minutes INTEGER DEFAULT 15
+) RETURNS inventory_reservations
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_active BOOLEAN;
+  v_updated_at TIMESTAMPTZ;
+  v_sold_out TEXT;
+  v_row inventory_reservations;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
+
+  IF p_token IS NULL OR btrim(p_token) = '' THEN
+    RAISE EXCEPTION 'INVALID_TOKEN';
+  END IF;
+  IF p_ttl_minutes IS NULL OR p_ttl_minutes < 1 OR p_ttl_minutes > 1440 THEN
+    RAISE EXCEPTION 'INVALID_TTL';
+  END IF;
+  IF p_edition_slots IS NULL OR jsonb_typeof(p_edition_slots) <> 'array' THEN
+    RAISE EXCEPTION 'INVALID_SLOTS';
+  END IF;
+  IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0
+     OR EXISTS (
+       SELECT 1
+       FROM jsonb_array_elements(p_items) AS e
+       WHERE jsonb_typeof(e) <> 'object'
+          OR COALESCE(e->>'variant_id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          OR COALESCE(e->>'quantity', '') !~ '^[1-9][0-9]{0,5}$'
+     )
+  THEN
+    RAISE EXCEPTION 'INVALID_ITEMS';
+  END IF;
+
+  SELECT is_active, updated_at INTO v_active, v_updated_at
+  FROM editions WHERE id = p_edition_id FOR SHARE;
+  IF NOT FOUND OR NOT v_active THEN
+    RAISE EXCEPTION 'EDITION_INACTIVE';
+  END IF;
+  IF p_expected_edition_updated_at IS NULL OR v_updated_at <> p_expected_edition_updated_at THEN
+    RAISE EXCEPTION 'EDITION_CHANGED';
+  END IF;
+
+  PERFORM 1
+  FROM inventory_variants v
+  JOIN inventory_products p ON p.id = v.product_id
+  JOIN inventory_categories c ON c.id = p.category_id
+  WHERE v.id IN (SELECT (e->>'variant_id')::UUID FROM jsonb_array_elements(p_items) AS e)
+  ORDER BY c.id, p.id, v.id
+  FOR SHARE OF c, p, v;
+
+  UPDATE inventory_reservations
+  SET status = 'released'
+  WHERE token = p_token AND status = 'active';
+
+  SELECT string_agg(it.variant_id::TEXT, ',' ORDER BY it.variant_id)
+  INTO v_sold_out
+  FROM (
+    SELECT (e->>'variant_id')::UUID AS variant_id, SUM((e->>'quantity')::INTEGER) AS quantity
+    FROM jsonb_array_elements(p_items) AS e
+    GROUP BY 1
+  ) it
+  LEFT JOIN inventory_variants v ON v.id = it.variant_id
+  LEFT JOIN inventory_products p ON p.id = v.product_id
+  LEFT JOIN inventory_categories c ON c.id = p.category_id
+  LEFT JOIN inventory_variant_availability(NULL) a ON a.variant_id = it.variant_id
+  WHERE v.id IS NULL
+     OR NOT v.is_active
+     OR NOT p.is_active
+     OR NOT c.is_active
+     OR NOT EXISTS (
+       SELECT 1 FROM jsonb_array_elements(p_edition_slots) AS s WHERE s->>'category_id' = c.id::TEXT
+     )
+     OR (p_edition_product_ids IS NOT NULL AND NOT (p.id = ANY (p_edition_product_ids)))
+     OR (c.is_sized AND (
+           p.garment_part IS NULL
+           OR v.size IS DISTINCT FROM (CASE p.garment_part WHEN 'top' THEN p_size_upper ELSE p_size_lower END)
+         ))
+     OR COALESCE(a.available, 0) < it.quantity;
+
+  -- Categories whose requested units exceed what is left once the capacity held
+  -- back by unassigned staff-pick orders is taken out: every requested variant of
+  -- such a category is reported as sold out.
+  IF v_sold_out IS NULL THEN
+    WITH it AS (
+      SELECT (e->>'variant_id')::UUID AS variant_id, SUM((e->>'quantity')::INTEGER) AS quantity
+      FROM jsonb_array_elements(p_items) AS e
+      GROUP BY 1
+    ),
+    requested AS (
+      SELECT p.category_id, SUM(it.quantity) AS quantity
+      FROM it
+      JOIN inventory_variants v ON v.id = it.variant_id
+      JOIN inventory_products p ON p.id = v.product_id
+      GROUP BY p.category_id
+    ),
+    short AS (
+      SELECT r.category_id
+      FROM requested r
+      LEFT JOIN inventory_category_availability(NULL, NULL) ca ON ca.category_id = r.category_id
+      WHERE r.quantity > COALESCE(ca.available, 0)
+    )
+    SELECT string_agg(it.variant_id::TEXT, ',' ORDER BY it.variant_id)
+    INTO v_sold_out
+    FROM it
+    JOIN inventory_variants v ON v.id = it.variant_id
+    JOIN inventory_products p ON p.id = v.product_id
+    WHERE p.category_id IN (SELECT s.category_id FROM short s);
+  END IF;
+
+  IF v_sold_out IS NOT NULL THEN
+    RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'SOLD_OUT:' || v_sold_out;
+  END IF;
+
+  INSERT INTO inventory_reservations (
+    token, edition_id, tier, size_upper, size_lower,
+    edition_slots, edition_product_ids, status, expires_at
+  ) VALUES (
+    p_token, p_edition_id, p_tier, p_size_upper, p_size_lower,
+    p_edition_slots, p_edition_product_ids, 'active', now() + make_interval(mins => p_ttl_minutes)
+  )
+  RETURNING * INTO v_row;
+
+  INSERT INTO inventory_reservation_items (reservation_id, variant_id, quantity)
+  SELECT v_row.id, (e->>'variant_id')::UUID, SUM((e->>'quantity')::INTEGER)::INTEGER
+  FROM jsonb_array_elements(p_items) AS e
+  GROUP BY (e->>'variant_id')::UUID;
+
+  RETURN v_row;
+END;
+$$;
+
+COMMENT ON FUNCTION reserve_inventory IS 'All-or-nothing reservation for a token (one active per token, a new one releases the old). Checks the edition is active and still at p_expected_edition_updated_at (EDITION_CHANGED), that every item is still eligible and in stock, and that each category in the request still has the units once the capacity held back by unassigned staff-pick orders is taken out (SOLD_OUT:<variant ids>). Raises EDITION_INACTIVE. Never changes stock or writes movements.';
+
+REVOKE ALL ON FUNCTION reserve_inventory(TEXT, UUID, TEXT, TEXT, TEXT, JSONB, UUID[], JSONB, TIMESTAMPTZ, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION reserve_inventory(TEXT, UUID, TEXT, TEXT, TEXT, JSONB, UUID[], JSONB, TIMESTAMPTZ, INTEGER) TO service_role;
+
+-- Releases the token's active reservation only if it was made for p_edition_id
+-- (otherwise a no-op); returns whether one was released
+-- (migration 20261201162000_scope_reservation_release).
+CREATE OR REPLACE FUNCTION release_inventory_reservation(p_token TEXT, p_edition_id UUID)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_released INTEGER;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
+
+  UPDATE inventory_reservations
+  SET status = 'released'
+  WHERE token = p_token AND status = 'active' AND edition_id = p_edition_id;
+
+  GET DIAGNOSTICS v_released = ROW_COUNT;
+  RETURN v_released > 0;
+END;
+$$;
+
+COMMENT ON FUNCTION release_inventory_reservation IS 'Releases the token''s active reservation only if it was made for p_edition_id; otherwise a no-op. Returns whether one was released.';
+
+REVOKE ALL ON FUNCTION release_inventory_reservation(TEXT, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION release_inventory_reservation(TEXT, UUID) TO service_role;
+
+-- Immediate orders (migration 20261201150000_immediate_orders).
+-- create_immediate_order turns the token's active reservation into an
+-- immediate-self-pick order in ONE transaction, under the global inventory lock:
+-- order, item lines (snapshot), stock movements (reason 'order'), consumed
+-- reservation, first status history row. Raises RESERVATION_NOT_FOUND (no active
+-- reservation of this token with this id / edition / tier) or SOLD_OUT:<variant ids>
+-- (an item is no longer in stock, or no longer eligible as reserved), and then
+-- writes nothing. An expired active reservation is still accepted: stock is
+-- re-checked with the visitor's own reservation excluded.
+-- Lock order: advisory lock first; never SELECT ... FOR UPDATE an orders row while
+-- holding it.
+CREATE OR REPLACE FUNCTION create_immediate_order(
+  p_order JSONB,
+  p_reservation_token TEXT,
+  p_reservation_id UUID
+) RETURNS orders
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_res inventory_reservations;
+  v_unavailable TEXT;
+  v_order orders;
+  v_user_id UUID;
+  v_item RECORD;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
+
+  IF p_order IS NULL OR jsonb_typeof(p_order) <> 'object' THEN
+    RAISE EXCEPTION 'INVALID_ORDER';
+  END IF;
+
+  SELECT r.* INTO v_res
+  FROM inventory_reservations r
+  WHERE r.token = p_reservation_token
+    AND r.status = 'active'
+    AND r.id = p_reservation_id
+    AND r.edition_id::TEXT = lower(COALESCE(p_order->>'edition_id', ''))
+    AND r.tier = p_order->>'tier'
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'RESERVATION_NOT_FOUND';
+  END IF;
+
+  IF p_order->>'box_type' IS DISTINCT FROM ('onetime-' || v_res.tier) THEN
+    RAISE EXCEPTION 'INVALID_ORDER';
+  END IF;
+
+  PERFORM 1
+  FROM inventory_variants v
+  JOIN inventory_products p ON p.id = v.product_id
+  JOIN inventory_categories c ON c.id = p.category_id
+  WHERE v.id IN (SELECT i.variant_id FROM inventory_reservation_items i WHERE i.reservation_id = v_res.id)
+  ORDER BY c.id, p.id, v.id
+  FOR SHARE OF c, p, v;
+
+  SELECT string_agg(ri.variant_id::TEXT, ',' ORDER BY ri.variant_id)
+  INTO v_unavailable
+  FROM inventory_reservation_items ri
+  LEFT JOIN inventory_variants v ON v.id = ri.variant_id
+  LEFT JOIN inventory_products p ON p.id = v.product_id
+  LEFT JOIN inventory_categories c ON c.id = p.category_id
+  LEFT JOIN inventory_variant_availability(p_reservation_token) a ON a.variant_id = ri.variant_id
+  WHERE ri.reservation_id = v_res.id
+    AND (
+      v.id IS NULL
+      OR NOT v.is_active
+      OR NOT p.is_active
+      OR NOT c.is_active
+      OR NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(v_res.edition_slots) AS s WHERE s->>'category_id' = c.id::TEXT
+      )
+      OR (v_res.edition_product_ids IS NOT NULL AND NOT (p.id = ANY (v_res.edition_product_ids)))
+      OR (c.is_sized AND (
+            p.garment_part IS NULL
+            OR v.size IS DISTINCT FROM (CASE p.garment_part WHEN 'top' THEN v_res.size_upper ELSE v_res.size_lower END)
+          ))
+      OR COALESCE(a.available, 0) < ri.quantity
+    );
+
+  -- 3b. Per category: the reserved units must still fit once the capacity held
+  -- back by unassigned staff-pick orders is taken out (the visitor's own
+  -- reservation is excluded, like in the check above)
+  IF v_unavailable IS NULL THEN
+    WITH requested AS (
+      SELECT p.category_id, SUM(ri.quantity) AS quantity
+      FROM inventory_reservation_items ri
+      JOIN inventory_variants v ON v.id = ri.variant_id
+      JOIN inventory_products p ON p.id = v.product_id
+      WHERE ri.reservation_id = v_res.id
+      GROUP BY p.category_id
+    ),
+    short AS (
+      SELECT r.category_id
+      FROM requested r
+      LEFT JOIN inventory_category_availability(p_reservation_token, NULL) ca ON ca.category_id = r.category_id
+      WHERE r.quantity > COALESCE(ca.available, 0)
+    )
+    SELECT string_agg(ri.variant_id::TEXT, ',' ORDER BY ri.variant_id)
+    INTO v_unavailable
+    FROM inventory_reservation_items ri
+    JOIN inventory_variants v ON v.id = ri.variant_id
+    JOIN inventory_products p ON p.id = v.product_id
+    WHERE ri.reservation_id = v_res.id
+      AND p.category_id IN (SELECT s.category_id FROM short s);
+  END IF;
+
+  IF v_unavailable IS NOT NULL THEN
+    RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'SOLD_OUT:' || v_unavailable;
+  END IF;
+
+  v_user_id := NULLIF(p_order->>'user_id', '')::UUID;
+
+  INSERT INTO orders (
+    user_id, customer_email, customer_first_name, customer_last_name, customer_phone,
+    shipping_address, address_id, delivery_method, box_type,
+    wants_personalization, size_upper, size_lower, additional_notes,
+    promo_code, discount_percent, original_price_eur, final_price_eur, delivery_fee_eur,
+    delivery_cycle_id, order_type,
+    edition_id, ship_by_date, deliver_by_date, edition_slots, edition_product_ids
+  ) VALUES (
+    v_user_id,
+    p_order->>'customer_email',
+    p_order->>'customer_first_name',
+    p_order->>'customer_last_name',
+    NULLIF(p_order->>'customer_phone', ''),
+    p_order->'shipping_address',
+    NULLIF(p_order->>'address_id', '')::UUID,
+    COALESCE(NULLIF(p_order->>'delivery_method', ''), 'address'),
+    p_order->>'box_type',
+    false,
+    v_res.size_upper,
+    v_res.size_lower,
+    NULLIF(p_order->>'additional_notes', ''),
+    NULLIF(p_order->>'promo_code', ''),
+    (p_order->>'discount_percent')::NUMERIC,
+    (p_order->>'original_price_eur')::NUMERIC,
+    (p_order->>'final_price_eur')::NUMERIC,
+    COALESCE((p_order->>'delivery_fee_eur')::NUMERIC, 0),
+    NULL,
+    'immediate-self-pick',
+    v_res.edition_id,
+    (p_order->>'ship_by_date')::DATE,
+    (p_order->>'deliver_by_date')::DATE,
+    v_res.edition_slots,
+    v_res.edition_product_ids
+  )
+  RETURNING * INTO v_order;
+
+  INSERT INTO order_items (
+    order_id, variant_id, product_id, category_id,
+    category_name, product_name, variant_label, size, colour_hex,
+    quantity, source
+  )
+  SELECT
+    v_order.id, v.id, p.id, c.id,
+    c.name, p.name, v.label, v.size, v.colour_hex,
+    ri.quantity, 'customer'
+  FROM inventory_reservation_items ri
+  JOIN inventory_variants v ON v.id = ri.variant_id
+  JOIN inventory_products p ON p.id = v.product_id
+  JOIN inventory_categories c ON c.id = p.category_id
+  WHERE ri.reservation_id = v_res.id;
+
+  FOR v_item IN
+    SELECT ri.variant_id, ri.quantity
+    FROM inventory_reservation_items ri
+    WHERE ri.reservation_id = v_res.id
+    ORDER BY ri.variant_id
+  LOOP
+    PERFORM record_inventory_movement(v_item.variant_id, -v_item.quantity, 'order', NULL, v_order.id, v_user_id);
+  END LOOP;
+
+  UPDATE inventory_reservations
+  SET status = 'consumed', order_id = v_order.id
+  WHERE id = v_res.id;
+
+  INSERT INTO order_status_history (order_id, from_status, to_status)
+  VALUES (v_order.id, NULL, 'pending');
+
+  RETURN v_order;
+END;
+$$;
+
+COMMENT ON FUNCTION create_immediate_order IS 'Turns the token''s active reservation into an immediate-self-pick order in one transaction: order, item lines, stock movements, consumed reservation, status history. Checks every item and, per category, the capacity left after the hold-back of unassigned staff-pick orders. Raises RESERVATION_NOT_FOUND or SOLD_OUT:<variant ids>; then nothing is written.';
+
+REVOKE ALL ON FUNCTION create_immediate_order(JSONB, TEXT, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION create_immediate_order(JSONB, TEXT, UUID) TO service_role;
+
+-- Restock on cancellation: each item line of a cancelled immediate order goes back
+-- to stock once (restocked_at). A refund after delivery does not restock.
+CREATE OR REPLACE FUNCTION restock_cancelled_immediate_order()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_item RECORD;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
+
+  FOR v_item IN
+    SELECT oi.id, oi.variant_id, oi.quantity
+    FROM order_items oi
+    WHERE oi.order_id = NEW.id
+      AND oi.variant_id IS NOT NULL
+      AND oi.restocked_at IS NULL
+    ORDER BY oi.variant_id, oi.id
+    FOR UPDATE OF oi
+  LOOP
+    PERFORM record_inventory_movement(v_item.variant_id, v_item.quantity, 'cancellation', NULL, NEW.id, NULL);
+    UPDATE order_items SET restocked_at = now() WHERE id = v_item.id;
+  END LOOP;
+
+  RETURN NEW;
+END;
+$$;
+
+COMMENT ON FUNCTION restock_cancelled_immediate_order IS 'Trigger: returns the stock of each not yet restocked item line of an immediate order that was just cancelled';
+
+REVOKE ALL ON FUNCTION restock_cancelled_immediate_order() FROM PUBLIC, anon, authenticated;
+
+CREATE TRIGGER trigger_orders_restock_on_cancel
+  AFTER UPDATE OF status ON orders
+  FOR EACH ROW
+  WHEN (
+    NEW.status = 'cancelled'
+    AND OLD.status IS DISTINCT FROM 'cancelled'
+    AND NEW.order_type IN ('immediate-self-pick', 'immediate-staff-pick')
+  )
+  EXECUTE FUNCTION restock_cancelled_immediate_order();
+
+-- Status guard on immediate orders (migrations 20261201151000_immediate_orders_guards
+-- and 20261201152000_immediate_order_transitions): only the forward transitions of
+-- lib/order/transitions.ts are allowed (INVALID_TRANSITION), a cancelled order never
+-- changes status again (ORDER_CANCELLED), and cancelling from shipped or later is
+-- refused (ORDER_NOT_CANCELLABLE): cancelling returns the stock, so a stale
+-- cancellation after the order shipped must not do that. OLD is the real row under
+-- the row lock, so this holds for every writer and whatever it read.
+-- A staff-pick order whose items were never assigned cannot become shipped or delivered
+-- (NOT_ASSIGNED; migration 20261201160000_staff_pick_orders): without that,
+-- processing -> shipped would silently drop the hold-back of an unfilled order.
+CREATE OR REPLACE FUNCTION guard_cancelled_immediate_order_status()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
+    RETURN NEW;
+  END IF;
+
+  IF OLD.status = 'cancelled' THEN
+    RAISE EXCEPTION 'ORDER_CANCELLED';
+  END IF;
+
+  IF NEW.status = 'cancelled' AND OLD.status NOT IN ('pending', 'confirmed', 'processing') THEN
+    RAISE EXCEPTION 'ORDER_NOT_CANCELLABLE';
+  END IF;
+
+  IF NOT (
+    CASE OLD.status
+      WHEN 'pending' THEN NEW.status IN ('confirmed', 'cancelled')
+      WHEN 'confirmed' THEN NEW.status IN ('processing', 'cancelled')
+      WHEN 'processing' THEN NEW.status IN ('shipped', 'cancelled')
+      WHEN 'shipped' THEN NEW.status = 'delivered'
+      WHEN 'delivered' THEN NEW.status = 'refunded'
+      ELSE false
+    END
+  ) THEN
+    RAISE EXCEPTION 'INVALID_TRANSITION';
+  END IF;
+
+  -- A staff-pick order whose items were never assigned cannot ship or be delivered
+  IF OLD.order_type = 'immediate-staff-pick'
+     AND NEW.status IN ('shipped', 'delivered')
+     AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = OLD.id)
+  THEN
+    RAISE EXCEPTION 'NOT_ASSIGNED';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+COMMENT ON FUNCTION guard_cancelled_immediate_order_status IS 'Trigger on immediate orders: only the forward transitions of lib/order/transitions.ts are allowed (INVALID_TRANSITION); a cancelled order never changes status (ORDER_CANCELLED); cancelling from shipped or later is refused (ORDER_NOT_CANCELLABLE); a staff-pick order without items cannot become shipped or delivered (NOT_ASSIGNED)';
+
+REVOKE ALL ON FUNCTION guard_cancelled_immediate_order_status() FROM PUBLIC, anon, authenticated;
+
+CREATE TRIGGER trigger_orders_cancelled_immediate_guard
+  BEFORE UPDATE OF status ON orders
+  FOR EACH ROW
+  WHEN (
+    NEW.status IS DISTINCT FROM OLD.status
+    AND OLD.order_type IN ('immediate-self-pick', 'immediate-staff-pick')
+  )
+  EXECUTE FUNCTION guard_cancelled_immediate_order_status();
+
+-- "Остави избора на нас" orders (migration 20261201160000_staff_pick_orders).
+-- create_staff_pick_order: the order WITHOUT items, under the inventory lock; it holds
+-- back its slots' capacity (inventory_category_holdback) until staff assign items.
+-- p_order carries the order as the route built it plus expected_edition_updated_at,
+-- size_upper, size_lower, edition_slots and edition_product_ids.
+-- Raises EDITION_INACTIVE, EDITION_CHANGED, or CAPACITY:<category ids, comma separated>
+-- (too little in a slot category, among the edition's eligible products, or in the
+-- customer's size for the part); then nothing is written.
+CREATE OR REPLACE FUNCTION create_staff_pick_order(p_order JSONB)
+RETURNS orders
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_uuid_pattern CONSTANT TEXT := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  v_edition_id UUID;
+  v_active BOOLEAN;
+  v_modes TEXT[];
+  v_updated_at TIMESTAMPTZ;
+  v_slots JSONB;
+  v_product_ids UUID[];
+  v_size_upper TEXT;
+  v_size_lower TEXT;
+  v_user_id UUID;
+  v_short TEXT[] := ARRAY[]::TEXT[];
+  v_slot RECORD;
+  v_cat_active BOOLEAN;
+  v_is_sized BOOLEAN;
+  v_needs_sizes BOOLEAN := false;
+  v_free INTEGER;
+  v_order orders;
+BEGIN
+  -- Global inventory lock first (transaction-level, re-entrant), before any row lock
+  PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
+
+  IF p_order IS NULL OR jsonb_typeof(p_order) <> 'object' THEN
+    RAISE EXCEPTION 'INVALID_ORDER';
+  END IF;
+
+  IF p_order->>'box_type' IS NULL OR p_order->>'box_type' NOT IN ('onetime-standard', 'onetime-premium') THEN
+    RAISE EXCEPTION 'INVALID_ORDER';
+  END IF;
+
+  v_slots := p_order->'edition_slots';
+  IF jsonb_typeof(v_slots) IS DISTINCT FROM 'array' OR jsonb_array_length(v_slots) = 0 OR EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements(v_slots) AS s
+    WHERE jsonb_typeof(s) <> 'object'
+       OR COALESCE(s->>'category_id', '') !~* v_uuid_pattern
+       OR COALESCE(s->>'quantity', '') !~ '^[1-9][0-9]{0,3}$'
+  ) THEN
+    RAISE EXCEPTION 'INVALID_ORDER';
+  END IF;
+
+  IF COALESCE(p_order->>'edition_id', '') !~* v_uuid_pattern THEN
+    RAISE EXCEPTION 'INVALID_ORDER';
+  END IF;
+  v_edition_id := (p_order->>'edition_id')::UUID;
+
+  IF jsonb_typeof(p_order->'edition_product_ids') = 'array'
+     AND jsonb_array_length(p_order->'edition_product_ids') > 0 THEN
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(p_order->'edition_product_ids') AS t
+      WHERE t !~* v_uuid_pattern
+    ) THEN
+      RAISE EXCEPTION 'INVALID_ORDER';
+    END IF;
+    v_product_ids := ARRAY(SELECT t::UUID FROM jsonb_array_elements_text(p_order->'edition_product_ids') AS t);
+  END IF;
+
+  -- The edition's switch and revision, under a share lock, so a concurrent save
+  -- or switch-off is either seen here or waits for this order to commit
+  SELECT is_active, modes, updated_at INTO v_active, v_modes, v_updated_at
+  FROM editions WHERE id = v_edition_id FOR SHARE;
+  IF NOT FOUND OR NOT v_active OR NOT ('staff_pick' = ANY (v_modes)) THEN
+    RAISE EXCEPTION 'EDITION_INACTIVE';
+  END IF;
+  IF NULLIF(p_order->>'expected_edition_updated_at', '') IS NULL
+     OR v_updated_at <> (p_order->>'expected_edition_updated_at')::TIMESTAMPTZ THEN
+    RAISE EXCEPTION 'EDITION_CHANGED';
+  END IF;
+
+  v_size_upper := NULLIF(p_order->>'size_upper', '');
+  v_size_lower := NULLIF(p_order->>'size_lower', '');
+
+  -- Keep the rows that contribute to the capacity from being switched off or changed
+  -- while it is decided: the slot categories, then their products and variants, each
+  -- in id order (the catalogue edits of the inventory admin take no advisory lock)
+  PERFORM 1
+  FROM inventory_categories c
+  WHERE c.id IN (SELECT (s->>'category_id')::UUID FROM jsonb_array_elements(v_slots) AS s)
+  ORDER BY c.id
+  FOR SHARE;
+
+  PERFORM 1
+  FROM inventory_products p
+  JOIN inventory_variants v ON v.product_id = p.id
+  WHERE p.category_id IN (SELECT (s->>'category_id')::UUID FROM jsonb_array_elements(v_slots) AS s)
+  ORDER BY p.id, v.id
+  FOR SHARE OF p, v;
+
+  -- Capacity per slot category (a category listed twice counts once, with the sum)
+  FOR v_slot IN
+    SELECT (s->>'category_id')::UUID AS category_id, SUM((s->>'quantity')::INTEGER)::INTEGER AS quantity
+    FROM jsonb_array_elements(v_slots) AS s
+    GROUP BY 1
+    ORDER BY 1
+  LOOP
+    SELECT c.is_active, c.is_sized INTO v_cat_active, v_is_sized
+    FROM inventory_categories c WHERE c.id = v_slot.category_id;
+
+    IF NOT FOUND OR NOT v_cat_active THEN
+      v_short := v_short || v_slot.category_id::TEXT;
+      CONTINUE;
+    END IF;
+
+    IF v_is_sized THEN
+      v_needs_sizes := true;
+      IF v_size_upper IS NULL OR v_size_lower IS NULL THEN
+        RAISE EXCEPTION 'INVALID_ORDER';
+      END IF;
+    END IF;
+
+    -- Eligible units (edition's products, customer's sizes) minus the FULL hold of
+    -- every unassigned staff-pick order in the category
+    SELECT f.free INTO v_free
+    FROM inventory_staff_pick_free(v_product_ids, v_size_upper, v_size_lower) f
+    WHERE f.category_id = v_slot.category_id;
+
+    IF COALESCE(v_free, 0) < v_slot.quantity THEN
+      v_short := v_short || v_slot.category_id::TEXT;
+    END IF;
+  END LOOP;
+
+  IF cardinality(v_short) > 0 THEN
+    RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'CAPACITY:' || array_to_string(v_short, ',');
+  END IF;
+
+  v_user_id := NULLIF(p_order->>'user_id', '')::UUID;
+
+  INSERT INTO orders (
+    user_id, customer_email, customer_first_name, customer_last_name, customer_phone,
+    shipping_address, address_id, delivery_method, box_type,
+    wants_personalization, size_upper, size_lower, additional_notes,
+    promo_code, discount_percent, original_price_eur, final_price_eur, delivery_fee_eur,
+    delivery_cycle_id, order_type,
+    edition_id, ship_by_date, deliver_by_date, edition_slots, edition_product_ids
+  ) VALUES (
+    v_user_id,
+    p_order->>'customer_email',
+    p_order->>'customer_first_name',
+    p_order->>'customer_last_name',
+    NULLIF(p_order->>'customer_phone', ''),
+    p_order->'shipping_address',
+    NULLIF(p_order->>'address_id', '')::UUID,
+    COALESCE(NULLIF(p_order->>'delivery_method', ''), 'address'),
+    p_order->>'box_type',
+    false,
+    CASE WHEN v_needs_sizes THEN v_size_upper END,
+    CASE WHEN v_needs_sizes THEN v_size_lower END,
+    NULLIF(p_order->>'additional_notes', ''),
+    NULLIF(p_order->>'promo_code', ''),
+    (p_order->>'discount_percent')::NUMERIC,
+    (p_order->>'original_price_eur')::NUMERIC,
+    (p_order->>'final_price_eur')::NUMERIC,
+    COALESCE((p_order->>'delivery_fee_eur')::NUMERIC, 0),
+    NULL,
+    'immediate-staff-pick',
+    v_edition_id,
+    (p_order->>'ship_by_date')::DATE,
+    (p_order->>'deliver_by_date')::DATE,
+    v_slots,
+    v_product_ids
+  )
+  RETURNING * INTO v_order;
+
+  INSERT INTO order_status_history (order_id, from_status, to_status)
+  VALUES (v_order.id, NULL, 'pending');
+
+  RETURN v_order;
+END;
+$$;
+
+COMMENT ON FUNCTION create_staff_pick_order IS 'Creates an immediate-staff-pick order WITHOUT items and its first status history entry, under the inventory lock and FOR SHARE locks on the contributing catalogue rows. Raises EDITION_INACTIVE, EDITION_CHANGED, or CAPACITY:<category ids> when, for a slot category, the eligible units (edition''s products, customer''s sizes) minus the full hold of all unassigned staff-pick orders are fewer than the slot''s quantity; then nothing is written. The order holds back its slots'' capacity until items are assigned.';
+
+REVOKE ALL ON FUNCTION create_staff_pick_order(JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION create_staff_pick_order(JSONB) TO service_role;
+
+-- assign_order_items: staff fill the slots of an unassigned staff-pick order from stock,
+-- under the inventory lock. p_items: [{ "variant_id": uuid, "quantity": int }].
+-- NOT_ASSIGNABLE (not a staff-pick order, not pending / confirmed / processing, or it
+-- already has items), INVALID_ITEMS (slots not filled exactly per category, or an item
+-- not eligible: inactive, outside the slot categories or the edition's product limit,
+-- a garment not in the customer's size), SOLD_OUT:<variant ids> (per variant, and per
+-- category with THIS order's hold-back excluded); then nothing is written. Stock is
+-- taken here: one 'assignment' movement per variant with p_actor.
+CREATE OR REPLACE FUNCTION assign_order_items(
+  p_order_id UUID,
+  p_items JSONB,
+  p_actor UUID
+) RETURNS SETOF order_items
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_order orders;
+  v_invalid BOOLEAN;
+  v_sold_out TEXT;
+  v_item RECORD;
+BEGIN
+  -- Global inventory lock first (transaction-level, re-entrant), before any row lock
+  PERFORM pg_advisory_xact_lock(hashtext('fitflow_inventory'));
+
+  -- The order, with a plain read: never FOR UPDATE on an orders row inside the lock
+  SELECT * INTO v_order FROM orders WHERE id = p_order_id;
+  IF NOT FOUND
+     OR v_order.order_type <> 'immediate-staff-pick'
+     OR v_order.status NOT IN ('pending', 'confirmed', 'processing')
+     OR jsonb_typeof(v_order.edition_slots) IS DISTINCT FROM 'array'
+     OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = p_order_id)
+  THEN
+    RAISE EXCEPTION 'NOT_ASSIGNABLE';
+  END IF;
+
+  IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0
+     OR EXISTS (
+       SELECT 1
+       FROM jsonb_array_elements(p_items) AS e
+       WHERE jsonb_typeof(e) <> 'object'
+          OR COALESCE(e->>'variant_id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          OR COALESCE(e->>'quantity', '') !~ '^[1-9][0-9]{0,5}$'
+     )
+  THEN
+    RAISE EXCEPTION 'INVALID_ITEMS';
+  END IF;
+
+  -- Keep the rows that contribute to the capacity from being switched off or changed
+  -- while this assignment is decided: the slot categories, then their products and
+  -- variants, each in id order
+  PERFORM 1
+  FROM inventory_categories c
+  WHERE c.id IN (SELECT (s->>'category_id')::UUID FROM jsonb_array_elements(v_order.edition_slots) AS s)
+  ORDER BY c.id
+  FOR SHARE;
+
+  PERFORM 1
+  FROM inventory_products p
+  JOIN inventory_variants v ON v.product_id = p.id
+  WHERE p.category_id IN (SELECT (s->>'category_id')::UUID FROM jsonb_array_elements(v_order.edition_slots) AS s)
+  ORDER BY p.id, v.id
+  FOR SHARE OF p, v;
+
+  -- Eligibility and exact fill of the slots
+  WITH it AS (
+    SELECT (e->>'variant_id')::UUID AS variant_id, SUM((e->>'quantity')::INTEGER) AS quantity
+    FROM jsonb_array_elements(p_items) AS e
+    GROUP BY 1
+  ),
+  slots AS (
+    SELECT (s->>'category_id')::UUID AS category_id, SUM((s->>'quantity')::INTEGER) AS quantity
+    FROM jsonb_array_elements(v_order.edition_slots) AS s
+    GROUP BY 1
+  ),
+  lines AS (
+    SELECT it.variant_id, it.quantity,
+           v.id AS v_id, v.is_active AS v_active, v.size AS v_size,
+           p.id AS p_id, p.is_active AS p_active, p.garment_part,
+           c.id AS c_id, c.is_active AS c_active, c.is_sized
+    FROM it
+    LEFT JOIN inventory_variants v ON v.id = it.variant_id
+    LEFT JOIN inventory_products p ON p.id = v.product_id
+    LEFT JOIN inventory_categories c ON c.id = p.category_id
+  )
+  SELECT
+    EXISTS (
+      SELECT 1 FROM lines l
+      WHERE l.v_id IS NULL
+         OR NOT l.v_active
+         OR NOT l.p_active
+         OR NOT l.c_active
+         OR NOT EXISTS (SELECT 1 FROM slots s WHERE s.category_id = l.c_id)
+         OR (v_order.edition_product_ids IS NOT NULL AND NOT (l.p_id = ANY (v_order.edition_product_ids)))
+         OR (l.is_sized AND (
+               l.garment_part IS NULL
+               OR l.v_size IS DISTINCT FROM (CASE l.garment_part WHEN 'top' THEN v_order.size_upper ELSE v_order.size_lower END)
+             ))
+    )
+    OR EXISTS (
+      SELECT 1 FROM slots s
+      WHERE s.quantity <> COALESCE((SELECT SUM(l.quantity) FROM lines l WHERE l.c_id = s.category_id), 0)
+    )
+  INTO v_invalid;
+
+  IF v_invalid THEN
+    RAISE EXCEPTION 'INVALID_ITEMS';
+  END IF;
+
+  -- Availability per variant (every active reservation counts) ...
+  SELECT string_agg(it.variant_id::TEXT, ',' ORDER BY it.variant_id)
+  INTO v_sold_out
+  FROM (
+    SELECT (e->>'variant_id')::UUID AS variant_id, SUM((e->>'quantity')::INTEGER) AS quantity
+    FROM jsonb_array_elements(p_items) AS e
+    GROUP BY 1
+  ) it
+  LEFT JOIN inventory_variant_availability(NULL) a ON a.variant_id = it.variant_id
+  WHERE COALESCE(a.available, 0) < it.quantity;
+
+  -- ... and per category, with THIS order's hold-back excluded (other orders' stays)
+  IF v_sold_out IS NULL THEN
+    WITH it AS (
+      SELECT (e->>'variant_id')::UUID AS variant_id, SUM((e->>'quantity')::INTEGER) AS quantity
+      FROM jsonb_array_elements(p_items) AS e
+      GROUP BY 1
+    ),
+    requested AS (
+      SELECT p.category_id, SUM(it.quantity) AS quantity
+      FROM it
+      JOIN inventory_variants v ON v.id = it.variant_id
+      JOIN inventory_products p ON p.id = v.product_id
+      GROUP BY p.category_id
+    ),
+    short AS (
+      SELECT r.category_id
+      FROM requested r
+      LEFT JOIN inventory_category_availability(NULL, p_order_id) ca ON ca.category_id = r.category_id
+      WHERE r.quantity > COALESCE(ca.available, 0)
+    )
+    SELECT string_agg(it.variant_id::TEXT, ',' ORDER BY it.variant_id)
+    INTO v_sold_out
+    FROM it
+    JOIN inventory_variants v ON v.id = it.variant_id
+    JOIN inventory_products p ON p.id = v.product_id
+    WHERE p.category_id IN (SELECT s.category_id FROM short s);
+  END IF;
+
+  IF v_sold_out IS NOT NULL THEN
+    RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'SOLD_OUT:' || v_sold_out;
+  END IF;
+
+  -- One item line per variant, with a snapshot of the product as it is now
+  INSERT INTO order_items (
+    order_id, variant_id, product_id, category_id,
+    category_name, product_name, variant_label, size, colour_hex,
+    quantity, source, added_by
+  )
+  SELECT
+    p_order_id, v.id, p.id, c.id,
+    c.name, p.name, v.label, v.size, v.colour_hex,
+    it.quantity::INTEGER, 'staff', p_actor
+  FROM (
+    SELECT (e->>'variant_id')::UUID AS variant_id, SUM((e->>'quantity')::INTEGER) AS quantity
+    FROM jsonb_array_elements(p_items) AS e
+    GROUP BY 1
+  ) it
+  JOIN inventory_variants v ON v.id = it.variant_id
+  JOIN inventory_products p ON p.id = v.product_id
+  JOIN inventory_categories c ON c.id = p.category_id;
+
+  -- Take the stock, one movement per variant (fixed order); the staff member is the actor
+  FOR v_item IN
+    SELECT (e->>'variant_id')::UUID AS variant_id, SUM((e->>'quantity')::INTEGER)::INTEGER AS quantity
+    FROM jsonb_array_elements(p_items) AS e
+    GROUP BY 1
+    ORDER BY 1
+  LOOP
+    PERFORM record_inventory_movement(v_item.variant_id, -v_item.quantity, 'assignment', NULL, p_order_id, p_actor);
+  END LOOP;
+
+  RETURN QUERY
+  SELECT oi.* FROM order_items oi
+  WHERE oi.order_id = p_order_id
+  ORDER BY oi.category_name, oi.product_name, oi.variant_label;
+END;
+$$;
+
+COMMENT ON FUNCTION assign_order_items IS 'Staff fill the slots of an unassigned immediate-staff-pick order from stock, under the inventory lock and FOR SHARE locks on the contributing catalogue rows: item lines (source staff) and one assignment movement per variant, in one transaction. Raises NOT_ASSIGNABLE, INVALID_ITEMS or SOLD_OUT:<variant ids>; then nothing is written. The order''s own capacity hold-back is released by the items appearing.';
+
+REVOKE ALL ON FUNCTION assign_order_items(UUID, JSONB, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION assign_order_items(UUID, JSONB, UUID) TO service_role;
+
+
+-- ============================================================================
+-- 4b. Storage buckets
+-- ============================================================================
+
+-- inventory-images: public bucket (5 MB; jpeg, png, webp) for product/variant photos.
+-- Uploads go through a server route with the service role.
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('inventory-images', 'inventory-images', true, 5242880, ARRAY['image/jpeg', 'image/png', 'image/webp']);
+
+CREATE POLICY "inventory_images_public_read"
+  ON storage.objects FOR SELECT TO anon
+  USING (bucket_id = 'inventory-images');
+
+CREATE POLICY "inventory_images_auth_read"
+  ON storage.objects FOR SELECT TO authenticated
+  USING (bucket_id = 'inventory-images');
+
+CREATE POLICY "inventory_images_service_role"
+  ON storage.objects FOR ALL TO service_role
+  USING (bucket_id = 'inventory-images')
+  WITH CHECK (bucket_id = 'inventory-images');
 
 -- Save an order edit and its order_changes rows in one transaction.
 -- Returns no row when the order is no longer pending/confirmed, was changed

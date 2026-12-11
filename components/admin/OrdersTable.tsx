@@ -2,20 +2,25 @@
 
 import { useState, useTransition, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import type { OrderRow, OrderStatus, OrderStatusHistoryRow, CycleDropdownOption } from '@/lib/supabase/types';
+import type { OrderItemRow, OrderRow, OrderStatus, OrderStatusHistoryRow, CycleDropdownOption } from '@/lib/supabase/types';
 import {
   ORDER_STATUS_LABELS,
   ORDER_STATUS_COLORS,
+  ORDER_TYPE_LABELS,
+  ORDER_TYPE_COLORS,
   formatAddressOneLine,
   isSpeedyPickup,
   speedyPointName,
 } from '@/lib/order/format';
+import { isImmediateOrderType } from '@/lib/order/immediate';
 import { formatShippingAddressOneLine, ALLOWED_TRANSITIONS } from '@/lib/order';
 import { formatPriceEur } from '@/lib/catalog';
 import { formatDateTimeShort } from '@/lib/utils/date';
 import { getLabelOrKey } from '@/lib/utils/labels';
 import OrderPromoAction from './OrderPromoAction';
 import OrderConversionAction from './OrderConversionAction';
+import OrderPickList from './OrderPickList';
+import OrderAssignModal from './OrderAssignModal';
 
 // ============================================================================
 // Types
@@ -38,6 +43,12 @@ interface OrdersTableProps {
   currentPage: number;
   perPage: number;
   reminderCounts?: Record<string, { count: number; lastSentAt: string | null }>;
+  /** Item lines of the immediate orders on this page, by order id */
+  orderItems?: Record<string, OrderItemRow[]>;
+  /** Edition names by edition id (for the pick list) */
+  editionNames?: Record<string, string>;
+  /** Whether the signed-in staff member may assign box contents (INVENTORY_MANAGE_ROLES) */
+  canAssignItems?: boolean;
   /** Unreviewed customer changes per order. */
   unreviewedChanges?: Record<string, { count: number; hasCancellation: boolean }>;
   cycleOptions?: CycleDropdownOption[];
@@ -112,6 +123,9 @@ export function OrdersTable({
   boxTypeNames,
   optionLabels,
   reminderCounts,
+  orderItems,
+  editionNames,
+  canAssignItems = false,
   unreviewedChanges,
   cycleOptions: _cycleOptions,
   activeCycleId: _activeCycleId,
@@ -374,6 +388,13 @@ export function OrdersTable({
                     {/* Box type */}
                     <td className="py-3 px-4 text-sm">
                       {boxTypeNames[order.box_type] ?? order.box_type}
+                      {isImmediateOrderType(order.order_type) && (
+                        <span
+                          className={`block w-fit mt-1 px-2 py-0.5 rounded-full text-xs font-medium ${ORDER_TYPE_COLORS[order.order_type] ?? 'bg-gray-100 text-gray-600'}`}
+                        >
+                          {ORDER_TYPE_LABELS[order.order_type] ?? order.order_type}
+                        </span>
+                      )}
                     </td>
 
                     {/* Status badge + dropdown */}
@@ -477,6 +498,9 @@ export function OrdersTable({
                           loadingHistory={loadingHistory === order.id}
                           onRefresh={() => router.refresh()}
                           reminderCounts={reminderCounts}
+                          items={orderItems?.[order.id] ?? []}
+                          editionName={order.edition_id ? (editionNames?.[order.edition_id] ?? null) : null}
+                          canAssignItems={canAssignItems}
                         />
                       </td>
                     </tr>
@@ -704,6 +728,9 @@ function OrderRowDetail({
   loadingHistory,
   onRefresh,
   reminderCounts,
+  items,
+  editionName,
+  canAssignItems,
 }: {
   order: OrderRow;
   boxTypeName: string;
@@ -712,7 +739,19 @@ function OrderRowDetail({
   loadingHistory: boolean;
   onRefresh: () => void;
   reminderCounts?: Record<string, { count: number; lastSentAt: string | null }>;
+  items: OrderItemRow[];
+  editionName: string | null;
+  canAssignItems: boolean;
 }) {
+  const [assigning, setAssigning] = useState(false);
+
+  // Staff who may assign contents can fill an unassigned "Остави избора на нас" order
+  const canAssign =
+    canAssignItems &&
+    order.order_type === 'immediate-staff-pick' &&
+    items.length === 0 &&
+    (order.status === 'pending' || order.status === 'confirmed' || order.status === 'processing');
+
   /**
    * Resolve a raw ID to its DB label. Saved values are not checked against the catalog,
    * so only an own string entry is used (see getLabelOrKey).
@@ -725,6 +764,7 @@ function OrderRowDetail({
     if (strings.length === 0) return null;
     return strings.map(id => labelOrRaw(labelMap, id)).join(', ');
   }
+
   function sizeLabel(size: unknown): string | null {
     return typeof size === 'string' && size ? labelOrRaw(optionLabels.sizes, size) : null;
   }
@@ -755,6 +795,31 @@ function OrderRowDetail({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 text-sm">
+      {isImmediateOrderType(order.order_type) && (
+        <OrderPickList
+          order={order}
+          editionName={editionName}
+          items={items}
+          sizeLabels={optionLabels.sizes}
+          onAssign={canAssign ? () => setAssigning(true) : undefined}
+        />
+      )}
+      {assigning && canAssign && (
+        <OrderAssignModal
+          orderId={order.id}
+          orderNumber={order.order_number}
+          comment={order.additional_notes}
+          sizeUpper={order.size_upper}
+          sizeLower={order.size_lower}
+          sizeLabels={optionLabels.sizes}
+          onClose={() => setAssigning(false)}
+          onAssigned={() => {
+            setAssigning(false);
+            onRefresh();
+          }}
+        />
+      )}
+
       {/* Column 1: Personalization */}
       <div>
         <h4 className="font-semibold text-[var(--color-brand-navy)] mb-2">Персонализация</h4>

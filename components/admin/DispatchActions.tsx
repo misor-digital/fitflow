@@ -5,6 +5,10 @@ import type { LabelFormat } from '@/lib/delivery/speedy/labels';
 
 interface DispatchActionsProps {
   cycleId: string;
+  /** Set in the immediate scope (no cycle): the listed orders, sent instead of `cycleId` */
+  orderIds?: string[];
+  /** Called when a request starts; returns a check that says whether the scope was switched since */
+  startRequest?: () => () => boolean;
   hasPendingOrders: boolean;
   hasWaybills: boolean;
   onBulkCreate: () => void;
@@ -19,6 +23,8 @@ interface DispatchActionsProps {
 
 export default function DispatchActions({
   cycleId,
+  orderIds,
+  startRequest,
   hasPendingOrders,
   hasWaybills,
   onBulkCreate,
@@ -35,31 +41,38 @@ export default function DispatchActions({
   const [isPrinting, setIsPrinting] = useState(false);
 
   async function handlePrintLabels() {
+    const isStale = startRequest?.() ?? (() => false);
     setIsPrinting(true);
     try {
       const res = await fetch('/api/admin/speedy/labels', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cycleId, format: labelFormat, senderCopy }),
+        body: JSON.stringify(
+          orderIds ? { orderIds, format: labelFormat, senderCopy } : { cycleId, format: labelFormat, senderCopy },
+        ),
       });
+      // The list was switched while the labels were made: they are for a list that is gone
+      if (isStale()) return;
 
       if (!res.ok) {
         const data = await res.json();
+        if (isStale()) return;
         alert(data.error || 'Грешка при генериране на етикети.');
         return;
       }
 
       const blob = await res.blob();
+      if (isStale()) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `labels-${cycleId}.pdf`;
+      a.download = `labels-${orderIds ? 'special-boxes' : cycleId}.pdf`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch {
-      alert('Грешка при генериране на етикети.');
+      if (!isStale()) alert('Грешка при генериране на етикети.');
     } finally {
       setIsPrinting(false);
     }

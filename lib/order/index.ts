@@ -23,6 +23,7 @@ export type {
 
   // User input
   OrderUserInput,
+  EditionItemInput,
 
   // Derived state
   OrderStep,
@@ -133,6 +134,16 @@ export {
   // Name display helper
   displayName,
 } from './format';
+
+// ============================================================================
+// Immediate orders (special boxes)
+// ============================================================================
+
+export {
+  IMMEDIATE_ORDER_TYPES,
+  isImmediateOrderType,
+  type ImmediateOrderType,
+} from './immediate';
 
 // ============================================================================
 // Status Transitions

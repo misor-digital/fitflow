@@ -363,7 +363,9 @@ async function signInInline(page: Page, email: string) {
   const profileResponse = page.waitForResponse((response) =>
     new URL(response.url()).pathname === '/api/auth/profile' && response.request().method() === 'GET');
   for (let i = 0; i < 6; i++) {
-    await page.getByRole('textbox', { name: `Цифра ${i + 1} от 6`, exact: true }).fill(otp[i]);
+    const digit = page.getByRole('textbox', { name: `Цифра ${i + 1} от 6`, exact: true });
+    await digit.fill(otp[i]);
+    await expect(digit).toHaveValue(otp[i]);
   }
   expect((await verifyOtpResponse).status()).toBe(200);
   expect((await profileResponse).status()).toBe(200);

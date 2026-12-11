@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifySession } from '@/lib/auth/dal';
 import { ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
-import { getOrderById, updateOrderStatus, OrderStatusConflictError } from '@/lib/data';
+import {
+  getOrderById,
+  updateOrderStatus,
+  OrderStatusConflictError,
+  ORDER_CANCELLED_MESSAGE,
+} from '@/lib/data';
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
 import type { OrderStatus } from '@/lib/supabase/types';
-import { isValidTransition, ALLOWED_TRANSITIONS } from '@/lib/order';
+import { isValidTransition, isImmediateOrderType, ALLOWED_TRANSITIONS } from '@/lib/order';
 import { cancelOrder } from '@/lib/order-edit/cancel';
 import { staffAuthor } from '@/lib/order-edit/service';
 
@@ -41,13 +46,18 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     }
 
     // 4. Process each order, collecting results
-    const results: { id: string; success: boolean; error?: string }[] = [];
+    const results: { id: string; success: boolean; error?: string; status?: number }[] = [];
 
     for (const orderId of orderIds) {
       try {
         const order = await getOrderById(orderId);
         if (!order) {
           results.push({ id: orderId, success: false, error: 'Не е намерена.' });
+          continue;
+        }
+
+        if (order.status === 'cancelled' && isImmediateOrderType(order.order_type)) {
+          results.push({ id: orderId, success: false, error: ORDER_CANCELLED_MESSAGE, status: 409 });
           continue;
         }
 
@@ -62,19 +72,22 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
 
         if (newStatus === 'cancelled') {
           const result = await cancelOrder({ order, author: staffAuthor(session), notes: notes || null });
-          results.push(result.ok ? { id: orderId, success: true } : { id: orderId, success: false, error: result.error });
+          results.push(
+            result.ok
+              ? { id: orderId, success: true }
+              : { id: orderId, success: false, error: result.error, status: result.status },
+          );
           continue;
         }
 
-        await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
+        await updateOrderStatus(orderId, newStatus, session.userId, notes || null, order.status);
         results.push({ id: orderId, success: true });
       } catch (err) {
         results.push({
           id: orderId,
           success: false,
-          error: err instanceof OrderStatusConflictError
-            ? 'Статусът беше променен междувременно.'
-            : 'Грешка при обновяване.',
+          error: err instanceof OrderStatusConflictError ? err.message : 'Грешка при обновяване.',
+          ...(err instanceof OrderStatusConflictError ? { status: 409 } : {}),
         });
       }
     }

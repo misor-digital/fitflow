@@ -13,12 +13,14 @@ import {
 } from '@/lib/analytics';
 import { isValidEmail, isValidPhone, getEmailError, getPhoneError } from '@/lib/catalog';
 import { isSubscriptionBox } from '@/lib/catalog';
-import { getAddressFieldError, validateAddress, validateSpeedyOffice } from '@/lib/order';
+import { getAddressFieldError, isImmediateOrderType, validateAddress, validateSpeedyOffice } from '@/lib/order';
 import type { AddressInput, DeliveryMethod, SpeedyOfficeSelection } from '@/lib/order';
 import DeliveryMethodToggle from './DeliveryMethodToggle';
 import SpeedyOfficeSelector from './SpeedyOfficeSelector';
 import AdminCustomerPanel from './AdminCustomerPanel';
 import InlineAuth from './InlineAuth';
+import Link from 'next/link';
+import { usePathname, useSearchParams } from 'next/navigation';
 
 interface OrderStepDetailsProps {
   onNext: () => void;
@@ -85,8 +87,14 @@ export default function OrderStepDetails({ onNext, onBack, onCheck, beforeNav }:
   const store = useOrderStore();
   const { user } = useAuthStore();
   const isAuthenticated = !!user;
-  const onBehalfOfUserId = useOrderStore((s) => s.onBehalfOfUserId);
-  const conversionToken = useOrderStore((s) => s.conversionToken);
+  // Where the login page sends the customer back to: this checkout, with its query (e.g. ?edition=…)
+  const pathname = usePathname();
+  const queryString = useSearchParams().toString();
+  const loginHref = `/login?next=${encodeURIComponent(queryString ? `${pathname}?${queryString}` : pathname)}`;
+  // A special box is always the visitor's own order: no delegated customer and no conversion
+  // is ever resolved for it, whatever an earlier checkout left in the store
+  const onBehalfOfUserId = useOrderStore((s) => (isImmediateOrderType(s.orderType) ? null : s.onBehalfOfUserId));
+  const conversionToken = useOrderStore((s) => (isImmediateOrderType(s.orderType) ? null : s.conversionToken));
   const hasTrackedStep = useRef(false);
 
   // Track funnel step + InitiateCheckout + BeginCheckout on mount
@@ -953,16 +961,30 @@ export default function OrderStepDetails({ onNext, onBack, onCheck, beforeNav }:
           >
             Продължи като гост
           </button>
-          <button
-            onClick={() => handleGuestToggle(false)}
-            className={`flex-1 py-3 px-4 border-2 rounded-xl font-semibold text-sm sm:text-base transition-all text-center ${
-              !isGuest
-                ? 'bg-[var(--color-brand-navy)] text-white border-[var(--color-brand-navy)]'
-                : 'bg-white text-[var(--color-brand-navy)] border-gray-300 hover:border-[var(--color-brand-navy)]'
-            }`}
-          >
-            Вход в акаунт
-          </button>
+          {isImmediateOrderType(store.orderType) ? (
+            <Link
+              href={loginHref}
+              className={`flex-1 py-3 px-4 border-2 rounded-xl font-semibold text-sm sm:text-base transition-all text-center ${
+                !isGuest
+                  ? 'bg-[var(--color-brand-navy)] text-white border-[var(--color-brand-navy)]'
+                  : 'bg-white text-[var(--color-brand-navy)] border-gray-300 hover:border-[var(--color-brand-navy)]'
+              }`}
+            >
+              Вход в акаунт
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleGuestToggle(false)}
+              className={`flex-1 py-3 px-4 border-2 rounded-xl font-semibold text-sm sm:text-base transition-all text-center ${
+                !isGuest
+                  ? 'bg-[var(--color-brand-navy)] text-white border-[var(--color-brand-navy)]'
+                  : 'bg-white text-[var(--color-brand-navy)] border-gray-300 hover:border-[var(--color-brand-navy)]'
+              }`}
+            >
+              Вход в акаунт
+            </button>
+          )}
         </div>
 
         {isGuest && (

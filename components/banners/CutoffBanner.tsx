@@ -8,7 +8,7 @@
  *  - No upcoming cutoff exists
  *  - Cutoff has passed
  *  - Cutoff is further away than `cutoffDisplayDays`
- *  - Current route is /order/thank-you or /admin/*
+ *  - Current route is /order/thank-you, /koleda, or /admin/*
  */
 
 import { useEffect, useState } from 'react';
@@ -58,8 +58,9 @@ export function CutoffBanner() {
     return () => clearInterval(id);
   }, [cutoffAt]);
 
-  // Hide on thank-you page and admin pages
+  // Hide on routes with their own delivery messaging and admin pages
   if (pathname === '/order/thank-you') return null;
+  if (pathname === '/koleda') return null;
   if (pathname?.startsWith('/admin')) return null;
 
   // Respect admin toggle

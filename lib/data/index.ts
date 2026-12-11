@@ -66,12 +66,28 @@ export {
 // Order data
 export {
   createOrder,
+  createImmediateSelfPickOrder,
+  createImmediateStaffPickOrder,
+  getOrderItems,
+  getOrderItemsByOrders,
+  getOrderIdsWithItems,
+  describeVariants,
+  ImmediateOrderError,
+  StaffPickOrderError,
+  OrderStatusConflictError,
+  ORDER_CANCELLED_MESSAGE,
+  ORDER_NOT_CANCELLABLE_MESSAGE,
+  ORDER_STATUS_CHANGED_MESSAGE,
+  ORDER_NOT_ASSIGNED_MESSAGE,
+  type VariantDescription,
+  type ImmediateOrderErrorCode,
+  type StaffPickOrderErrorCode,
   getOrderById,
   getOrderByNumber,
   getOrderByNumberAndEmail,
   getOrdersByUser,
   updateOrderStatus,
-  OrderStatusConflictError,
+  readOrderStatus,
   applyPromoToOrder,
   getOrderStatusHistory,
   getOrderStatusHistoryBatch,
@@ -208,6 +224,86 @@ export {
   getCustomersPaginated,
   getCustomersStats,
 } from './customers';
+
+// Inventory (stock for immediate boxes)
+export {
+  InventoryError,
+  listInventoryCategories,
+  getInventoryCategory,
+  createInventoryCategory,
+  updateInventoryCategory,
+  listCategoryProperties,
+  createCategoryProperty,
+  updateCategoryProperty,
+  deleteCategoryProperty,
+  listInventoryProducts,
+  getInventoryProduct,
+  createInventoryProduct,
+  updateInventoryProduct,
+  createInventoryVariant,
+  updateInventoryVariant,
+  recordInventoryMovement,
+  listVariantMovements,
+  type InventoryErrorCode,
+  type InventoryProductWithVariants,
+  type InventoryMovementWithRefs,
+  type StaffInventoryMovementReason,
+} from './inventory';
+
+// Editions (special boxes "Специални кутии")
+export {
+  EditionError,
+  listEditions,
+  getEditionById,
+  getEditionBySlug,
+  getEditionNames,
+  createEdition,
+  updateEdition,
+  setEditionActive,
+  setEditionArchived,
+  listProductChoices,
+  type EditionErrorCode,
+  type EditionProductChoice,
+  type Edition,
+  type EditionSlot,
+  type EditionSlotInput,
+  type EditionInput,
+} from './editions';
+
+// Edition storefront (public data for the special box page) and reservations
+export {
+  getEditionStorefront,
+  getSelectionVariants,
+  fillableTiers,
+  tierSlots,
+  type EditionStorefront,
+  type StorefrontTier,
+  type StorefrontTierSlot,
+  type StorefrontCategory,
+  type StorefrontProduct,
+  type StorefrontVariant,
+  type StorefrontProperty,
+  type SelectionVariant,
+} from './edition-storefront';
+
+export {
+  ReservationError,
+  RESERVATION_TTL_MINUTES,
+  reserveInventory,
+  releaseInventoryReservation,
+  type ReservationErrorCode,
+  type ReserveInventoryInput,
+} from './inventory-reservations';
+
+// Staff side of "Остави избора на нас": assigning items to an order
+export {
+  AssignItemsError,
+  assignOrderItems,
+  getAssignableSlots,
+  type AssignItemsErrorCode,
+  type AssignableSlot,
+  type AssignableVariant,
+} from './staff-pick';
 
 // Feedback forms
 export {

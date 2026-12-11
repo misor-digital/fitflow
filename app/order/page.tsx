@@ -6,6 +6,10 @@ import {
   getColors,
   getOptionLabels,
 } from '@/lib/data';
+import OrderFlow from '@/components/order/OrderFlow';
+import { getEditionBySlug } from '@/lib/data/editions';
+import { toCustomerMessage, type CustomerMessage } from '@/lib/editions/messages';
+import { redirect } from 'next/navigation';
 import OrderPageFlow from '@/components/order/OrderPageFlow';
 import Navigation from '@/components/Navigation';
 import Footer from '@/components/Footer';
@@ -23,11 +27,30 @@ interface OrderPageProps {
     boxType?: string;
     cycleId?: string;
     orderType?: string;
+    edition?: string;
   }>;
 }
 
 export default async function OrderPage({ searchParams }: OrderPageProps) {
   const params = await searchParams;
+
+  // Special box: the details and confirmation steps for an edition. A switched-off edition
+  // still opens: a customer holding a reservation can finish.
+  let edition:
+    | { slug: string; name: string; deliveryWorkingDays: number; preset: string; messages: CustomerMessage[] }
+    | undefined;
+  if (params.edition !== undefined) {
+    const found = params.edition ? await getEditionBySlug(params.edition) : null;
+    if (!found) redirect('/');
+    edition = {
+      slug: found.slug,
+      name: found.name,
+      deliveryWorkingDays: found.delivery_working_days,
+      preset: found.preset,
+      messages: (found.messages ?? []).filter((m) => m.show_in_checkout).map(toCustomerMessage),
+    };
+  }
+
   // Fetch all catalog data in parallel (server-side, no waterfall)
   const [
     prices,
@@ -95,18 +118,33 @@ export default async function OrderPage({ searchParams }: OrderPageProps) {
     <>
       <Navigation />
       <main className="min-h-screen bg-white pt-16">
-        <OrderPageFlow
-          initialPrices={prices}
-          boxTypeNames={boxTypeNames}
-          catalogData={catalogData}
-          initialBoxType={params.boxType}
-          deliveryCycleId={params.cycleId}
-          orderType={params.orderType}
-        />
+        {edition ? (
+          <OrderFlow
+            initialPrices={prices}
+            boxTypeNames={boxTypeNames}
+            catalogData={catalogData}
+            initialBoxType={params.boxType}
+            deliveryCycleId={params.cycleId}
+            orderType={params.orderType}
+            edition={edition}
+          />
+        ) : (
+          <OrderPageFlow
+            initialPrices={prices}
+            boxTypeNames={boxTypeNames}
+            catalogData={catalogData}
+            initialBoxType={params.boxType}
+            deliveryCycleId={params.cycleId}
+            orderType={params.orderType}
+          />
+        )}
       </main>
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[min(360px,calc(100vw-2rem))]">
-        <CutoffCountdown variant="card" />
-      </div>
+      {/* The cutoff is that of the monthly delivery cycle: it does not apply to a special box */}
+      {!edition && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[min(360px,calc(100vw-2rem))]">
+          <CutoffCountdown variant="card" />
+        </div>
+      )}
       <Footer />
     </>
   );

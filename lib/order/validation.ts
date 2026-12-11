@@ -8,6 +8,7 @@
 import type { OrderUserInput, AddressInput, SpeedyOfficeSelection } from './types';
 import type { ValidationResult, ValidationError } from '@/lib/catalog';
 import { isPremiumBox, isSubscriptionBox, isValidEmail, isPhoneFormatValid, getPhoneError } from '@/lib/catalog';
+import { isImmediateOrderType } from './immediate';
 
 // ============================================================================
 // Bulgarian Address Validation
@@ -209,6 +210,11 @@ export function validateOrderStep1(input: OrderUserInput): boolean {
  * - If personalization wanted, validate preference fields
  */
 export function validateOrderStep2(input: OrderUserInput): boolean {
+  // Special boxes skip this step: the sizes and items were chosen on the edition page
+  if (isImmediateOrderType(input.orderType)) {
+    return true;
+  }
+
   // Must have made personalization choice
   if (input.wantsPersonalization === null) {
     return false;

@@ -95,6 +95,31 @@ export interface OrderUserInput {
 
   // Admin: place order on behalf of a customer (null for self-orders)
   onBehalfOfUserId: string | null;
+
+  // Special box ("Специални кутии"): set while the customer builds or orders an edition
+  editionSlug: string | null;
+  editionName: string | null;
+  editionMode: 'self_pick' | 'staff_pick' | null;
+  editionTier: 'standard' | 'premium' | null;
+  editionItems: EditionItemInput[];
+  editionComment: string;
+  /** Sizes chosen in the wizard; they become sizeUpper/sizeLower only when a reservation is accepted */
+  editionSizeUpper: string;
+  editionSizeLower: string;
+  editionDeliveryWorkingDays: number | null;
+  /** The reservation this order will be placed with, and when it runs out (ISO) */
+  reservationId: string | null;
+  reservationExpiresAt: string | null;
+}
+
+/** One chosen item of a special box, with the names the customer sees. */
+export interface EditionItemInput {
+  variantId: string;
+  quantity: number;
+  productName: string;
+  variantLabel: string;
+  size: string | null;
+  categoryName: string;
 }
 
 // ============================================================================
@@ -208,6 +233,11 @@ export interface OrderApiRequest {
 
   // Admin: place order on behalf of a customer
   onBehalfOfUserId?: string | null;
+
+  // Special box (immediate orders): the items come from the reservation, never from here
+  editionSlug?: string;
+  reservationId?: string;
+  comment?: string;
 }
 
 export interface OrderSubmitResponse {

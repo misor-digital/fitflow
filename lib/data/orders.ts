@@ -14,7 +14,10 @@ import type {
   OrderStatus,
   OrderStatusHistoryRow,
   OrderStatusHistoryInsert,
+  OrderItemRow,
+  EditionTier,
 } from '@/lib/supabase/types';
+import { IMMEDIATE_ORDER_TYPES, IMMEDIATE_SCOPE } from '@/lib/order/immediate';
 import {
   validatePromoCode,
   incrementPromoCodeUsage,
@@ -23,6 +26,50 @@ import {
 import { calculatePrice } from './catalog';
 import { equalsIgnoreCase, toExactIlikePattern } from '@/lib/utils/like-pattern';
 import { staleReservationBefore } from '@/lib/delivery/speedy/reservation';
+
+/** Messages for a refused status change of an immediate order (shown to staff, status 409). */
+export const ORDER_CANCELLED_MESSAGE = 'Отказана поръчка не може да бъде променяна.';
+export const ORDER_NOT_CANCELLABLE_MESSAGE = 'Поръчката вече е изпратена и не може да бъде отказана.';
+export const ORDER_STATUS_CHANGED_MESSAGE = 'Статусът на поръчката току-що беше променен. Презаредете страницата.';
+/** A staff-pick order cannot be shipped or delivered before staff assigned its items (status 409). */
+export const ORDER_NOT_ASSIGNED_MESSAGE = 'Първо подредете съдържанието на кутията.';
+
+/**
+ * A status change of an immediate order was refused because of the order's
+ * current state: it is cancelled (its stock was already returned, it never
+ * reopens), it already shipped (cancelling would return shipped items to stock),
+ * or its status changed after it was read. The message is meant for staff.
+ */
+export class OrderStatusConflictError extends Error {
+  constructor(message = 'The order changed before its status could be updated.') {
+    super(message);
+    this.name = 'OrderStatusConflictError';
+  }
+}
+
+export type ImmediateOrderErrorCode = 'SOLD_OUT' | 'RESERVATION_NOT_FOUND';
+
+/**
+ * create_immediate_order refused the order and wrote nothing.
+ * SOLD_OUT carries the variants that are no longer available (or no longer
+ * eligible as reserved).
+ */
+export class ImmediateOrderError extends Error {
+  readonly code: ImmediateOrderErrorCode;
+  readonly variantIds: string[];
+
+  constructor(code: ImmediateOrderErrorCode, variantIds: string[] = []) {
+    super(code);
+    this.name = 'ImmediateOrderError';
+    this.code = code;
+    this.variantIds = variantIds;
+  }
+}
+
+const UUID_IN_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+/** PostgREST filter value for `order_type NOT IN (the immediate types)` */
+const IMMEDIATE_TYPES_FILTER = `(${IMMEDIATE_ORDER_TYPES.join(',')})`;
 
 // ============================================================================
 // Write operations
@@ -63,21 +110,253 @@ export async function createOrder(data: OrderInsert): Promise<OrderRow> {
   return order;
 }
 
-/** The order was not in the expected state when the status was written. */
-export class OrderStatusConflictError extends Error {
-  constructor(message = 'The order changed before its status could be updated.') {
-    super(message);
-    this.name = 'OrderStatusConflictError';
-  }
-}
-
 export interface UpdateOrderStatusOptions {
   /** Only write while no waybill exists or is being created (cancellations). */
   requireNoShipment?: boolean;
 }
 
 /**
+ * Create an immediate "Избери сам" order from the visitor's reservation, in ONE
+ * database transaction: the order, its item lines, the stock movements, the
+ * consumed reservation and the first status history entry. The items are taken
+ * from the reservation inside the database, never from the caller.
+ *
+ * `orderData` carries the customer, address snapshot, box type, prices, promo,
+ * delivery fee, `edition_id` and the ship-by / deliver-by dates; the database
+ * forces the order type, no cycle, no personalization, and copies the sizes and
+ * the edition snapshot from the reservation.
+ *
+ * Throws ImmediateOrderError (SOLD_OUT with the variant ids, or
+ * RESERVATION_NOT_FOUND); then nothing was written.
+ */
+export async function createImmediateSelfPickOrder(
+  orderData: OrderInsert,
+  tier: EditionTier,
+  reservationToken: string,
+  reservationId: string,
+): Promise<OrderRow> {
+  const { data, error } = await supabaseAdmin.rpc('create_immediate_order', {
+    p_order: { ...orderData, tier },
+    p_reservation_token: reservationToken,
+    p_reservation_id: reservationId,
+  });
+
+  if (error) {
+    const message = error.message ?? '';
+    if (message.includes('RESERVATION_NOT_FOUND')) {
+      throw new ImmediateOrderError('RESERVATION_NOT_FOUND');
+    }
+    const soldOut = /SOLD_OUT:(.*)$/.exec(message);
+    if (soldOut) {
+      throw new ImmediateOrderError(
+        'SOLD_OUT',
+        (soldOut[1].match(UUID_IN_TEXT) ?? []).map((id) => id.toLowerCase()),
+      );
+    }
+    console.error('Error creating immediate order:', error);
+    throw new Error('Failed to create order.');
+  }
+
+  return data as OrderRow;
+}
+
+export type StaffPickOrderErrorCode = 'CAPACITY' | 'EDITION_UNAVAILABLE' | 'EDITION_CHANGED';
+
+/**
+ * create_staff_pick_order refused the order and wrote nothing. CAPACITY carries the
+ * categories that cannot be filled (too little stock after the hold-back, among the
+ * edition's products, or in the customer's sizes).
+ */
+export class StaffPickOrderError extends Error {
+  readonly code: StaffPickOrderErrorCode;
+  readonly categoryIds: string[];
+
+  constructor(code: StaffPickOrderErrorCode, categoryIds: string[] = []) {
+    super(code);
+    this.name = 'StaffPickOrderError';
+    this.code = code;
+    this.categoryIds = categoryIds;
+  }
+}
+
+/**
+ * Create an immediate "Остави избора на нас" order WITHOUT items, in ONE database
+ * transaction under the inventory lock: the order and its first status history
+ * entry. The order holds back capacity per category (from `edition_slots`) until
+ * staff assign items; no stock is taken now.
+ *
+ * `orderData` carries the customer, address snapshot, box type, prices, promo,
+ * delivery fee, sizes, `edition_id`, `edition_slots`, `edition_product_ids` and the
+ * ship-by / deliver-by dates; `editionUpdatedAt` is the edition revision those
+ * were built from. The database forces the order type, no cycle and no personalization.
+ *
+ * Throws StaffPickOrderError (CAPACITY, EDITION_UNAVAILABLE or EDITION_CHANGED); then nothing was written.
+ */
+export async function createImmediateStaffPickOrder(
+  orderData: OrderInsert,
+  editionUpdatedAt: string,
+): Promise<OrderRow> {
+  const { data, error } = await supabaseAdmin.rpc('create_staff_pick_order', {
+    p_order: { ...orderData, expected_edition_updated_at: editionUpdatedAt },
+  });
+
+  if (error) {
+    const message = error.message ?? '';
+    const capacity = /CAPACITY:(.*)$/.exec(message);
+    if (capacity) {
+      throw new StaffPickOrderError(
+        'CAPACITY',
+        (capacity[1].match(UUID_IN_TEXT) ?? []).map((id) => id.toLowerCase()),
+      );
+    }
+    if (message.includes('EDITION_INACTIVE')) throw new StaffPickOrderError('EDITION_UNAVAILABLE');
+    if (message.includes('EDITION_CHANGED')) throw new StaffPickOrderError('EDITION_CHANGED');
+    console.error('Error creating staff-pick order:', error);
+    throw new Error('Failed to create order.');
+  }
+
+  return data as OrderRow;
+}
+
+/** The item lines of an immediate order, sorted by category name, then product name. */
+export async function getOrderItems(orderId: string): Promise<OrderItemRow[]> {
+  const { data, error } = await supabaseAdmin
+    .from('order_items')
+    .select('*')
+    .eq('order_id', orderId)
+    .order('category_name', { ascending: true })
+    .order('product_name', { ascending: true })
+    .order('variant_label', { ascending: true });
+
+  if (error) {
+    console.error('Error fetching order items:', error);
+    throw new Error('Failed to fetch order items.');
+  }
+
+  return data ?? [];
+}
+
+/**
+ * Which of the given orders have at least one item line. Used to keep a staff-pick
+ * order whose items were not assigned yet away from the courier. One row per order
+ * (the item count is embedded, like in the dispatch queue), so a batch never comes
+ * near the API's row cap, however many lines the orders have. Read in batches.
+ */
+export async function getOrderIdsWithItems(orderIds: string[]): Promise<Set<string>> {
+  const withItems = new Set<string>();
+  const BATCH = 100;
+  for (let i = 0; i < orderIds.length; i += BATCH) {
+    const { data, error } = await supabaseAdmin
+      .from('orders')
+      .select('id, order_items(count)')
+      .in('id', orderIds.slice(i, i + BATCH));
+    if (error) {
+      console.error('Error checking order items:', error);
+      throw new Error('Failed to fetch order items.');
+    }
+    for (const row of data ?? []) {
+      const count = (row as { order_items?: Array<{ count: number }> }).order_items?.[0]?.count ?? 0;
+      if (count > 0) withItems.add(row.id);
+    }
+  }
+  return withItems;
+}
+
+/**
+ * The item lines of several immediate orders in ONE query (for the admin orders
+ * page, no query per order). Same sort order as getOrderItems; every requested
+ * order id has an entry, empty when the order has no items.
+ */
+export async function getOrderItemsByOrders(
+  orderIds: string[],
+): Promise<Record<string, OrderItemRow[]>> {
+  const result: Record<string, OrderItemRow[]> = {};
+  for (const id of orderIds) result[id] = [];
+  if (orderIds.length === 0) return result;
+
+  const { data, error } = await supabaseAdmin
+    .from('order_items')
+    .select('*')
+    .in('order_id', orderIds)
+    .order('category_name', { ascending: true })
+    .order('product_name', { ascending: true })
+    .order('variant_label', { ascending: true });
+
+  if (error) {
+    console.error('Error fetching order items for orders:', error);
+    throw new Error('Failed to fetch order items.');
+  }
+
+  for (const item of data ?? []) result[item.order_id]?.push(item);
+  return result;
+}
+
+/** What a variant is called for a customer: product, variant label and size. */
+export interface VariantDescription {
+  variantId: string;
+  productName: string;
+  variantLabel: string;
+  size: string | null;
+}
+
+/**
+ * Names of variants, to tell a customer which items are gone. Variants that do
+ * not exist are left out.
+ */
+export async function describeVariants(variantIds: string[]): Promise<VariantDescription[]> {
+  if (variantIds.length === 0) return [];
+
+  const { data: variants, error } = await supabaseAdmin
+    .from('inventory_variants')
+    .select('id, product_id, label, size')
+    .in('id', variantIds);
+  if (error) {
+    console.error('Error fetching variants:', error);
+    throw new Error('Failed to fetch variants.');
+  }
+
+  const productIds = [...new Set((variants ?? []).map((v) => v.product_id))];
+  const { data: products, error: productsError } = productIds.length
+    ? await supabaseAdmin.from('inventory_products').select('id, name').in('id', productIds)
+    : { data: [], error: null };
+  if (productsError) {
+    console.error('Error fetching products:', productsError);
+    throw new Error('Failed to fetch products.');
+  }
+
+  const productNames = new Map((products ?? []).map((p) => [p.id, p.name]));
+  return (variants ?? []).map((v) => ({
+    variantId: v.id,
+    productName: productNames.get(v.product_id) ?? '',
+    variantLabel: v.label,
+    size: v.size,
+  }));
+}
+
+/**
+ * The order's current status, read straight from the database every time (not
+ * memoized like getOrderById), for re-checking after a refused status change.
+ */
+export async function readOrderStatus(orderId: string): Promise<OrderStatus | null> {
+  const { data, error } = await supabaseAdmin
+    .from('orders')
+    .select('status')
+    .eq('id', orderId)
+    .maybeSingle();
+
+  if (error) {
+    console.error('Error reading order status:', error);
+    return null;
+  }
+
+  return (data?.status as OrderStatus | undefined) ?? null;
+}
+
+/**
  * Update an order's status and record the transition in status history.
+ *
+ * The DB auto-trigger has been removed so history entries are managed exclusively
+ * here, giving full control over `changed_by` and `notes`.
  *
  * The write only succeeds while the order still has the status that was read
  * (and, with `requireNoShipment`, has no waybill); otherwise it throws
@@ -88,12 +367,13 @@ export async function updateOrderStatus(
   newStatus: OrderStatus,
   changedBy: string | null = null,
   notes: string | null = null,
+  expectedFromStatus: OrderStatus | null = null,
   options: UpdateOrderStatusOptions = {},
 ): Promise<OrderRow> {
   // 1. Fetch current order to get current status
   const { data: current, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('status')
+    .select('status, order_type')
     .eq('id', orderId)
     .single();
 
@@ -102,7 +382,7 @@ export async function updateOrderStatus(
     throw new Error('Order not found.');
   }
 
-  const fromStatus = current.status as OrderStatus;
+  const fromStatus = expectedFromStatus ?? current.status;
 
   // 2. Build update payload
   const updatePayload: OrderUpdate = { status: newStatus };
@@ -112,7 +392,7 @@ export async function updateOrderStatus(
     updatePayload.shipped_at = new Date().toISOString();
   }
 
-  // 3. Update the order status, only if nothing changed since it was read
+  // Only update while the status still matches the value that was validated.
   let update = supabaseAdmin
     .from('orders')
     .update(updatePayload)
@@ -126,13 +406,25 @@ export async function updateOrderStatus(
   }
 
   const { data: updated, error: updateError } = await update.select().maybeSingle();
-
   if (updateError) {
+    const message = updateError.message ?? '';
+    if (message.includes('ORDER_CANCELLED')) {
+      throw new OrderStatusConflictError(ORDER_CANCELLED_MESSAGE);
+    }
+    if (message.includes('ORDER_NOT_CANCELLABLE')) {
+      throw new OrderStatusConflictError(ORDER_NOT_CANCELLABLE_MESSAGE);
+    }
+    if (message.includes('INVALID_TRANSITION')) {
+      throw new OrderStatusConflictError(ORDER_STATUS_CHANGED_MESSAGE);
+    }
+    if (message.includes('NOT_ASSIGNED')) {
+      throw new OrderStatusConflictError(ORDER_NOT_ASSIGNED_MESSAGE);
+    }
     console.error('Error updating order status:', updateError);
     throw new Error('Failed to update order status.');
   }
   if (!updated) {
-    throw new OrderStatusConflictError();
+    throw new OrderStatusConflictError(ORDER_STATUS_CHANGED_MESSAGE);
   }
 
   // 3. Record status transition in history
@@ -491,7 +783,7 @@ export async function getOrderStatusHistoryBatch(
 
 /**
  * Get total order count - for admin dashboard.
- * Optionally scoped to a delivery cycle.
+ * Optionally scoped to a delivery cycle, or to the immediate orders (IMMEDIATE_SCOPE).
  */
 export const getOrdersCount = cache(
   async (cycleId?: string): Promise<number> => {
@@ -499,7 +791,8 @@ export const getOrdersCount = cache(
       .from('orders')
       .select('*', { count: 'exact', head: true });
 
-    if (cycleId) query = query.eq('delivery_cycle_id', cycleId);
+    if (cycleId === IMMEDIATE_SCOPE) query = query.in('order_type', [...IMMEDIATE_ORDER_TYPES]);
+    else if (cycleId) query = query.eq('delivery_cycle_id', cycleId);
 
     const { count, error } = await query;
 
@@ -534,7 +827,9 @@ export const getOrdersPaginated = cache(
     if (filters?.boxType) {
       query = query.eq('box_type', filters.boxType);
     }
-    if (filters?.cycleId) {
+    if (filters?.cycleId === IMMEDIATE_SCOPE) {
+      query = query.in('order_type', [...IMMEDIATE_ORDER_TYPES]);
+    } else if (filters?.cycleId) {
       query = query.eq('delivery_cycle_id', filters.cycleId);
     }
     if (filters?.search) {
@@ -566,12 +861,14 @@ export const getOrdersPaginated = cache(
 
 /**
  * Count pending/processing orders with no assigned delivery_cycle_id.
+ * Immediate orders never belong to a cycle, so they are not orphans.
  */
 export async function getOrphanedOrderCount(): Promise<number> {
   const { count, error } = await supabaseAdmin
     .from('orders')
     .select('*', { count: 'exact', head: true })
     .is('delivery_cycle_id', null)
+    .not('order_type', 'in', IMMEDIATE_TYPES_FILTER)
     .in('status', ['pending', 'processing']);
 
   if (error) {
@@ -584,6 +881,7 @@ export async function getOrphanedOrderCount(): Promise<number> {
 
 /**
  * Assign all orphaned pending/processing orders to the earliest upcoming cycle.
+ * Immediate orders are left alone: they ship on their own, without a cycle.
  * Returns the count of updated orders and the target cycle info.
  * Throws if no upcoming cycle exists.
  */
@@ -601,6 +899,7 @@ export async function backfillOrphanedOrders(): Promise<{
     .from('orders')
     .update({ delivery_cycle_id: targetCycle.id })
     .is('delivery_cycle_id', null)
+    .not('order_type', 'in', IMMEDIATE_TYPES_FILTER)
     .in('status', ['pending', 'processing'])
     .select('id');
 

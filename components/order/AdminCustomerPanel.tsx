@@ -1,7 +1,23 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, type RefObject } from 'react';
 import { useOrderStore } from '@/store/orderStore';
+import { isImmediateOrderType } from '@/lib/order';
+
+/** What identifies the checkout a panel request was made in. */
+function checkoutToken(): string | null {
+  return useOrderStore.getState().conversionToken;
+}
+
+/**
+ * Whether an answer may still be written to the order store: the panel is still shown, the
+ * checkout is not a special box (always the visitor's own order) and it is still the same
+ * conversion it was asked in.
+ */
+function isStillThisCheckout(mounted: RefObject<boolean>, token: string | null): boolean {
+  const state = useOrderStore.getState();
+  return mounted.current && !isImmediateOrderType(state.orderType) && state.conversionToken === token;
+}
 
 interface AdminCustomerPanelProps {
   /** Pre-filled from preorder data via order store */
@@ -27,6 +43,14 @@ export default function AdminCustomerPanel({
   const [_userId, setUserId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  // False once the panel is gone (the admin left this checkout): late answers are then dropped
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Lookups are answered out of order or after the panel is gone (staff can
   // press "Напред" with a customer already linked, before the lookup that
@@ -41,13 +65,15 @@ export default function AdminCustomerPanel({
 
   const lookupCustomer = useCallback(async (emailToCheck: string) => {
     const thisLookup = ++lookups.current.latest;
+    const checkout = checkoutToken();
     setStatus('checking');
     try {
       const res = await fetch(
         `/api/admin/customer-lookup?email=${encodeURIComponent(emailToCheck.trim().toLowerCase())}`,
       );
       const data = await res.json();
-      if (thisLookup !== lookups.current.latest) return;
+      // The admin may have left this checkout meanwhile: nothing of the lookup may reach another one
+      if (thisLookup !== lookups.current.latest || !isStillThisCheckout(mountedRef, checkout)) return;
       if (data.exists) {
         setUserId(data.userId);
         setStatus('exists');
@@ -66,7 +92,7 @@ export default function AdminCustomerPanel({
         setStatus('ready');
       }
     } catch {
-      if (thisLookup !== lookups.current.latest) return;
+      if (thisLookup !== lookups.current.latest || !mountedRef.current) return;
       setStatus('ready'); // Lookup failed, allow manual creation
     }
 }, [firstName, lastName]);
@@ -81,6 +107,7 @@ export default function AdminCustomerPanel({
   }, [defaultEmail, lookupCustomer]);
 
   async function handleCreate() {
+    const checkout = checkoutToken();
     setIsCreating(true);
     setError(null);
     try {
@@ -94,6 +121,8 @@ export default function AdminCustomerPanel({
         }),
       });
       const data = await res.json();
+      // The account was created, but it must not be attached to a checkout the admin has left
+      if (!isStillThisCheckout(mountedRef, checkout)) return;
       if (!res.ok) {
         setError(data.error || 'Грешка при създаване на акаунт');
         return;
@@ -110,9 +139,9 @@ export default function AdminCustomerPanel({
         '',
       );
     } catch {
-      setError('Грешка при създаване на акаунт. Опитайте отново.');
+      if (mountedRef.current) setError('Грешка при създаване на акаунт. Опитайте отново.');
     } finally {
-      setIsCreating(false);
+      if (mountedRef.current) setIsCreating(false);
     }
   }
 

@@ -393,7 +393,21 @@ export interface AddressUpdate {
 // ============================================================================
 
 // Order type discriminator
-export type OrderType = 'subscription' | 'onetime-mystery' | 'onetime-revealed' | 'direct';
+export type OrderType =
+  | 'subscription'
+  | 'onetime-mystery'
+  | 'onetime-revealed'
+  | 'direct'
+  | 'immediate-self-pick'
+  | 'immediate-staff-pick';
+
+/** One slot of a tier as stored on an immediate order (snapshot at order time) */
+export interface EditionSlotSnapshot {
+  category_id: string;
+  category_name: string;
+  quantity: number;
+  is_sized: boolean;
+}
 
 export interface OrderRow {
   id: string;
@@ -445,6 +459,16 @@ export interface OrderRow {
   speedy_sender_mode: SpeedySenderMode | null;
   speedy_pickup_request_id: string | null;
   speedy_pickup_requested_at: string | null;
+  /** Immediate orders: the special box (edition) the order was placed on */
+  edition_id: string | null;
+  /** Immediate orders: last working day to hand the parcel to the courier (YYYY-MM-DD) */
+  ship_by_date: string | null;
+  /** Immediate orders: the working day by which the parcel must arrive (YYYY-MM-DD) */
+  deliver_by_date: string | null;
+  /** Immediate orders: snapshot of the tier's slots at order time */
+  edition_slots: EditionSlotSnapshot[] | null;
+  /** Immediate orders: snapshot of the edition's product limit; null = no limit */
+  edition_product_ids: string[] | null;
   /** Set while a waybill is being created; older than 15 minutes counts as abandoned. */
   speedy_shipment_started_at: string | null;
   created_at: string;
@@ -497,6 +521,11 @@ export interface OrderInsert {
   speedy_sender_mode?: SpeedySenderMode | null;
   speedy_pickup_request_id?: string | null;
   speedy_pickup_requested_at?: string | null;
+  edition_id?: string | null;
+  ship_by_date?: string | null;
+  deliver_by_date?: string | null;
+  edition_slots?: EditionSlotSnapshot[] | null;
+  edition_product_ids?: string[] | null;
 }
 
 export interface OrderUpdate {
@@ -542,6 +571,12 @@ export interface OrderUpdate {
   speedy_sender_mode?: SpeedySenderMode | null;
   speedy_pickup_request_id?: string | null;
   speedy_pickup_requested_at?: string | null;
+  // Immediate orders (special boxes)
+  edition_id?: string | null;
+  ship_by_date?: string | null;
+  deliver_by_date?: string | null;
+  edition_slots?: EditionSlotSnapshot[] | null;
+  edition_product_ids?: string[] | null;
   speedy_shipment_started_at?: string | null;
 }
 
@@ -597,6 +632,389 @@ export interface SpeedyPickupRequestUpdate {
   pickup_period_to?: string | null;
   shipment_count?: number;
   error_message?: string | null;
+}
+
+// ============================================================================
+// Inventory Tables (stock for immediate boxes)
+// ============================================================================
+
+/** Which half of a garment set a product is (only in sized categories) */
+export type GarmentPart = 'top' | 'bottom';
+
+/** Where a staff-defined category property applies */
+export type InventoryPropertyAppliesTo = 'product' | 'variant';
+
+/** Why a stock quantity changed. order/assignment/cancellation are written only by database functions. */
+export type InventoryMovementReason =
+  | 'restock'
+  | 'correction'
+  | 'write_off'
+  | 'order'
+  | 'assignment'
+  | 'cancellation';
+
+export interface InventoryCategoryRow {
+  id: string;
+  name: string;
+  sort_order: number;
+  is_sized: boolean;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InventoryCategoryInsert {
+  id?: string;
+  name: string;
+  sort_order?: number;
+  is_sized?: boolean;
+  is_active?: boolean;
+}
+
+export interface InventoryCategoryUpdate {
+  name?: string;
+  sort_order?: number;
+  is_sized?: boolean;
+  is_active?: boolean;
+}
+
+export interface InventoryCategoryPropertyRow {
+  id: string;
+  category_id: string;
+  label: string;
+  applies_to: InventoryPropertyAppliesTo;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface InventoryCategoryPropertyInsert {
+  id?: string;
+  category_id: string;
+  label: string;
+  applies_to: InventoryPropertyAppliesTo;
+  sort_order?: number;
+}
+
+export interface InventoryCategoryPropertyUpdate {
+  label?: string;
+  sort_order?: number;
+}
+
+export interface InventoryProductRow {
+  id: string;
+  category_id: string;
+  name: string;
+  description: string | null;
+  image_url: string | null;
+  is_vegan: boolean;
+  garment_part: GarmentPart | null;
+  /** Staff-defined property values keyed by property id */
+  properties: Record<string, string>;
+  is_active: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InventoryProductInsert {
+  id?: string;
+  category_id: string;
+  name: string;
+  description?: string | null;
+  image_url?: string | null;
+  is_vegan?: boolean;
+  garment_part?: GarmentPart | null;
+  properties?: Record<string, string>;
+  is_active?: boolean;
+  sort_order?: number;
+}
+
+export interface InventoryProductUpdate {
+  name?: string;
+  description?: string | null;
+  image_url?: string | null;
+  is_vegan?: boolean;
+  garment_part?: GarmentPart | null;
+  properties?: Record<string, string>;
+  is_active?: boolean;
+  sort_order?: number;
+}
+
+export interface InventoryVariantRow {
+  id: string;
+  product_id: string;
+  /** Flavour or colour name; may be empty */
+  label: string;
+  colour_hex: string | null;
+  /** Value from the sizes option set; only for products in sized categories */
+  size: string | null;
+  image_url: string | null;
+  /** Staff-defined property values keyed by property id */
+  properties: Record<string, string>;
+  /** Changes only through record_inventory_movement() */
+  quantity: number;
+  is_active: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** No `quantity`: new variants start at 0 and stock arrives through movements. */
+export interface InventoryVariantInsert {
+  id?: string;
+  product_id: string;
+  label?: string;
+  colour_hex?: string | null;
+  size?: string | null;
+  image_url?: string | null;
+  properties?: Record<string, string>;
+  is_active?: boolean;
+  sort_order?: number;
+}
+
+/** No `quantity`: it can only change through record_inventory_movement(). */
+export interface InventoryVariantUpdate {
+  label?: string;
+  colour_hex?: string | null;
+  size?: string | null;
+  image_url?: string | null;
+  properties?: Record<string, string>;
+  is_active?: boolean;
+  sort_order?: number;
+}
+
+/** Append-only stock ledger row */
+export interface InventoryMovementRow {
+  id: string;
+  /** Monotonic write order; sort history by this, not created_at */
+  seq: number;
+  variant_id: string;
+  delta: number;
+  quantity_after: number;
+  reason: InventoryMovementReason;
+  note: string | null;
+  order_id: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+// ============================================================================
+// Edition Tables (special boxes "Специални кутии")
+// ============================================================================
+
+/** Ways to order an edition: choose items yourself, or leave the choice to staff */
+export type EditionMode = 'self_pick' | 'staff_pick';
+
+/** Box tier; maps to the onetime-standard / onetime-premium box type */
+export type EditionTier = 'standard' | 'premium';
+
+export interface EditionRow {
+  id: string;
+  slug: string;
+  name: string;
+  intro: string | null;
+  is_active: boolean;
+  archived_at: string | null;
+  modes: EditionMode[];
+  tiers: EditionTier[];
+  /** Arrival deadline in Bulgarian working days */
+  delivery_working_days: number;
+  /** Style preset id; validated in code against the registry in lib/editions/presets.ts */
+  preset: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EditionInsert {
+  id?: string;
+  slug: string;
+  name: string;
+  intro?: string | null;
+  is_active?: boolean;
+  modes: EditionMode[];
+  tiers: EditionTier[];
+  delivery_working_days?: number;
+  preset?: string;
+  sort_order?: number;
+}
+
+export interface EditionUpdate {
+  slug?: string;
+  name?: string;
+  intro?: string | null;
+  is_active?: boolean;
+  modes?: EditionMode[];
+  tiers?: EditionTier[];
+  delivery_working_days?: number;
+  preset?: string;
+  sort_order?: number;
+}
+
+export interface EditionSlotRow {
+  id: string;
+  edition_id: string;
+  tier: EditionTier;
+  category_id: string;
+  quantity: number;
+  sort_order: number;
+}
+
+export interface EditionSlotInsert {
+  id?: string;
+  edition_id: string;
+  tier: EditionTier;
+  category_id: string;
+  quantity: number;
+  sort_order?: number;
+}
+
+export interface EditionSlotUpdate {
+  tier?: EditionTier;
+  category_id?: string;
+  quantity?: number;
+  sort_order?: number;
+}
+
+export interface EditionProductRow {
+  edition_id: string;
+  product_id: string;
+}
+
+/** A customer notice of an edition, for chosen tiers and ways of ordering, in the ticked places */
+export interface EditionMessageRow {
+  id: string;
+  edition_id: string;
+  body: string;
+  tiers: EditionTier[];
+  modes: EditionMode[];
+  show_on_page: boolean;
+  show_in_checkout: boolean;
+  show_in_email: boolean;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface EditionMessageInsert {
+  id?: string;
+  edition_id: string;
+  body: string;
+  tiers: EditionTier[];
+  modes: EditionMode[];
+  show_on_page?: boolean;
+  show_in_checkout?: boolean;
+  show_in_email?: boolean;
+  sort_order?: number;
+}
+
+// ============================================================================
+// Inventory Reservation Tables (short holds on stock; never change quantity)
+// ============================================================================
+
+export type InventoryReservationStatus = 'active' | 'consumed' | 'released';
+
+/** One slot of a tier as stored in a reservation's snapshot */
+export interface ReservationSlotSnapshot {
+  category_id: string;
+  category_name: string;
+  quantity: number;
+  is_sized: boolean;
+}
+
+export interface InventoryReservationRow {
+  id: string;
+  /** Random token from the visitor's httpOnly cookie */
+  token: string;
+  edition_id: string;
+  tier: EditionTier;
+  size_upper: string | null;
+  size_lower: string | null;
+  /** Snapshot of the tier's slots when the reservation was made */
+  edition_slots: ReservationSlotSnapshot[];
+  /** Snapshot of the edition's product limit list; null = no limit */
+  edition_product_ids: string[] | null;
+  status: InventoryReservationStatus;
+  expires_at: string;
+  order_id: string | null;
+  created_at: string;
+}
+
+export interface InventoryReservationInsert {
+  id?: string;
+  token: string;
+  edition_id: string;
+  tier: EditionTier;
+  size_upper?: string | null;
+  size_lower?: string | null;
+  edition_slots: ReservationSlotSnapshot[];
+  edition_product_ids?: string[] | null;
+  status?: InventoryReservationStatus;
+  expires_at: string;
+  order_id?: string | null;
+}
+
+export interface InventoryReservationUpdate {
+  status?: InventoryReservationStatus;
+  expires_at?: string;
+  order_id?: string | null;
+}
+
+export interface InventoryReservationItemRow {
+  reservation_id: string;
+  variant_id: string;
+  quantity: number;
+}
+
+/** One row of inventory_variant_availability() */
+export interface InventoryVariantAvailabilityRow {
+  variant_id: string;
+  quantity: number;
+  reserved: number;
+  available: number;
+}
+
+/** One row of inventory_category_availability() */
+export interface InventoryCategoryAvailabilityRow {
+  category_id: string;
+  available: number;
+}
+
+/** One row of inventory_category_holdback() */
+export interface InventoryCategoryHoldbackRow {
+  category_id: string;
+  held: number;
+}
+
+/** One row of inventory_staff_pick_free(): eligible units minus the full hold of all unassigned staff-pick orders */
+export interface InventoryStaffPickFreeRow {
+  category_id: string;
+  free: number;
+}
+
+// ============================================================================
+// Order Items Table (item lines of immediate orders)
+// ============================================================================
+
+export type OrderItemSource = 'customer' | 'staff';
+
+/** One item line of an immediate order; names, label, size and colour are a snapshot at order time */
+export interface OrderItemRow {
+  id: string;
+  order_id: string;
+  variant_id: string | null;
+  product_id: string | null;
+  category_id: string | null;
+  category_name: string;
+  product_name: string;
+  variant_label: string;
+  size: string | null;
+  colour_hex: string | null;
+  quantity: number;
+  source: OrderItemSource;
+  added_by: string | null;
+  /** Set when the line's stock was returned on cancellation */
+  restocked_at: string | null;
+  created_at: string;
 }
 
 // ============================================================================
@@ -1477,6 +1895,165 @@ export interface Database {
           referencedColumns: ['id'];
         }];
       };
+      inventory_categories: {
+        Row: ToRecord<InventoryCategoryRow>;
+        Insert: ToRecord<InventoryCategoryInsert>;
+        Update: ToRecord<InventoryCategoryUpdate>;
+        Relationships: [];
+      };
+      inventory_category_properties: {
+        Row: ToRecord<InventoryCategoryPropertyRow>;
+        Insert: ToRecord<InventoryCategoryPropertyInsert>;
+        Update: ToRecord<InventoryCategoryPropertyUpdate>;
+        Relationships: [{
+          foreignKeyName: 'inventory_category_properties_category_id_fkey';
+          columns: ['category_id'];
+          referencedRelation: 'inventory_categories';
+          referencedColumns: ['id'];
+        }];
+      };
+      inventory_products: {
+        Row: ToRecord<InventoryProductRow>;
+        Insert: ToRecord<InventoryProductInsert>;
+        Update: ToRecord<InventoryProductUpdate>;
+        Relationships: [{
+          foreignKeyName: 'inventory_products_category_id_fkey';
+          columns: ['category_id'];
+          referencedRelation: 'inventory_categories';
+          referencedColumns: ['id'];
+        }];
+      };
+      inventory_variants: {
+        Row: ToRecord<InventoryVariantRow>;
+        Insert: ToRecord<InventoryVariantInsert>;
+        Update: ToRecord<InventoryVariantUpdate>;
+        Relationships: [{
+          foreignKeyName: 'inventory_variants_product_id_fkey';
+          columns: ['product_id'];
+          referencedRelation: 'inventory_products';
+          referencedColumns: ['id'];
+        }];
+      };
+      inventory_movements: {
+        Row: ToRecord<InventoryMovementRow>;
+        // Rows are written only by record_inventory_movement(); the ledger is append-only
+        Insert: Record<string, never>;
+        Update: Record<string, never>;
+        Relationships: [{
+          foreignKeyName: 'inventory_movements_variant_id_fkey';
+          columns: ['variant_id'];
+          referencedRelation: 'inventory_variants';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'inventory_movements_order_id_fkey';
+          columns: ['order_id'];
+          referencedRelation: 'orders';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'inventory_movements_created_by_fkey';
+          columns: ['created_by'];
+          referencedRelation: 'users';
+          referencedColumns: ['id'];
+        }];
+      };
+      editions: {
+        Row: ToRecord<EditionRow>;
+        Insert: ToRecord<EditionInsert>;
+        Update: ToRecord<EditionUpdate>;
+        Relationships: [];
+      };
+      edition_slots: {
+        Row: ToRecord<EditionSlotRow>;
+        Insert: ToRecord<EditionSlotInsert>;
+        Update: ToRecord<EditionSlotUpdate>;
+        Relationships: [{
+          foreignKeyName: 'edition_slots_edition_id_fkey';
+          columns: ['edition_id'];
+          referencedRelation: 'editions';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'edition_slots_category_id_fkey';
+          columns: ['category_id'];
+          referencedRelation: 'inventory_categories';
+          referencedColumns: ['id'];
+        }];
+      };
+      edition_products: {
+        Row: ToRecord<EditionProductRow>;
+        Insert: ToRecord<EditionProductRow>;
+        Update: Partial<ToRecord<EditionProductRow>>;
+        Relationships: [{
+          foreignKeyName: 'edition_products_edition_id_fkey';
+          columns: ['edition_id'];
+          referencedRelation: 'editions';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'edition_products_product_id_fkey';
+          columns: ['product_id'];
+          referencedRelation: 'inventory_products';
+          referencedColumns: ['id'];
+        }];
+      };
+      edition_messages: {
+        Row: ToRecord<EditionMessageRow>;
+        Insert: ToRecord<EditionMessageInsert>;
+        Update: Partial<ToRecord<EditionMessageInsert>>;
+        Relationships: [{
+          foreignKeyName: 'edition_messages_edition_id_fkey';
+          columns: ['edition_id'];
+          referencedRelation: 'editions';
+          referencedColumns: ['id'];
+        }];
+      };
+      inventory_reservations: {
+        Row: ToRecord<InventoryReservationRow>;
+        Insert: ToRecord<InventoryReservationInsert>;
+        Update: ToRecord<InventoryReservationUpdate>;
+        Relationships: [{
+          foreignKeyName: 'inventory_reservations_edition_id_fkey';
+          columns: ['edition_id'];
+          referencedRelation: 'editions';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'inventory_reservations_order_id_fkey';
+          columns: ['order_id'];
+          referencedRelation: 'orders';
+          referencedColumns: ['id'];
+        }];
+      };
+      inventory_reservation_items: {
+        Row: ToRecord<InventoryReservationItemRow>;
+        Insert: ToRecord<InventoryReservationItemRow>;
+        Update: Partial<ToRecord<InventoryReservationItemRow>>;
+        Relationships: [{
+          foreignKeyName: 'inventory_reservation_items_reservation_id_fkey';
+          columns: ['reservation_id'];
+          referencedRelation: 'inventory_reservations';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'inventory_reservation_items_variant_id_fkey';
+          columns: ['variant_id'];
+          referencedRelation: 'inventory_variants';
+          referencedColumns: ['id'];
+        }];
+      };
+      order_items: {
+        Row: ToRecord<OrderItemRow>;
+        // Rows are written only by create_immediate_order() and assign_order_items()
+        Insert: Record<string, never>;
+        Update: Record<string, never>;
+        Relationships: [{
+          foreignKeyName: 'order_items_order_id_fkey';
+          columns: ['order_id'];
+          referencedRelation: 'orders';
+          referencedColumns: ['id'];
+        }, {
+          foreignKeyName: 'order_items_variant_id_fkey';
+          columns: ['variant_id'];
+          referencedRelation: 'inventory_variants';
+          referencedColumns: ['id'];
+        }];
+      };
       delivery_cycles: {
         Row: ToRecord<DeliveryCycleRow>;
         Insert: ToRecord<DeliveryCycleInsert>;
@@ -1794,6 +2371,133 @@ export interface Database {
       increment_email_usage: {
         Args: { p_type: string; p_count?: number };
         Returns: { current_total: number; current_limit: number; is_over_limit: boolean }[];
+      };
+      record_inventory_movement: {
+        Args: {
+          p_variant_id: string;
+          p_delta: number;
+          p_reason: InventoryMovementReason;
+          p_note: string | null;
+          p_order_id: string | null;
+          p_actor: string | null;
+        };
+        Returns: InventoryMovementRow;
+      };
+      inventory_variant_availability: {
+        Args: { p_exclude_token?: string | null };
+        Returns: InventoryVariantAvailabilityRow[];
+      };
+      inventory_category_holdback: {
+        /** p_exclude_order_id leaves that order's own hold-back out */
+        Args: { p_exclude_order_id?: string | null };
+        Returns: InventoryCategoryHoldbackRow[];
+      };
+      inventory_staff_pick_free: {
+        /** Without sizes the storefront counts every size; create_staff_pick_order passes both */
+        Args: { p_product_ids?: string[] | null; p_size_upper?: string | null; p_size_lower?: string | null };
+        Returns: InventoryStaffPickFreeRow[];
+      };
+      inventory_category_availability: {
+        /** Available units minus the capacity held back by unassigned staff-pick orders */
+        Args: { p_exclude_token?: string | null; p_exclude_order_id?: string | null };
+        Returns: InventoryCategoryAvailabilityRow[];
+      };
+      reserve_inventory: {
+        Args: {
+          p_token: string;
+          p_edition_id: string;
+          p_tier: EditionTier;
+          p_size_upper: string | null;
+          p_size_lower: string | null;
+          p_edition_slots: ReservationSlotSnapshot[];
+          /** null = the edition has no product limit */
+          p_edition_product_ids: string[] | null;
+          p_items: { variant_id: string; quantity: number }[];
+          /** The edition's updated_at the caller validated against; EDITION_CHANGED when it differs */
+          p_expected_edition_updated_at: string;
+          p_ttl_minutes?: number;
+        };
+        /** Raises EDITION_INACTIVE, EDITION_CHANGED, or SOLD_OUT:<variant ids, comma separated> */
+        Returns: InventoryReservationRow;
+      };
+      release_inventory_reservation: {
+        Args: { p_token: string; p_edition_id: string };
+        /** Whether a reservation was released (only the token's active one for that edition) */
+        Returns: boolean;
+      };
+      create_immediate_order: {
+        Args: {
+          /** The order as the route built it, plus `tier`; see the function's comment */
+          p_order: Record<string, unknown>;
+          p_reservation_token: string;
+          p_reservation_id: string;
+        };
+        /** Raises RESERVATION_NOT_FOUND or SOLD_OUT:<variant ids, comma separated> */
+        Returns: OrderRow;
+      };
+      create_staff_pick_order: {
+        Args: {
+          /** The order as the route built it, plus the edition snapshot; see the function's comment */
+          p_order: Record<string, unknown>;
+        };
+        /** Raises EDITION_INACTIVE, EDITION_CHANGED or CAPACITY:<category ids, comma separated> */
+        Returns: OrderRow;
+      };
+      assign_order_items: {
+        Args: {
+          p_order_id: string;
+          p_items: { variant_id: string; quantity: number }[];
+          p_actor: string;
+        };
+        /** Raises NOT_ASSIGNABLE, INVALID_ITEMS or SOLD_OUT:<variant ids, comma separated> */
+        Returns: OrderItemRow[];
+      };
+      save_edition: {
+        Args: {
+          p_id: string | null;
+          /** Create: every field. Update: only the fields to change. */
+          p_fields: Record<string, unknown>;
+          /** null keeps the stored slots on update */
+          p_slots: Record<string, unknown>[] | null;
+          /** null keeps the stored limit list on update */
+          p_product_ids: string[] | null;
+          /** Raises STALE_EDITION when it differs from the edition's updated_at */
+          p_expected_updated_at?: string | null;
+        };
+        /** The saved edition as JSON (see get_editions_full), read under the edition row lock */
+        Returns: unknown;
+      };
+      set_edition_active: {
+        Args: {
+          p_id: string;
+          p_active: boolean;
+          p_expected_updated_at?: string | null;
+        };
+        /** The edition as JSON (see get_editions_full), read under the edition row lock */
+        Returns: unknown;
+      };
+      set_edition_archived: {
+        Args: {
+          p_id: string;
+          p_archived: boolean;
+          p_expected_updated_at?: string | null;
+        };
+        /** The edition as JSON after archiving or restoring under the edition row lock */
+        Returns: unknown;
+      };
+      get_editions_full: {
+        Args: { p_id?: string | null; p_slug?: string | null };
+        /** JSON array of editions with `slots`, `product_ids` and `messages`; see lib/data/editions.ts */
+        Returns: unknown;
+      };
+      save_edition_messages: {
+        Args: {
+          p_edition_id: string;
+          /** [{ body, tiers, modes, show_on_page, show_in_checkout, show_in_email }] in display order */
+          p_messages: Record<string, unknown>[];
+        };
+        /** The saved messages (JSON array). Raises EDITION_NOT_FOUND or TOO_MANY_MESSAGES; never changes the edition */
+        Returns: unknown;
       };
       get_orders_needing_delivery_action: {
         Args: { delay_days: number };

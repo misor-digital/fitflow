@@ -3,6 +3,8 @@ import {
   getOrdersNeedingDeliveryAction,
   recordReminderSent,
   updateOrderStatus,
+  readOrderStatus,
+  OrderStatusConflictError,
   getSiteConfig,
 } from '@/lib/data';
 import { sendTransactionalEmail } from '@/lib/email/brevo/transactional';
@@ -165,13 +167,23 @@ async function handleReminder(
 async function handleAutoConfirm(item: OrderNeedingAction): Promise<void> {
   const { order } = item;
 
-  // 1. Update status to delivered
-  await updateOrderStatus(
-    order.id,
-    'delivered',
-    null, // System action - no user ID
-    'Автоматично потвърдена доставка (след 3 напомняния)',
-  );
+  // 1. Update status to delivered. If another request (the customer) delivered the
+  // order meanwhile, there is nothing left to do and no auto-confirm email to send.
+  try {
+    await updateOrderStatus(
+      order.id,
+      'delivered',
+      null, // System action - no user ID
+      'Автоматично потвърдена доставка (след 3 напомняния)',
+      'shipped',
+    );
+  } catch (err) {
+    if (err instanceof OrderStatusConflictError && (await readOrderStatus(order.id)) === 'delivered') {
+      console.log(`[delivery-cron] Order ${order.order_number} was already delivered`);
+      return;
+    }
+    throw err;
+  }
 
   // 2. Send notification email
   const html = generateDeliveryAutoConfirmedEmail({

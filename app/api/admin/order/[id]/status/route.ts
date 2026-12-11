@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifySession } from '@/lib/auth/dal';
 import { ORDER_VIEW_ROLES } from '@/lib/auth/permissions';
-import { updateOrderStatus, getOrderById, getOrderStatusHistory, OrderStatusConflictError } from '@/lib/data';
+import {
+  updateOrderStatus,
+  getOrderById,
+  getOrderStatusHistory,
+  OrderStatusConflictError,
+  ORDER_CANCELLED_MESSAGE,
+} from '@/lib/data';
 import { revalidateDataTag, TAG_ORDERS } from '@/lib/data/cache-tags';
 import type { OrderStatus } from '@/lib/supabase/types';
-import { isValidTransition, ALLOWED_TRANSITIONS } from '@/lib/order';
+import { isValidTransition, isImmediateOrderType, ALLOWED_TRANSITIONS } from '@/lib/order';
 import { cancelOrder } from '@/lib/order-edit/cancel';
 import { staffAuthor } from '@/lib/order-edit/service';
 
@@ -46,7 +52,12 @@ export async function PATCH(
       return NextResponse.json({ error: 'Поръчката не е намерена.' }, { status: 404 });
     }
 
-    // 5. Validate transition
+    // 5. A cancelled immediate order never changes status again (its stock was already returned)
+    if (order.status === 'cancelled' && isImmediateOrderType(order.order_type)) {
+      return NextResponse.json({ error: ORDER_CANCELLED_MESSAGE }, { status: 409 });
+    }
+
+    // 5b. Validate transition
     if (!isValidTransition(order.status, newStatus)) {
       return NextResponse.json(
         {
@@ -56,24 +67,25 @@ export async function PATCH(
       );
     }
 
-    // 6. Perform update. Cancellations also email the customer, release the
-    // promo code use and are refused while a waybill exists.
+    // 6. Perform update
+    let updated;
     if (newStatus === 'cancelled') {
       const result = await cancelOrder({ order, author: staffAuthor(session), notes: notes || null });
       if (!result.ok) {
         return NextResponse.json({ error: result.error }, { status: result.status });
       }
-      return NextResponse.json({ success: true, order: result.order });
+      updated = result.order;
+    } else {
+      // Pass the status validated above: an immediate order that moved on meanwhile is refused (409)
+      updated = await updateOrderStatus(orderId, newStatus, session.userId, notes || null, order.status);
     }
-
-    const updated = await updateOrderStatus(orderId, newStatus, session.userId, notes || null);
     revalidateDataTag(TAG_ORDERS);
 
     return NextResponse.json({ success: true, order: updated });
   } catch (err) {
     if (err instanceof OrderStatusConflictError) {
       return NextResponse.json(
-        { error: 'Статусът на поръчката беше променен междувременно. Презаредете страницата.' },
+        { error: err.message },
         { status: 409 },
       );
     }

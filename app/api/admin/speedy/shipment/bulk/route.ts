@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { verifySession } from '@/lib/auth/dal';
 import { STAFF_MANAGEMENT_ROLES } from '@/lib/auth/permissions';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { getOrderIdsWithItems, ORDER_NOT_ASSIGNED_MESSAGE } from '@/lib/data';
 import { createWaybillForOrder, SpeedyApiError } from '@/lib/delivery/speedy';
 import { bgnToEur } from '@/lib/delivery/speedy/config';
 import { isValidYmd, todaySofia } from '@/lib/delivery/speedy/dates';
@@ -117,6 +118,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         continue;
       }
       const order = reservation.order;
+
+      if (
+        order.order_type === 'immediate-staff-pick' &&
+        !(await getOrderIdsWithItems([order.id])).has(order.id)
+      ) {
+        await releaseShipmentReservation(reservation);
+        results.push({
+          orderId: order.id,
+          orderNumber: order.order_number,
+          status: 'failed',
+          error: ORDER_NOT_ASSIGNED_MESSAGE,
+        });
+        failed++;
+        continue;
+      }
 
       try {
         const result = await createWaybillForOrder(toOrderForShipment(order), {

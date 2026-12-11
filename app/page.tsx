@@ -9,6 +9,8 @@ import Footer from '@/components/Footer';
 import HowItWorks from '@/components/HowItWorks';
 import { useOrderStore } from '@/store/orderStore';
 import { useDeliveryStore } from '@/store/deliveryStore';
+import { useActiveEditions } from '@/store/editionsStore';
+import EditionCard from '@/components/box/edition/EditionCard';
 import { trackCTAClick, trackPromoCode } from '@/lib/analytics';
 import { useScrollDepth } from '@/lib/analytics/useScrollDepth';
 import { formatDeliveryDate, formatMonthYear } from '@/lib/delivery';
@@ -106,6 +108,9 @@ function HomeContent() {
   useEffect(() => {
     fetchRevealedBox();
   }, [fetchRevealedBox]);
+
+  // Special boxes on offer via shared store (deduped with Navigation, revalidated while the page is open)
+  const specialEditions = useActiveEditions();
 
   return (
     <>
@@ -277,6 +282,34 @@ function HomeContent() {
           </Link>
         </div>
       </section>
+
+      {/* Special boxes - only when at least one is active */}
+      {specialEditions.length > 0 && (
+        <section className="py-10 sm:py-12 md:py-16 px-4 sm:px-5 bg-white">
+          <div className="max-w-5xl mx-auto text-center">
+            <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold text-[var(--color-brand-navy)] mb-3 sm:mb-4 relative after:content-[''] after:block after:w-12 sm:after:w-16 after:h-1 after:bg-[var(--color-brand-orange)] after:mx-auto after:mt-3 sm:after:mt-4 after:rounded">
+              Специални кутии
+            </h2>
+            <p className="text-sm sm:text-base md:text-lg text-gray-600 mb-6 sm:mb-8 max-w-lg mx-auto">
+              Кутии, които изпращаме веднага – до няколко работни дни.
+            </p>
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(16rem,22rem))] justify-center gap-4 sm:gap-6 mb-6 sm:mb-8">
+              {specialEditions.slice(0, 3).map((edition) => (
+                <EditionCard key={edition.slug} edition={edition} ctaLocation="homepage-editions" headingLevel="h3" />
+              ))}
+            </div>
+            {specialEditions.length > 3 && (
+              <Link
+                href="/box/special"
+                onClick={() => trackCTAClick({ cta_text: 'Виж всички', cta_location: 'homepage-editions', destination: '/box/special' })}
+                className="text-sm sm:text-base font-semibold text-[var(--color-brand-navy)] underline underline-offset-4 hover:text-[var(--color-brand-orange)] transition-colors"
+              >
+                Виж всички
+              </Link>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Revealed Box Featured Section - only when available */}
       {revealedBox && (

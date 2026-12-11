@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 240" fill="none">
+  <!-- Original artwork for the Christmas special box: pine branches with ornaments, drawn from the top-left corner. -->
+  <defs>
+    <g id="branch" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M0 0C70 8 140 20 230 44" stroke="#1b5a40" stroke-width="5"/>
+      <g stroke="#2b7d5a" stroke-width="3.5">
+        <path d="M24 3L42 -29M24 3L38 35"/>
+        <path d="M54 9L72 -21M54 9L68 39"/>
+        <path d="M84 15L102 -13M84 15L98 43"/>
+        <path d="M114 21L132 -5M114 21L128 47"/>
+        <path d="M144 28L162 4M144 28L158 52"/>
+        <path d="M174 35L192 13M174 35L188 57"/>
+        <path d="M204 41L222 21M204 41L218 61"/>
+        <path d="M230 44L248 26M230 44L244 62"/>
+      </g>
+      <g stroke="#3c9a72" stroke-width="2">
+        <path d="M38 6L52 -18M68 12L82 -10M98 18L112 -4M128 25L142 3M158 31L172 11M188 38L202 20"/>
+        <path d="M36 6L46 30M66 12L76 36M96 18L106 40M126 25L136 45M156 31L166 50M186 38L196 54"/>
+      </g>
+    </g>
+  </defs>
+
+  <use href="#branch" transform="translate(-24 18) rotate(10)"/>
+  <use href="#branch" transform="translate(-20 84) rotate(40) scale(0.92)"/>
+  <use href="#branch" transform="translate(6 -14) rotate(74) scale(0.8)"/>
+
+  <!-- Ornaments -->
+  <g>
+    <path d="M214 56V70" stroke="#d9a62b" stroke-width="1.5"/>
+    <circle cx="214" cy="82" r="13" fill="#b3261e"/>
+    <rect x="208" y="66" width="12" height="6" rx="2" fill="#d9a62b"/>
+    <path d="M207 78C209 74 213 72 217 73" stroke="#ffffff" stroke-opacity="0.55" stroke-width="2.5"/>
+  </g>
+  <g>
+    <path d="M132 150V160" stroke="#d9a62b" stroke-width="1.5"/>
+    <circle cx="132" cy="172" r="11" fill="#d9a62b"/>
+    <rect x="127" y="156" width="10" height="5" rx="2" fill="#a77d14"/>
+    <path d="M126 169C128 166 131 164 134 165" stroke="#ffffff" stroke-opacity="0.6" stroke-width="2.2"/>
+  </g>
+  <g>
+    <path d="M46 176V186" stroke="#d9a62b" stroke-width="1.5"/>
+    <circle cx="46" cy="198" r="12" fill="#b3261e"/>
+    <rect x="41" y="182" width="10" height="5" rx="2" fill="#d9a62b"/>
+    <path d="M40 195C42 191 45 189 48 190" stroke="#ffffff" stroke-opacity="0.55" stroke-width="2.4"/>
+  </g>
+  <circle cx="276" cy="52" r="6" fill="#d9a62b"/>
+  <circle cx="176" cy="118" r="6" fill="#b3261e"/>
+
+  <!-- A star on the lower branch -->
+  <path d="M250 150l4 9 10 1-7.5 6.5 2.5 9.5-9-5.5-9 5.5 2.5-9.5-7.5-6.5 10-1z" fill="#d9a62b"/>
+</svg>
