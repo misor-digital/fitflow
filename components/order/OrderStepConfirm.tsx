@@ -110,21 +110,6 @@ export default function OrderStepConfirm({
         <div className={`bg-white rounded-xl sm:rounded-2xl p-4 sm:p-5 md:p-6 shadow-lg ${isImmediate ? 'border-t-4 border-[var(--edition-accent)]' : ''}`}>
           <div className="flex justify-between items-start mb-3 sm:mb-4 border-b pb-2">
             <h3 className="text-lg sm:text-xl font-bold text-[var(--color-brand-navy)]">Кутия</h3>
-            {isImmediate ? (
-              <Link
-                href={`/box/special/${store.editionSlug ?? ''}`}
-                className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
-              >
-                Редактирай
-              </Link>
-            ) : (
-              <button
-                onClick={onBack}
-                className="text-sm text-[var(--color-brand-orange)] font-semibold hover:underline"
-              >
-                Редактирай
-              </button>
-            )}
           </div>
           <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2 sm:gap-0">
             <div>

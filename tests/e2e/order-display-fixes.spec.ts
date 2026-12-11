@@ -392,7 +392,7 @@ test.describe('order display fixes', () => {
     expect(html).toContain('Без ядки');
     expect(html).toContain('Размер (горна част)');
     expect(html).toContain('Размер (долна част)');
-    expect(html).toContain('Персонализация:</strong> Не');
+    expect(html).not.toContain('Персонализация');
     expect(html).not.toContain('Спортове:');
   });
 

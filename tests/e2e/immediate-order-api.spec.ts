@@ -366,49 +366,67 @@ test.describe('immediate orders', () => {
 
   test('requests that cannot be an immediate order are refused before anything is written', async ({ visitor }) => {
     const box = await createBox();
-    try {
+    const withReservation = async (extra: Record<string, unknown> = {}) => {
       const guest = await visitor();
       const reservationId = await reserve(guest, box, [box.a2, box.b1]);
-
-      const cycle = await placeOrder(guest, box, reservationId, { deliveryCycleId: crypto.randomUUID() });
+      const response = await placeOrder(guest, box, reservationId, extra);
+      const { data: held } = await db
+        .from('inventory_reservations')
+        .select('status')
+        .eq('id', reservationId)
+        .single();
+      expect(held?.status).toBe('active');
+      expect((await guest.delete(`/api/editions/${box.slug}/reservation`)).status()).toBe(204);
+      return response;
+    };
+    try {
+      const cycle = await withReservation({ deliveryCycleId: crypto.randomUUID() });
       expect(cycle.status()).toBe(400);
       expect((await cycle.json()).error).toBe('Невалиден тип поръчка.');
 
       // An edition that does not offer "Остави избора на нас" cannot be ordered that way
-      const staffPick = await placeOrder(guest, box, reservationId, { orderType: 'immediate-staff-pick' });
+      const staffPick = await withReservation({ orderType: 'immediate-staff-pick' });
       expect(staffPick.status()).toBe(400);
       expect((await staffPick.json()).error).toBe('Тази кутия в момента не е достъпна.');
 
       // A conversion token would override the box type and the price: refused before it is looked up
-      const conversion = await placeOrder(guest, box, reservationId, { conversionToken: crypto.randomUUID() });
+      const conversion = await withReservation({ conversionToken: crypto.randomUUID() });
       expect(conversion.status()).toBe(400);
       expect((await conversion.json()).error).toBe('Невалиден тип поръчка.');
 
+      const guest = await visitor();
       const noReservation = await placeOrder(guest, box, undefined);
       expect(noReservation.status()).toBe(409);
       expect((await noReservation.json()).error).toBe(RESERVATION_GONE);
 
-      const unknownEdition = await placeOrder(guest, box, reservationId, { editionSlug: 'няма-такава' });
+      const unknownEdition = await withReservation({ editionSlug: 'няма-такава' });
       expect(unknownEdition.status()).toBe(400);
       expect((await unknownEdition.json()).error).toBe('Тази кутия не е намерена.');
 
-      const premium = await placeOrder(guest, box, reservationId, { boxType: 'onetime-premium' });
+      const premium = await withReservation({ boxType: 'onetime-premium' });
       expect(premium.status()).toBe(400);
       expect((await premium.json()).error).toBe('Невалиден тип кутия.');
 
-      const longComment = await placeOrder(guest, box, reservationId, { comment: 'а'.repeat(2001) });
+      const longComment = await withReservation({ comment: 'а'.repeat(2001) });
       expect(longComment.status()).toBe(400);
 
       // A visitor with no cookie has no reservation to turn into an order
+      const holder = await visitor();
+      const heldReservationId = await reserve(holder, box, [box.a2, box.b1]);
       const stranger = await visitor();
-      const strangerOrder = await placeOrder(stranger, box, reservationId);
+      const strangerOrder = await placeOrder(stranger, box, heldReservationId);
       expect(strangerOrder.status()).toBe(409);
       expect((await strangerOrder.json()).error).toBe(RESERVATION_GONE);
+      const { data: held } = await db
+        .from('inventory_reservations')
+        .select('status')
+        .eq('id', heldReservationId)
+        .single();
+      expect(held?.status).toBe('active');
+      expect((await holder.delete(`/api/editions/${box.slug}/reservation`)).status()).toBe(204);
 
       expect(await ordersOf(box)).toHaveLength(0);
       expect(await stockOf(variantIds(box))).toEqual({ [box.a1]: 1, [box.a2]: 5, [box.b1]: 5 });
-      const { data: held } = await db.from('inventory_reservations').select('status').eq('id', reservationId).single();
-      expect(held!.status).toBe('active');
     } finally {
       await cleanUp(box);
     }
@@ -884,10 +902,10 @@ test.describe('immediate order confirmation email', () => {
     expect(generateConfirmationEmail({ ...base, editionMessages: [] })).toBe(generateConfirmationEmail(base));
   });
 
-  test('a normal one-time order email is unchanged: cycle and personalization lines stay', () => {
+  test('a normal one-time order email keeps the cycle line without a personalization status', () => {
     const html = generateConfirmationEmail({ ...emailBase, deliveryCycleName: 'Януарски цикъл' });
     expect(html).toContain('<strong>Цикъл:</strong> Януарски цикъл');
-    expect(html).toContain('<strong>Персонализация:</strong> Не');
+    expect(html).not.toContain('Персонализация');
     expect(html).not.toContain('Съдържание на кутията');
     expect(html).not.toContain('Коментар:');
   });

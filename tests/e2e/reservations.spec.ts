@@ -648,16 +648,16 @@ test.describe('reservations', () => {
     }
   });
 
-  test('one visitor cannot make more than 300 requests an hour', async ({ visitor }) => {
+  test('one visitor cannot make more than 30 requests an hour', async ({ visitor }) => {
     test.setTimeout(180_000);
     const box = await createBox();
     const guest = await visitor();
     try {
       // Only an actual reservation or release counts against the quota (a release with
-      // nothing to do answers 204 before it), so alternate: 149 x (reserve, release) = 298
-      // requests, then two reservations make 300
+      // nothing to do answers 204 before it), so alternate: 14 x (reserve, release) = 28
+      // requests, then two reservations make 30
       let lastStatus = 0;
-      for (let i = 0; i < 149; i += 1) {
+      for (let i = 0; i < 14; i += 1) {
         const made = await reserve(guest, box, { tier: 'standard', items: [[box.a2, 2]] });
         const released = await guest.delete(`/api/editions/${box.slug}/reservation`);
         lastStatus = made.status() === 201 ? released.status() : made.status();

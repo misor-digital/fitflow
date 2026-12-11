@@ -961,16 +961,30 @@ export default function OrderStepDetails({ onNext, onBack, onCheck, beforeNav }:
           >
             Продължи като гост
           </button>
-          <Link
-            href={loginHref}
-            className={`flex-1 py-3 px-4 border-2 rounded-xl font-semibold text-sm sm:text-base transition-all text-center ${
-              !isGuest
-                ? 'bg-[var(--color-brand-navy)] text-white border-[var(--color-brand-navy)]'
-                : 'bg-white text-[var(--color-brand-navy)] border-gray-300 hover:border-[var(--color-brand-navy)]'
-            }`}
-          >
-            Вход в акаунт
-          </Link>
+          {isImmediateOrderType(store.orderType) ? (
+            <Link
+              href={loginHref}
+              className={`flex-1 py-3 px-4 border-2 rounded-xl font-semibold text-sm sm:text-base transition-all text-center ${
+                !isGuest
+                  ? 'bg-[var(--color-brand-navy)] text-white border-[var(--color-brand-navy)]'
+                  : 'bg-white text-[var(--color-brand-navy)] border-gray-300 hover:border-[var(--color-brand-navy)]'
+              }`}
+            >
+              Вход в акаунт
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleGuestToggle(false)}
+              className={`flex-1 py-3 px-4 border-2 rounded-xl font-semibold text-sm sm:text-base transition-all text-center ${
+                !isGuest
+                  ? 'bg-[var(--color-brand-navy)] text-white border-[var(--color-brand-navy)]'
+                  : 'bg-white text-[var(--color-brand-navy)] border-gray-300 hover:border-[var(--color-brand-navy)]'
+              }`}
+            >
+              Вход в акаунт
+            </button>
+          )}
         </div>
 
         {isGuest && (

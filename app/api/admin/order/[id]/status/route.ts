@@ -85,7 +85,7 @@ export async function PATCH(
   } catch (err) {
     if (err instanceof OrderStatusConflictError) {
       return NextResponse.json(
-        { error: 'Статусът на поръчката беше променен междувременно. Презаредете страницата.' },
+        { error: err.message },
         { status: 409 },
       );
     }

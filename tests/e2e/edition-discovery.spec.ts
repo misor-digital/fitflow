@@ -464,11 +464,10 @@ test.describe('special boxes: presets', () => {
     await expect(next).toBeEnabled();
     await expect(next).toHaveCSS('background-color', 'rgb(179, 38, 30)');
 
-    // The details step: the normal checkout look; only the countdown follows the preset
+    // Special-box checkout hides the standard stepper; only the countdown follows the preset
     await next.click();
     await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
-    const activeStep = page.getByRole('button', { name: 'Стъпка 3: Данни' }).locator('div').first();
-    await expect(activeStep).toHaveCSS('background-color', 'rgb(251, 125, 0)');
+    await expect(page.getByRole('button', { name: 'Стъпка 3: Данни' })).toHaveCount(0);
     const countdown = page.getByText(/Продуктите са запазени за теб още/);
     await expect(countdown).toBeVisible();
     await expect(countdown).toHaveCSS('background-color', 'rgb(251, 234, 234)');

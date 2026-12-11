@@ -84,13 +84,44 @@ test.describe('editions admin', () => {
       expect(created.status()).toBe(201);
       const edition = (await created.json()).edition;
 
-      const { error: reservationError } = await db.from('inventory_reservations').insert({
-        token: `archive-test-${unique}`,
-        edition_id: edition.id,
-        tier: 'standard',
-        edition_slots: [],
-        status: 'active',
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      const { data: product, error: productError } = await db
+        .from('inventory_products')
+        .insert({ category_id: categoryId, name: `Тест продукт архив ${unique}` })
+        .select('id')
+        .single();
+      expect(productError).toBeNull();
+      const { data: variant, error: variantError } = await db
+        .from('inventory_variants')
+        .insert({ product_id: product!.id, label: '' })
+        .select('id')
+        .single();
+      expect(variantError).toBeNull();
+      const { error: stockError } = await db.rpc('record_inventory_movement', {
+        p_variant_id: variant!.id,
+        p_delta: 1,
+        p_reason: 'restock',
+        p_note: 'тест',
+        p_order_id: null,
+        p_actor: null,
+      });
+      expect(stockError).toBeNull();
+      const { data: editionRevision, error: revisionError } = await db
+        .from('editions')
+        .select('updated_at')
+        .eq('id', edition.id)
+        .single();
+      expect(revisionError).toBeNull();
+      const { error: reservationError } = await db.rpc('reserve_inventory', {
+        p_token: `archive-test-${unique}`,
+        p_edition_id: edition.id,
+        p_tier: 'standard',
+        p_size_upper: null,
+        p_size_lower: null,
+        p_edition_slots: [{ category_id: categoryId, category_name: 'Тест категория', quantity: 1, is_sized: false }],
+        p_edition_product_ids: null,
+        p_items: [{ variant_id: variant!.id, quantity: 1 }],
+        p_expected_edition_updated_at: editionRevision!.updated_at,
+        p_ttl_minutes: 15,
       });
       expect(reservationError).toBeNull();
 
@@ -132,7 +163,8 @@ test.describe('editions admin', () => {
         .single();
       expect(restored).toEqual({ is_active: false, archived_at: null });
     } finally {
-      await cleanUp([slug], [categoryId]);
+      await cleanUp([slug], []);
+      await db.from('inventory_categories').update({ is_active: false }).eq('id', categoryId);
     }
   });
 

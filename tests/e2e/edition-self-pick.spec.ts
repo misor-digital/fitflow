@@ -627,7 +627,9 @@ test.describe('"Избери сам": special box', () => {
     });
 
     // From the confirmation step back to the wizard: take snack B out and put a second snack A in
-    await page.getByRole('link', { name: 'Редактирай' }).click();
+    await page.getByRole('button', { name: 'Назад' }).last().click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+    await page.getByRole('button', { name: 'Назад' }).last().click();
     await expect(page).toHaveURL(new RegExp(`/box/special/${shop.slug}$`));
     await card(page, shop.snacks, shop.snackB).getByRole('button', { name: 'Избрано ✓' }).click();
     await card(page, shop.snacks, shop.snackA).getByRole('button', { name: 'Увеличи' }).click();
@@ -651,25 +653,24 @@ test.describe('"Избери сам": special box', () => {
         return { boxType: state.boxType, step: state.currentStep, sizeUpper: state.sizeUpper, orderType: state.orderType };
       });
 
-    // A normal order: one-time standard box, now on the personalization step
+    // A normal order draft begins with the one-time standard box selection
     await page.goto('/order');
     await page.getByRole('heading', { level: 3, name: 'Еднократна' }).waitFor();
     await page.getByRole('heading', { level: 4, name: 'Стандартна' }).nth(1).click();
-    await page.getByRole('button', { name: 'Напред' }).click();
-    await expect(page.getByText('Не, оставам загадка за вас')).toBeVisible();
-    expect(await stored()).toMatchObject({ boxType: 'onetime-standard', step: 2, orderType: null });
+    await expect(page.getByRole('heading', { level: 2, name: 'Имаш ли хранителни ограничения?' })).toBeVisible();
+    expect(await stored()).toMatchObject({ boxType: 'onetime-standard', orderType: null });
 
     // Browse an edition: pick a tier and sizes, reserve nothing
     await openEdition(page, shop);
     await tierCard(page, 'Премиум').click();
     await chooseSizes(page, 'M', 'L');
     await expect(section(page, shop.clothes).getByRole('group', { name: shop.top, exact: true })).toBeVisible();
-    expect(await stored()).toMatchObject({ boxType: 'onetime-standard', step: 2, sizeUpper: '' });
+    expect(await stored()).toMatchObject({ boxType: 'onetime-standard', sizeUpper: '' });
 
     // Back in the normal order: the draft is still there
     await page.goto('/order');
-    await expect(page.getByText('Не, оставам загадка за вас')).toBeVisible();
-    expect(await stored()).toMatchObject({ boxType: 'onetime-standard', step: 2, sizeUpper: '', orderType: null });
+    await expect(page.getByRole('heading', { level: 2, name: 'Имаш ли хранителни ограничения?' })).toBeVisible();
+    expect(await stored()).toMatchObject({ boxType: 'onetime-standard', sizeUpper: '', orderType: null });
   });
 
   test('a conversion or an order on behalf of someone is dropped when an edition is opened', async ({ page }) => {
@@ -737,10 +738,15 @@ test.describe('"Избери сам": special box', () => {
     await expect(page.getByRole('button', { name: 'Запази отново' })).toBeDisabled();
 
     // Leaving the checkout and coming back before the answer does not unlock the order
-    await page.getByRole('link', { name: 'Редактирай' }).click();
+    await page.getByRole('button', { name: 'Назад' }).last().click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+    await page.getByRole('button', { name: 'Назад' }).last().click();
     await expect(page).toHaveURL(new RegExp(`/box/special/${shop.slug}$`));
     await page.goBack();
     await expect(page).toHaveURL(/\/order\?edition=/);
+    await expect(page.getByRole('heading', { level: 2, name: 'Данни за доставка' })).toBeVisible();
+    await page.getByRole('button', { name: 'Напред' }).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Преглед на поръчката' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Потвърждавам поръчката' })).toBeDisabled();
 
     // Once it is answered the countdown runs again and the order can be confirmed

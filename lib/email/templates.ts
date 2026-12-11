@@ -360,7 +360,7 @@ export function generateConfirmationEmail(
     ? `${deliveryPromiseText ? `<p style="margin: 5px 0;"><strong>Доставка:</strong> ${deliveryPromiseText}</p>` : ''}
               ${data.comment ? `<p style="margin: 5px 0;"><strong>Коментар:</strong> ${escapeHtml(data.comment)}</p>` : ''}${editionMessageLines}`
     : `<p style="margin: 5px 0;"><strong>Цикъл:</strong> ${data.deliveryCycleName ? escapeHtml(data.deliveryCycleName) : 'следващия цикъл на доставка'}</p>
-              <p style="margin: 5px 0;"><strong>Персонализация:</strong> ${data.wantsPersonalization ? 'Да' : 'Не'}</p>`;
+              ${data.wantsPersonalization ? '<p style="margin: 5px 0;"><strong>Персонализация:</strong> Да</p>' : ''}`;
 
   const bodyHtml = `
             <h2 style="color: ${EMAIL.colors.textHeading}; margin-top: 0; font-size: 24px;">

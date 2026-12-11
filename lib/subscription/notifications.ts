@@ -390,13 +390,9 @@ function formatPreferencesSummary(
     size_upper: '👕 Размер горе',
     size_lower: '👖 Размер долу',
     additional_notes: '📝 Бележки',
-    wants_personalization: '🎯 Персонализация',
   };
 
   const formatValue = (key: string, value: unknown): string => {
-    if (key === 'wants_personalization') {
-      return value === true ? 'Да' : value === false ? 'Не' : '—';
-    }
     if (key === 'sports') return displayLabels(value, labels.sports).join(', ') || '—';
     if (key === 'colors') return displayLabels(value, labels.colors).join(', ') || '—';
     if (key === 'flavors') return displayLabels(value, labels.flavors).join(', ') || '—';

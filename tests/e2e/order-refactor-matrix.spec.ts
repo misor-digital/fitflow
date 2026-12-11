@@ -87,6 +87,7 @@ test('changing the saved delivery address from review updates the order', async 
   await chooseBox(page, 'onetime-standard', true);
   await page.getByRole('button', { name: 'Напред', exact: true }).click();
   await expect(page.locator('main')).toContainText('ул. Първа 1');
+  await expect(page).toHaveURL(/\/order\/confirm$/);
   await page.getByRole('button', { name: 'Назад', exact: true }).click();
   await expect(page).toHaveURL(/\/order$/);
   await page.getByText('ул. Втора 2', { exact: true }).click();

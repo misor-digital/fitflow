@@ -84,9 +84,9 @@ export default function OrderFlow({
 
   // Revealed box: skip personalization step entirely
   const isRevealedBox = orderType === 'onetime-revealed' || propOrderType === 'onetime-revealed';
-  const activeSteps: OrderStep[] = useMemo(
-    () => (edition ? [3, 4] : isRevealedBox ? [1, 3, 4] : [1, 2, 3, 4]),
-    [isRevealedBox, edition],
+  const activeSteps = useMemo<OrderStep[]>(
+    () => (isRevealedBox ? [1, 3, 4] : [1, 2, 3, 4]),
+    [isRevealedBox],
   );
 
   // ---------------------------------------------------------------------------
@@ -459,13 +459,15 @@ export default function OrderFlow({
         ? { 'data-edition-preset': resolveEditionPresetId(edition.preset), style: editionPresetStyle(edition.preset) }
         : {})}
     >
-      <OrderStepper
-        currentStep={visibleStep}
-        isStep1Valid={derived.isStep1Valid}
-        isStep2Valid={derived.isStep2Valid}
-        isStep3Valid={derived.isStep3Valid}
-        steps={activeSteps}
-      />
+      {!edition && (
+        <OrderStepper
+          currentStep={visibleStep}
+          isStep1Valid={derived.isStep1Valid}
+          isStep2Valid={derived.isStep2Valid}
+          isStep3Valid={derived.isStep3Valid}
+          steps={activeSteps}
+        />
+      )}
 
       {edition && orderType !== 'immediate-staff-pick' && (visibleStep === 3 || visibleStep === 4) && (
         <ReservationCountdown

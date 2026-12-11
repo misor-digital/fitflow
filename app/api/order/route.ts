@@ -38,7 +38,7 @@ import { getBoxTypeNames } from '@/lib/data';
 import { getDeliveryFee } from '@/lib/delivery/pricing';
 import { readReservationToken } from '@/lib/editions/reservation-cookie';
 import { validateStaffPickRequest } from '@/lib/editions/selection';
-import { TIER_BOX_TYPE } from '@/lib/editions/tiers';
+import { EDITION_MODE_LABELS, EDITION_TIER_LABELS, TIER_BOX_TYPE } from '@/lib/editions/tiers';
 import { messagesFor } from '@/lib/editions/messages';
 import { computeImmediateDeliveryDates, formatWorkingDaysPromise } from '@/lib/utils/working-days';
 import { todaySofia } from '@/lib/utils/sofia-time';
@@ -1216,6 +1216,43 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         error: emailError instanceof Error ? emailError.message : 'Unknown',
       }));
       emailSent = false;
+    }
+
+    if (immediate) {
+      try {
+        const notification = await sendTransactionalEmail({
+          to: { email: 'info@fitflow.bg', name: 'FitFlow' },
+          subject: `FitFlow - Нова поръчка за специална кутия ${order.order_number}`,
+          textContent: [
+            'Получена е нова поръчка за специална кутия.',
+            `Номер на поръчка: ${order.order_number}`,
+            `Кутия: ${immediate.edition.name}`,
+            `Размер: ${EDITION_TIER_LABELS[immediate.tier]}`,
+            `Начин на избор: ${EDITION_MODE_LABELS[immediate.mode]}`,
+            `Клиент: ${firstName.trim()} ${lastName.trim()}`,
+            `Имейл: ${email.trim().toLowerCase()}`,
+            `Телефон: ${phone || 'Не е посочен'}`,
+            `Очаквана доставка до: ${order.deliver_by_date ?? immediate.deliverBy}`,
+            ...(immediate.comment ? [`Коментар: ${immediate.comment}`] : []),
+            `Админ поръчки: ${process.env.NEXT_PUBLIC_SITE_URL || 'https://fitflow.bg'}/admin/orders`,
+          ].join('\n'),
+          tags: ['order', 'special-box'],
+          category: 'special-box-order-notification',
+          relatedEntityType: 'order',
+          relatedEntityId: order.id,
+        });
+        if (!notification.success) {
+          console.error('Failed to send special-box order notification:', {
+            orderId: order.id,
+            error: notification.error,
+          });
+        }
+      } catch (notificationError) {
+        console.error('Failed to send special-box order notification:', {
+          orderId: order.id,
+          error: notificationError,
+        });
+      }
     }
 
     // 8d. Server-side Meta CAPI event tracking (Purchase = primary conversion)
