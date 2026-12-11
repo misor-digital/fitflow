@@ -1,5 +1,35 @@
 # fitflow
 
+## 1.13.0
+
+### Minor Changes
+
+- 133940d: Checkout is now safer and easier for guests and account customers: delivery details, recipient changes, saved addresses, inline sign-in, order notes and personalization choices stay consistent through review and submission.
+
+  Customers can edit eligible order details and cancel pending or confirmed orders after checkout, in their account or through a secure guest flow. Staff get a review queue for changes and cancellations, and conflicting delivery changes cannot slip into waybill creation.
+
+  The branch also improves order conversion and subscription snapshots, email preference labels and value handling, customer tracking and promo lookups, and worktree and local test isolation. Automated coverage now includes the main checkout, guest management, account edits, cancellation and review journeys.
+
+- ebea497: Add configurable special boxes that customers can order for immediate delivery, either by choosing products themselves or leaving the selection to FitFlow.
+
+  Staff can manage inventory and box editions, then prepare and dispatch these orders outside the recurring delivery cycle.
+
+### Patch Changes
+
+- 1e98bae: Add Copilot agent roles, shared instructions and Playwright smoke tests for development
+
+  Development with Copilot now follows four defined roles. The Lead turns a request into a phased plan under `notes/` and delegates each phase. The Developer implements one phase and commits it on the feature branch. The Tester checks each acceptance criterion in the running app, and the Reviewer reads the diff for bugs, access and data-safety mistakes. A shared instructions file gives every agent the same rules for branches, commits, database migrations and working near real customer data.
+
+  The project also gets its first automated tests. `pnpm test:e2e` runs eight Playwright smoke tests that check the home, FAQ, login and register pages load, that `/account` and `/admin` turn away a visitor who is not logged in, and that the first order step shows the boxes with prices. The tests are read-only: every request that is not a read, and every request to another host, is blocked, so they cannot place orders or send analytics events. Nothing changes for customers or staff using the site.
+
+- d783697: Add a local test database so end-to-end tests can place orders and use the admin panel
+
+  The end-to-end tests now run against a local Supabase stack in Docker instead of being read-only. `pnpm db:start` starts it, and `pnpm test` rebuilds the database, starts its own copy of the app on port 3100 and runs the tests. They cover one-time orders as a guest and as a logged-in customer, with and without a promo code, registration with email confirmation, login, one customer being refused another's order, and the admin orders list and access checks. The test copy of the app cannot reach real services: it uses placeholder Brevo, Speedy and analytics credentials and every connection to an outside host fails, so no test run can send an email or create a waybill.
+
+  A baseline migration recreates the tables that were set up by hand before migrations existed, so the whole schema can be built from empty. It changes nothing on a database that already has them; on staging and production it should be marked as applied with `supabase migration repair --status applied 20251221000000`.
+
+  CI runs the tests on pull requests into `dev` and now reads the Supabase key from a secret, so it no longer appears in the logs. Problems found along the way are recorded in the new `issues/` folder. Nothing changes for customers or staff using the site.
+
 ## 1.12.0
 
 ### Minor Changes
