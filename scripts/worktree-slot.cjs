@@ -314,14 +314,14 @@ function assertLocalOnlyArgs(args) {
   }
 }
 
-function supabaseBinary(root = ROOT) {
-  return path.join(root, 'node_modules', 'supabase', 'bin', process.platform === 'win32' ? 'supabase.exe' : 'supabase');
+function supabaseCliScript(root = ROOT) {
+  return path.join(root, 'node_modules', 'supabase', 'dist', 'supabase.js');
 }
 
 function localSupabaseStatus(info, root = ROOT) {
   let raw;
   try {
-    raw = execFileSync(supabaseBinary(root), ['status', '-o', 'json'], {
+    raw = execFileSync(process.execPath, [supabaseCliScript(root), 'status', '-o', 'json'], {
       cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     });
   } catch {
@@ -356,7 +356,7 @@ function runSupabase(args, root = ROOT) {
   const info = applySlotEnvironment(root);
   assertSlotArgs(args, info.slot);
   if (info.slot > 0) console.error(`[slot ${info.slot}] Supabase project ${info.projectId}, API ${info.urls.api}`);
-  const result = spawnSync(supabaseBinary(root), args, {
+  const result = spawnSync(process.execPath, [supabaseCliScript(root), ...args], {
     cwd: root,
     stdio: 'inherit',
     env: process.env,
